@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/018-editor/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `caee77e` (`screens/Main.dc.html` center column, `screens/Dialogs.dc.html` Save changes, `screens/SettingsGeneral.dc.html`). Current with the design repository's `origin/main`.
+**Design reference**: `shoaldev/shoal-design` @ `caee77e` (`screens/Main.dc.html` center column, `screens/Dialogs.dc.html` Save changes, `screens/SettingsGeneral.dc.html`). Current with the design repository's `origin/main`.
 
 ## Summary
 

@@ -56,9 +56,9 @@ The Technical Context has no open questions. The decisions below settle how the 
 
 ## R7. Brand assets
 
-- **Decision**: Copy the eight files from `../coris-design/brand/*.svg` to `assets/brand/` after
+- **Decision**: Copy the eight files from `../shoal-design/coris/brand/*.svg` to `assets/brand/` after
   checking that the design checkout is at `0a29a70` with a clean `brand/` folder. Then compare
-  checksums with `git -C ../coris-design show 0a29a70:brand/<file>`.
+  checksums with `git -C ../shoal-design show 0a29a70:brand/<file>`.
 - **Rationale**: FR-006 asks for unmodified files at the recorded commit. The design repository is
   read-only for this work.
 - **Alternatives considered**: Also copy `brand-sheet.png`. Rejected: it is a reference image, not

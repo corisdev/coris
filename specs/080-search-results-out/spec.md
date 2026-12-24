@@ -8,7 +8,7 @@
 
 **Input**: User description: "Send search results to the agent, and Open in editor: make the parts of the Search view work that are still faded (Send to agent, Open in editor, Open New Search Editor)"
 
-**Design reference**: `corisdev/coris-design` @ `46d598a`
+**Design reference**: `shoaldev/shoal-design` @ `46d598a`
 
 **Screens**: `screens/SearchResults.dc.html` (this feature), `screens/Search.dc.html` (the summary line with "Open in editor" and "Send to agent", the title row)
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/010-search/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `caee77e` (`screens/Search.dc.html`, `screens/SettingsGeneral.dc.html`, `screens/SettingsKeymap.dc.html`). Current with the design repository's `origin/main`.
+**Design reference**: `shoaldev/shoal-design` @ `caee77e` (`screens/Search.dc.html`, `screens/SettingsGeneral.dc.html`, `screens/SettingsKeymap.dc.html`). Current with the design repository's `origin/main`.
 
 ## Summary
 

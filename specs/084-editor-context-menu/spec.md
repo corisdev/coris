@@ -8,7 +8,7 @@
 
 **Input**: User description: "A spec for the editor's right-click menu; change the corresponding texts to match VS Code, so they are the same everywhere. Source Definition, Format With… and Dictation are left out."
 
-**Design reference**: `corisdev/coris-design` @ `f1d61ac`
+**Design reference**: `shoaldev/shoal-design` @ `f1d61ac`
 
 **Screens**: none draws this menu. `screens/MenuBar.dc.html` (Go menu) and `screens/SettingsKeymap.dc.html` show some of the names; see Deviations.
 

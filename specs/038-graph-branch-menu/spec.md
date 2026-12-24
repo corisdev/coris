@@ -8,7 +8,7 @@
 
 **Input**: User feedback, one list: the Git Graph's commit menu has no Drop Commit, and a branch chip has no menu of its own (Checkout Branch, Rename Branch, Delete Branch, Merge into current branch, Rebase current branch on Branch, Push Branch, then Copy Branch Name to Clipboard).
 
-**Design reference**: `corisdev/coris-design` @ `a4072bc`. The design does not draw a branch menu or Drop Commit; the Deviations section lists them. The menu reuses the commit menu's frame, items and rules (`023`, `024`).
+**Design reference**: `shoaldev/shoal-design` @ `a4072bc`. The design does not draw a branch menu or Drop Commit; the Deviations section lists them. The menu reuses the commit menu's frame, items and rules (`023`, `024`).
 
 ## Clarifications
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/017-settings-keymap/spec.md`, clarified on 2026-12-13.
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`. At `ec65498`, `screens/SettingsKeymap.dc.html` changes only the shared chrome (the sessions header, the agents footer and the Git entry in the navigation); the Keymap content is the same.
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd`. At `ec65498`, `screens/SettingsKeymap.dc.html` changes only the shared chrome (the sessions header, the agents footer and the Git entry in the navigation); the Keymap content is the same.
 
 ## Summary
 

@@ -1,6 +1,6 @@
 # Contract: the Coris package repository
 
-Base URL: `https://corisdev.github.io/coris/` (research R1). Channels: `stable`, `preview`.
+Base URL: `https://shoaldev.github.io/coris/` (research R1). Channels: `stable`, `preview`.
 
 ## Source files
 
@@ -8,7 +8,7 @@ Base URL: `https://corisdev.github.io/coris/` (research R1). Channels: `stable`,
 
 ```text
 Types: deb
-URIs: https://corisdev.github.io/coris/apt
+URIs: https://shoaldev.github.io/coris/apt
 Suites: @CHANNEL@
 Components: main
 Architectures: amd64
@@ -20,7 +20,7 @@ Signed-By: /usr/share/keyrings/coris-archive-keyring.asc
 ```ini
 [coris]
 name=Coris (@CHANNEL@)
-baseurl=https://corisdev.github.io/coris/rpm/@CHANNEL@
+baseurl=https://shoaldev.github.io/coris/rpm/@CHANNEL@
 enabled=1
 gpgcheck=1
 repo_gpgcheck=1
@@ -48,15 +48,15 @@ A version leaves the site when it is no longer among the 3 newest of a channel (
 
 ```sh
 # Debian, Ubuntu (preview shown; use stable once 0.1.0 is out)
-curl -fsSL https://corisdev.github.io/coris/coris-archive-keyring.asc \
+curl -fsSL https://shoaldev.github.io/coris/coris-archive-keyring.asc \
   | sudo tee /usr/share/keyrings/coris-archive-keyring.asc >/dev/null
-printf 'Types: deb\nURIs: https://corisdev.github.io/coris/apt\nSuites: preview\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/coris-archive-keyring.asc\n' \
+printf 'Types: deb\nURIs: https://shoaldev.github.io/coris/apt\nSuites: preview\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/coris-archive-keyring.asc\n' \
   | sudo tee /etc/apt/sources.list.d/coris.sources >/dev/null
 sudo apt update && sudo apt install coris
 
 # Fedora
-sudo curl -fsSLo /etc/pki/rpm-gpg/RPM-GPG-KEY-coris https://corisdev.github.io/coris/coris-archive-keyring.asc
-sudo curl -fsSLo /etc/yum.repos.d/coris.repo https://corisdev.github.io/coris/rpm/coris-preview.repo
+sudo curl -fsSLo /etc/pki/rpm-gpg/RPM-GPG-KEY-coris https://shoaldev.github.io/coris/coris-archive-keyring.asc
+sudo curl -fsSLo /etc/yum.repos.d/coris.repo https://shoaldev.github.io/coris/rpm/coris-preview.repo
 sudo dnf install coris
 ```
 

@@ -8,7 +8,7 @@
 
 **Input**: User description: "Install Coris in PATH to open folders with `coris .`, as VS Code does with `code`." Covers: installing and removing the command from inside Coris, what a path given to the command opens when Coris is already running, the command's options, `--wait` for git's editor, and the command inside Coris's own terminals.
 
-**Design reference**: `corisdev/coris-design` @ `6b4f3c2`
+**Design reference**: `shoaldev/shoal-design` @ `6b4f3c2`
 
 **Screens**: `screens/CommandLine.dc.html` (cards 1 to 9), `screens/CommandPalette.dc.html` (the Install command), `screens/SettingsGeneral.dc.html` and `screens/SettingsGeneralWorkspace.dc.html` ("Command line · user only"), `screens/MenuBar.dc.html` (note on the macOS Coris menu)
 

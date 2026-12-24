@@ -43,10 +43,10 @@ home=/home/tester
 app=$home/.local/coris.app
 [ "$(su tester -c "$app/bin/coris --version")" = "coris $VERSION" ] || fail "version: coris --version is not coris $VERSION"
 [ "$(readlink "$home/.local/bin/coris")" = "$app/bin/coris" ] || fail "link: ~/.local/bin/coris does not point at the program"
-entry=$home/.local/share/applications/dev.coris.Coris.desktop
+entry=$home/.local/share/applications/dev.shoal.Coris.desktop
 grep -qx "Exec=\"$app/bin/coris\" %F" "$entry" || fail "entry: Exec= is not the full path"
-grep -qx "Icon=$app/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg" "$entry" || fail "entry: Icon= is not the full path"
-[ -f "$app/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg" ] || fail "entry: the icon is missing"
+grep -qx "Icon=$app/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg" "$entry" || fail "entry: Icon= is not the full path"
+[ -f "$app/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg" ] || fail "entry: the icon is missing"
 grep -q "installed in $app" /tmp/out || fail "message: no installed line"
 
 as_tester "CORIS_BUNDLE=/dist/$ASSET" >/tmp/out 2>&1 || { cat /tmp/out >&2; fail "again: a second run failed"; }

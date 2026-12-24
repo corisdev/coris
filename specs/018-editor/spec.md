@@ -8,7 +8,7 @@
 
 **Input**: Milestone M2 of `docs/ARCHITECTURE.md`, part 1 of 3: the File tab of the center column becomes a real editor. Search (`010-search`, Part B) and language servers (a later spec) are the other two parts of M2.
 
-**Design reference**: `corisdev/coris-design` @ `caee77e`
+**Design reference**: `shoaldev/shoal-design` @ `caee77e`
 
 **Screens**: `screens/Main.dc.html` (center column, File tab and path bar), `screens/Dialogs.dc.html` (Save changes), `screens/SettingsGeneral.dc.html` (Auto save, "Confirm before closing unsaved tabs"); from `e26a2e6` also `screens/EditorDetails.dc.html` (card 1, tab context menu; card 4, Git blame). Cards 2 and 3 belong to `011-split-view` and `003-main-shell`
 
@@ -222,7 +222,7 @@ The developer closes Coris and reopens the same workspace.
 - **FR-014**: The open file tabs, their order, the active tab and each cursor line MUST be saved with the workspace layout and restored on open; missing or refused files MUST be skipped.
 - **FR-015**: Reading, writing and change detection MUST live in core crates with no GPUI dependency, and MUST NOT run any program; opening reads only the opened file, or its target when it is a symlink (constitution I, III).
 - **FR-016**: File content MUST NOT be logged or sent anywhere; only the path and the size may appear in messages (constitution IV).
-- **FR-017**: Sizes, colours, spacing and labels MUST come from `corisdev/coris-design` @ `caee77e`; where the design has no value for something this feature needs (the "Changed on disk" notice, refusal messages), the existing banner and message styles of `001` MUST be reused.
+- **FR-017**: Sizes, colours, spacing and labels MUST come from `shoaldev/shoal-design` @ `caee77e`; where the design has no value for something this feature needs (the "Changed on disk" notice, refusal messages), the existing banner and message styles of `001` MUST be reused.
 - **FR-018**: (card 1) Close items on tabs with unsaved changes MUST go through the Save changes dialog of User Story 2.
 - **FR-019**: (card 1) Pinned tabs MUST be kept by Close Others, Close to the Right and Close All, and MUST be saved with the open files.
 - **FR-020**: (card 4) Blame MUST be read through `coris_git` with `git2`, off the UI thread, and recomputed after a save or a change of HEAD; `git2` types MUST NOT leave `coris_git`.

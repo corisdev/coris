@@ -79,7 +79,7 @@ README.md
 docs/ARCHITECTURE.md          # prose, crate table, dependency diagram (re-aligned)
 .specify/memory/constitution.md
 specs/001-app-shell/spec.md
-assets/brand/                 # new: 8 SVG files from ../coris-design/brand at 0a29a70
+assets/brand/                 # new: 8 SVG files from ../shoal-design/coris/brand at 0a29a70
 crates/
 ├── coris/                    # was ade: binary `coris`
 ├── coris_ui/                 # was ade_ui: APP_NAME = "Coris", window text

@@ -5,7 +5,7 @@
 **Input**: Feature specification from `specs/013-dialogs/spec.md`, clarified on 2026-12-17 (toast
 timing and places, where "Don't ask again" is kept, one dialog at a time).
 
-**Design reference**: `corisdev/coris-design` @ `adafc19` (`Dialogs.dc.html`,
+**Design reference**: `shoaldev/shoal-design` @ `adafc19` (`Dialogs.dc.html`,
 `Notifications.dc.html`).
 
 ## Summary

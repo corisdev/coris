@@ -8,7 +8,7 @@
 
 **Input**: User description: "Workspace saves itself when folders are added or removed, as in VS Code. Today a saved workspace's file is not rewritten when a folder is added or removed, so the change is lost when the window closes; an unsaved workspace of several folders has no key, so its layout, its place in the recent list and its reopening at start-up are all lost on close or Quit, without a question. Wanted: (A) a saved workspace rewrites its file at once; (B) an unsaved workspace of several folders is kept by Coris in its user data directory as an Untitled workspace, reopened after Quit, and closing its window asks Save / Don't Save / Cancel. Not chosen: forcing Save As when the second folder is added."
 
-**Design reference**: `corisdev/coris-design` @ `f57d32b`. The close question reuses the "Unsaved changes · three choices" dialog of `screens/Dialogs.dc.html` (Don't save apart on the left; Cancel; Save as the default). The design draws no Untitled workspace title; the title text is decided here (see Deviations).
+**Design reference**: `shoaldev/shoal-design` @ `f57d32b`. The close question reuses the "Unsaved changes · three choices" dialog of `screens/Dialogs.dc.html` (Don't save apart on the left; Cancel; Save as the default). The design draws no Untitled workspace title; the title text is decided here (see Deviations).
 
 ## Clarifications
 
@@ -140,7 +140,7 @@ A person picks File › Save Workspace As… on an Untitled workspace. The works
 ## Deviations from the design
 
 - The design has no Untitled workspace; the title "Untitled (Workspace)" follows VS Code.
-- The close question reuses the unsaved-file dialog's layout with its own text: title "Save workspace configuration as a file?", body "Its layout and new agent activity are lost if you don't save. The folders themselves are not touched." If a dedicated screen is wanted, it is open work in `../coris-design`.
+- The close question reuses the unsaved-file dialog's layout with its own text: title "Save workspace configuration as a file?", body "Its layout and new agent activity are lost if you don't save. The folders themselves are not touched." If a dedicated screen is wanted, it is open work in `../shoal-design`.
 
 ## Assumptions
 

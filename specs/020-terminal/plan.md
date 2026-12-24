@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/020-terminal/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `fc62caf` (`screens/Main.dc.html`, center column, Terminal tab). Current with the design repository's `origin/main`.
+**Design reference**: `shoaldev/shoal-design` @ `fc62caf` (`screens/Main.dc.html`, center column, Terminal tab). Current with the design repository's `origin/main`.
 
 ## Summary
 

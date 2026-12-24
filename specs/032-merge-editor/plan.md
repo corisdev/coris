@@ -5,7 +5,7 @@
 **Input**: Feature specification from `specs/032-merge-editor/spec.md`; its two open questions were
 settled on 2026-12-14 (reopen from the saved file; the agent works on a read-only fork).
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2`. Screens: `MergeEditor.dc.html`,
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2`. Screens: `MergeEditor.dc.html`,
 `SourceControl.dc.html` (the Resolve entry point), `EditorDetails.dc.html` (drag handles, blame).
 
 ## Summary

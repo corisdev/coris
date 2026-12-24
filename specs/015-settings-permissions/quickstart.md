@@ -23,7 +23,7 @@ cargo test -p coris_ui permissions_view    # SC-003 window tests
 cargo run -p coris_ui --features visual-test --example shot -- <folder> /tmp/coris-shot/permissions.png permissions
 ```
 
-Compare with `../coris-design/screens/SettingsPermissions.dc.html` at 1440×900. Check row heights 42/38/34/36 and the 340-wide right column (SC-002).
+Compare with `../shoal-design/coris/screens/SettingsPermissions.dc.html` at 1440×900. Check row heights 42/38/34/36 and the 340-wide right column (SC-002).
 
 ## 3. By hand
 

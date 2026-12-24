@@ -8,7 +8,7 @@
 
 **Input**: Cards 2 (Follow the agent), 3 (Comment on a line of the diff) and 4 (Keep or reject each change) of the AgentFlow board. Depends on `027-agent-sessions` (sessions, tool calls, the turn status line, the recorded pre-edit text and the review of User Story 3a), `018-editor` (editor tabs), `021-source-control-review` (the diff view of a changed file) and `017-settings-keymap` (bindings). Queued sending of comments during a turn comes from `028-chat-details`.
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/AgentFlow.dc.html` (cards 2, 3, 4), plus `screens/Main.dc.html` (chat status line, the "N files changed … Show changes · Review diff" bar, editor) and `screens/MenuBar.dc.html` (Session › Follow the Agent, Review Changes)
 

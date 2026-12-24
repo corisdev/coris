@@ -35,5 +35,5 @@
 - Where folder switches live: done in `019` (user settings, keyed by folder); this spec relies on it.
 - Languages: resolved 2026-12-18 (option B; US3 table).
 - `PATH`, settings keys and checksums are named because `019` and the constitution (III, IV) already fix them; they are behaviour the user sees, not a chosen design.
-- No design screen exists for the offer; request one in `../coris-design` before `/speckit-plan` sets sizes and labels.
+- No design screen exists for the offer; request one in `../shoal-design` before `/speckit-plan` sets sizes and labels.
 - Offer per package, not per server: resolved by /speckit-analyze 2026-12-18 (FR-002, FR-008, SC-005).

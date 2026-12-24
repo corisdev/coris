@@ -8,7 +8,7 @@
 
 **Input**: The Search tab of the right sidebar: search the workspace's files, results grouped by folder and file, matches highlighted in the editor. Rewritten on 2026-12-12 for milestone M2 (part 2 of 3, after `018-editor`): the first draft split the work into a sample-data Part A and a real-data Part B; the editor and the file tree now exist, so the tab is built on real data directly and there is no sample stage.
 
-**Design reference**: `corisdev/coris-design` @ `fc62caf`
+**Design reference**: `shoaldev/shoal-design` @ `fc62caf`
 
 **Screens**: `screens/Main.dc.html` (Search view of the right sidebar), `screens/Search.dc.html`; `screens/SettingsGeneral.dc.html` ("Hide ignored files"); `screens/SettingsKeymap.dc.html` ("Find in workspace")
 

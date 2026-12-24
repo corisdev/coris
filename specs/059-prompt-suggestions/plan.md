@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/059-prompt-suggestions/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`: `screens/PromptSuggestions.dc.html`
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`: `screens/PromptSuggestions.dc.html`
 (cards 1–6), `screens/SettingsGeneral.dc.html` and `screens/SettingsGeneralWorkspace.dc.html`
 ("Chat · user only").
 

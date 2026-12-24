@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/065-worktree-setup-run/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `3f880c2`: `screens/Checkpoints.dc.html` cards 7–9;
+**Design reference**: `shoaldev/shoal-design` @ `3f880c2`: `screens/Checkpoints.dc.html` cards 7–9;
 `screens/Main.dc.html` (Run in the session header, the running chip).
 
 ## Summary

@@ -1,7 +1,7 @@
 # Contract: what the user sees
 
 No design screen shows these yet. They follow the toasts of `Notifications.dc.html` and the status bar
-menu and Settings page of `019`, and a screen will be requested in `../coris-design`
+menu and Settings page of `019`, and a screen will be requested in `../shoal-design`
 (`docs/DESIGN-SYNC.md`).
 
 ## The offer notification (one per package)

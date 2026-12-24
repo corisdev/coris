@@ -24,7 +24,7 @@ Expected: no output (SC-009).
 
 ## Screenshots (SC-002, SC-008)
 
-Prerequisite: `../coris-design` at the commit in the spec's Design reference; a git folder `A`.
+Prerequisite: `../shoal-design` at the commit in the spec's Design reference; a git folder `A`.
 
 ```sh
 for d in info confirm warning destructive typed error error-open unsaved permission; do

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/072-replace-in-files/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`: `screens/Search.dc.html`,
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`: `screens/Search.dc.html`,
 `screens/MenuBar.dc.html`.
 
 ## Summary

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/028-chat-details/spec.md`, built on `027-agent-sessions`.
 
-**Design reference**: `corisdev/coris-design` @ `b0b3d17`. Screens: `ChatDetails.dc.html` (cards 1–7, 9) and `AgentFlow.dc.html` (cards 1, 8, 9).
+**Design reference**: `shoaldev/shoal-design` @ `b0b3d17`. Screens: `ChatDetails.dc.html` (cards 1–7, 9) and `AgentFlow.dc.html` (cards 1, 8, 9).
 
 **References**: the ACP crates 5.9.0 / schema 1.25.0 and the Claude Code adapter 0.117.1, read for what the agent really offers ([research.md](./research.md)).
 

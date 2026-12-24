@@ -198,7 +198,7 @@ description: "Task list for the General page of Settings"
 
   There are no usage data, crash report or "Install updates automatically" rows (FR-008, Deviations).
 - [X] T018 [US3] "Check now", in `crates/coris_ui/src/general_view.rs`.
-  - Add `Shell.release_source`, a boxed `Fn() -> Result<String, String>` run on the background executor. Its default runs `curl -fsSL --max-time 10 -H "Accept: application/vnd.github+json" https://api.github.com/repos/corisdev/coris/releases?per_page=30` through `std::process::Command`, and returns stdout, or stderr's first line as the error (R8).
+  - Add `Shell.release_source`, a boxed `Fn() -> Result<String, String>` run on the background executor. Its default runs `curl -fsSL --max-time 10 -H "Accept: application/vnd.github+json" https://api.github.com/repos/shoaldev/coris/releases?per_page=30` through `std::process::Command`, and returns stdout, or stderr's first line as the error (R8).
   - `check_for_updates` sets `UpdateCheck::Checking`, then calls `coris_workspace::updates::newest(reply, env!("CARGO_PKG_VERSION"), channel)` and maps the result to `Available`, `UpToDate` or `Failed` (data-model.md "Update check", `UpdateCheck`).
   - The hint follows contracts/ui.md "Update hint". `general-release-link` calls `cx.open_url(url)`.
   - Nothing calls `check_for_updates` except the chip (FR-010).
@@ -225,7 +225,7 @@ description: "Task list for the General page of Settings"
 - [X] T020 [US4] Notifications.
   - In `crates/coris_ui/src/general_view.rs`, add `Shell.notifier`, a boxed `Fn(Notice)`, where `Notice` holds the title, the body and the sound.
     - The default sends through `notify_rust::Notification` on the background executor and drops errors.
-    - On macOS it calls `notify_rust::set_application("dev.coris.Coris")` once, ignoring the error.
+    - On macOS it calls `notify_rust::set_application("dev.shoal.Coris")` once, ignoring the error.
     - With sound on, it sets `sound_name("default")` on macOS and the `message-new-instant` sound hint on Linux (R9).
   - In `crates/coris_ui/src/lib.rs`, observe the sessions entity. Keep the last state seen per session and call `coris_agent::notice_for` with:
     - `on_screen` = the session is selected, the Chat tab is in front, and the window is active;

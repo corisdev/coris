@@ -66,4 +66,4 @@ Add to `web`: `Taskfile.yml`, `compose.yaml` with two services, `deno.json`, `co
 cargo run -p coris_ui --features visual-test --example shot -- /tmp/tasks-demo/api /tmp/tasks.png tasks
 ```
 
-Compare with `../coris-design/screens/Tasks.dc.html` @ `adafc19`: row heights, indents, the section label, the spinner, "exit 101", "✓ 8s", the "Send to agent" button, the icon in the bottom bar.
+Compare with `../shoal-design/coris/screens/Tasks.dc.html` @ `adafc19`: row heights, indents, the section label, the spinner, "exit 101", "✓ 8s", the "Send to agent" button, the icon in the bottom bar.

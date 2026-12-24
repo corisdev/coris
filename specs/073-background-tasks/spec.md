@@ -8,7 +8,7 @@
 
 **Input**: User description: "Background tasks: see, read and stop what the agent leaves running." Covers: a background command's card in the chat, the list of a session's tasks, their output, turns the agent starts by itself when a task ends, and not ending tasks without asking.
 
-**Design reference**: `corisdev/coris-design` @ `b882446`
+**Design reference**: `shoaldev/shoal-design` @ `b882446`
 
 **Screens**: `screens/BackgroundTasks.dc.html` (cards 1 to 6)
 

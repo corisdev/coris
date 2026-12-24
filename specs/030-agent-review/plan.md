@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/030-agent-review/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2`: `screens/AgentFlow.dc.html` (cards 2,
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2`: `screens/AgentFlow.dc.html` (cards 2,
 3, 4), `screens/Main.dc.html`, `screens/MenuBar.dc.html`. Later commits to `AgentFlow.dc.html`
 (`aaf2139`, `3f880c2`) only rename the app and switch icons.
 

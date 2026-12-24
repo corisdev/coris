@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/068-editor-commands/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`: `screens/MenuBar.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`: `screens/MenuBar.dc.html`.
 
 ## Summary
 

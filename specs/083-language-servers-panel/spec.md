@@ -8,7 +8,7 @@
 
 **Input**: User description: "Menu LSP ở bottom bar đã được chuyển vào có design mới, hãy update. Ngoài ra các Dropdown ở Command Center cần hiện scroll nếu dài - với macOS giữ hành vi chỉ hiện khi cuộn, các OS khác dùng đúng OS" (the bottom bar's language server menu has a new design, update it; also, the Command Center's dropdowns must show a scrollbar when they are long: on macOS only while scrolling, on other systems as the system does)
 
-**Design reference**: `corisdev/coris-design` @ `f1d61ac`
+**Design reference**: `shoaldev/shoal-design` @ `f1d61ac`
 
 **Screens**: `screens/Main.dc.html` (the status bar item and the panel; `Tasks` and `Timeline` repeat it), `screens/CommandPalette.dc.html` (the quick pick, whose place and look the panel takes)
 
@@ -147,7 +147,7 @@ The developer never looks at `infra`. They collapse it once; next week, after re
 - **FR-010**: Every top dropdown MUST show a scrollbar when its list is longer than its box, and none when it fits.
 - **FR-011**: On macOS that scrollbar MUST show only while the list scrolls and shortly after, or while it is dragged. On other systems it MUST follow the system's setting.
 - **FR-012**: The scrollbar MUST be draggable without closing the dropdown, choosing a row or taking the focus from the search field.
-- **FR-013**: Sizes, colours, spacing and labels of the panel MUST come from `corisdev/coris-design` @ `f1d61ac`: the list at most 560 high, folder rows 28, server rows 26, icon buttons 22.
+- **FR-013**: Sizes, colours, spacing and labels of the panel MUST come from `shoaldev/shoal-design` @ `f1d61ac`: the list at most 560 high, folder rows 28, server rows 26, icon buttons 22.
 - **FR-014**: The most urgent state of a folder and the reading and saving of collapsed folders MUST live in core crates with unit tests. Window tests MUST cover opening and closing, search, keyboard, folding, row buttons and the scrollbars.
 - **FR-015**: The same change MUST update `019-lsp` (User Story 1, scenarios 7, 10, 11 and 13 to 16, the design reference and the deviation about the menu's search) and, for the new settings key, `docs/ARCHITECTURE.md`.
 

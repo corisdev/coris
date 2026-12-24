@@ -1,6 +1,6 @@
 # Contract: `install.sh`
 
-Address: `https://corisdev.github.io/coris/install.sh` (source
+Address: `https://shoaldev.github.io/coris/install.sh` (source
 `assets/site/install.sh`). Run as `curl -fsSL <address> | sh`. POSIX `sh`;
 passes `shellcheck`.
 
@@ -35,13 +35,13 @@ temporary folder changes before step 7.
 
 ```ini
 Exec="<home>/.local/coris.app/bin/coris" %F
-Icon=<home>/.local/coris.app/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg
+Icon=<home>/.local/coris.app/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg
 ```
 
 All other lines are the tarball's entry unchanged.
 
 ## Removing Coris (README)
 
-Linux: `rm -rf ~/.local/coris.app ~/.local/bin/coris ~/.local/share/applications/dev.coris.Coris.desktop`.
+Linux: `rm -rf ~/.local/coris.app ~/.local/bin/coris ~/.local/share/applications/dev.shoal.Coris.desktop`.
 macOS: `rm -rf /Applications/Coris.app ~/.local/bin/coris`.
 Settings and data are not removed.

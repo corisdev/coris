@@ -8,7 +8,7 @@
 
 **Input**: User description: "Problem matchers: put the errors in a task's output into PROBLEMS, useful also when language servers are off; and user-defined tasks read from `.vscode/tasks.json`, run only in a trusted folder"
 
-**Design reference**: `corisdev/coris-design` @ `0084a46`
+**Design reference**: `shoaldev/shoal-design` @ `0084a46`
 
 **Screens**: `screens/Tasks.dc.html` (the task tree and the runs), `screens/Main.dc.html` (the PROBLEMS panel, the error line, the status bar counts). No new screen.
 

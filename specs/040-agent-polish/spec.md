@@ -12,7 +12,7 @@ updating after Remote Control; the chat scroll jitters and jumps while the agent
 how many tokens continuing an ended session costs; the composer font in a new session is
 smaller than in the chat.
 
-**Design reference**: `corisdev/coris-design` @ `c1a87b0`. Boards: `AskQuestion.dc.html`
+**Design reference**: `shoaldev/shoal-design` @ `c1a87b0`. Boards: `AskQuestion.dc.html`
 (Agent questions), `ContextUsage.dc.html` (Context details), and on `Main`, `Tasks`, `Timeline`
 the Sessions header ("needs you" count, blue "Answer" chip), the usage popover's Context section
 and the composer's context ring. The reopen notice has no board; the Deviations section says

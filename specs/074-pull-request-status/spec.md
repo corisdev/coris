@@ -8,7 +8,7 @@
 
 **Input**: User description: "Follow the pull request of a session: checks and reviews, and hand them to the agent." Covers: the pull request of a session's branch in the header and the sidebar, its checks and reviews, putting a failed check or chosen comments in the message box, letting the agent fix failing checks, and what follows a merge.
 
-**Design reference**: `corisdev/coris-design` @ `b882446`
+**Design reference**: `shoaldev/shoal-design` @ `b882446`
 
 **Screens**: `screens/PullRequest.dc.html` (cards 1 to 6)
 

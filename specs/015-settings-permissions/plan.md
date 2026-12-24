@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/015-settings-permissions/spec.md` (clarified 2026-12-13; the remaining open points are decided in research.md).
 
-**Design reference**: `corisdev/coris-design` @ `8ccec54`, `screens/SettingsPermissions.dc.html`. Since `c6021cd` only the window chrome of this screen changed.
+**Design reference**: `shoaldev/shoal-design` @ `8ccec54`, `screens/SettingsPermissions.dc.html`. Since `c6021cd` only the window chrome of this screen changed.
 
 ## Summary
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/011-split-view/spec.md`, clarified on 2026-12-13. It also completes `027-agent-sessions` T053 (each Chat pane bound to its own session) and with it milestone M6.
 
-**Design reference**: `corisdev/coris-design` @ `ec65498`. Screen: `screens/Split.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `ec65498`. Screen: `screens/Split.dc.html`.
 
 ## Summary
 

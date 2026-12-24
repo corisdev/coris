@@ -29,8 +29,8 @@
 
 ### User Story 2 - Coris in the Linux launcher (Priority: P2)
 
-- The Linux archive holds `coris`, `dev.coris.Coris.desktop`, `dev.coris.Coris.svg`, `LICENSE` and `README.md`. The README says where to copy the entry and the icon.
-- The window's application id is `dev.coris.Coris` (the macOS bundle identifier), so Wayland and X11 desktops pair the running window with the entry.
+- The Linux archive holds `coris`, `dev.shoal.Coris.desktop`, `dev.shoal.Coris.svg`, `LICENSE` and `README.md`. The README says where to copy the entry and the icon.
+- The window's application id is `dev.shoal.Coris` (the macOS bundle identifier), so Wayland and X11 desktops pair the running window with the entry.
 - The macOS package fails when the icon cannot be made, instead of shipping an app without one.
 
 ## Deviations

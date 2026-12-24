@@ -26,7 +26,7 @@ cargo test -p coris_ui general       # window tests of the page, notifications, 
 cargo run -p coris_ui --features visual-test --example shot -- <folder> /tmp/general.png general
 ```
 
-Compare with `../coris-design/screens/SettingsGeneral.dc.html` at 1440×900. The check covers:
+Compare with `../shoal-design/coris/screens/SettingsGeneral.dc.html` at 1440×900. The check covers:
 
 - two columns;
 - rows 44 high, switches 34×20, segments 24 high and fields 190×26 (SC-002);

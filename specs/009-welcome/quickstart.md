@@ -20,7 +20,7 @@ Scoped while iterating: `cargo test -p coris_git clone`, `cargo test -p coris_ag
 cargo run -p coris_ui --features visual-test --example shot -- /tmp /tmp/welcome.png welcome
 ```
 
-Compare with `../coris-design/screens/Welcome.dc.html` at 1440×900: column 720, buttons 36, recent
+Compare with `../shoal-design/coris/screens/Welcome.dc.html` at 1440×900: column 720, buttons 36, recent
 rows 52, agent rows 40, within 1 px. The `welcome` view ignores the folder and shows an empty
 workspace with the sample rows of research R9. Expected difference: no mark in the title bar
 (research R3).

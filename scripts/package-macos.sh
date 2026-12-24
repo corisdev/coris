@@ -40,7 +40,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>Coris</string>
   <key>CFBundleDisplayName</key><string>Coris</string>
-  <key>CFBundleIdentifier</key><string>dev.coris.Coris</string>
+  <key>CFBundleIdentifier</key><string>dev.shoal.Coris</string>
   <key>CFBundleExecutable</key><string>coris</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$short_version</string>

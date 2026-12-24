@@ -8,7 +8,7 @@
 
 **Input**: The General page of Settings: startup, files (auto save, ignored files, unsaved tabs), notifications, defaults for new sessions (agent, worktree or folder, worktree location, branch prefix, cleanup after merge), updates and privacy, with the User / Workspace / folder scope and settings marked "user only". Depends on `007-settings` (the Settings tab, navigation and scope chips); its values feed `006-new-session`, `009-welcome`, `010-search`, `012-main-window-controls` and `013-dialogs`.
 
-**Design reference**: `corisdev/coris-design` @ `8ccec54` (synced 2026-12-13 from `c6021cd`: the scope chips now switch scope, with set-here dots, "From …" labels, Reset and locked user-only sections)
+**Design reference**: `shoaldev/shoal-design` @ `8ccec54` (synced 2026-12-13 from `c6021cd`: the scope chips now switch scope, with set-here dots, "From …" labels, Reset and locked user-only sections)
 
 **Screens**: `screens/SettingsGeneral.dc.html` (unchanged up to `dae88b2` but for the shared chrome: title bar and status bar, owned by `003`, `035` and `019`); `screens/AgentFlow.dc.html` card 7 (system notification and sound)
 

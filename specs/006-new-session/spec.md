@@ -8,7 +8,7 @@
 
 **Input**: The dialog that starts an agent session: agent, folder, chat or terminal, new worktree or in place, branch, task description. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd`
 
 **Screens**: `screens/NewSession.dc.html`; `screens/SettingsGeneral.dc.html` (the "New sessions" defaults)
 

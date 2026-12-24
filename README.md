@@ -108,13 +108,13 @@ The script writes only in your home folder:
 
 - `~/.local/coris.app`, the program, replaced as a whole by each update;
 - `~/.local/bin/coris`, a link to it;
-- `~/.local/share/applications/dev.coris.Coris.desktop`, the launcher entry
+- `~/.local/share/applications/dev.shoal.Coris.desktop`, the launcher entry
   with the Coris logo.
 
 To remove Coris:
 
 ```sh
-rm -rf ~/.local/coris.app ~/.local/bin/coris ~/.local/share/applications/dev.coris.Coris.desktop
+rm -rf ~/.local/coris.app ~/.local/bin/coris ~/.local/share/applications/dev.shoal.Coris.desktop
 ```
 
 > [!NOTE]

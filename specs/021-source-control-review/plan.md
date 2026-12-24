@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/021-source-control-review/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `fc62caf` (`screens/SourceControl.dc.html` diff pane, `screens/Main.dc.html` Changes tab, `screens/Dialogs.dc.html`). Current with the design repository's `origin/main`.
+**Design reference**: `shoaldev/shoal-design` @ `fc62caf` (`screens/SourceControl.dc.html` diff pane, `screens/Main.dc.html` Changes tab, `screens/Dialogs.dc.html`). Current with the design repository's `origin/main`.
 
 ## Summary
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/084-editor-context-menu/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `f1d61ac`. The menu itself is not drawn (spec, Deviations).
+**Design reference**: `shoaldev/shoal-design` @ `f1d61ac`. The menu itself is not drawn (spec, Deviations).
 
 ## Summary
 

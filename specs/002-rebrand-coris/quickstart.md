@@ -44,7 +44,7 @@ arrives with M1; this feature fixes the names only.
 ```sh
 ls assets/brand | wc -l        # 8
 for f in assets/brand/*.svg; do
-  cmp "$f" <(git -C ../coris-design show "0a29a70:brand/$(basename "$f")") || echo "DIFF $f"
+  cmp "$f" <(git -C ../shoal-design show "0a29a70:brand/$(basename "$f")") || echo "DIFF $f"
 done
 ```
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/034-timeline/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `7c0beff` (`screens/Timeline.dc.html`, `screens/MenuBar.dc.html`). The Timeline panel is unchanged since `dae88b2`, the commit the spec records; the commits since touch only the composer and chat.
+**Design reference**: `shoaldev/shoal-design` @ `7c0beff` (`screens/Timeline.dc.html`, `screens/MenuBar.dc.html`). The Timeline panel is unchanged since `dae88b2`, the commit the spec records; the commits since touch only the composer and chat.
 
 ## Summary
 

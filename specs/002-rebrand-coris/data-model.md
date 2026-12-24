@@ -24,5 +24,5 @@ or `<project>/.ade/` are ignored.
 ## Brand asset
 
 - **Fields**: file name, bytes
-- **Set**: the eight SVG files in `../coris-design/brand/` at commit `0a29a70`
+- **Set**: the eight SVG files in `../shoal-design/coris/brand/` at commit `0a29a70`
 - **Rule**: Each file in `assets/brand/` is byte-identical to its source (FR-006).

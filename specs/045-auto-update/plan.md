@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/045-auto-update/spec.md`
 
-**Design reference**: `../coris-design` at `c1a87b0`: `SettingsGeneral.dc.html` (Updates and privacy), `Notifications.dc.html` (window banner), `MenuBar.dc.html` (see the spec).
+**Design reference**: `../shoal-design` at `c1a87b0`: `SettingsGeneral.dc.html` (Updates and privacy), `Notifications.dc.html` (window banner), `MenuBar.dc.html` (see the spec).
 
 ## Summary
 

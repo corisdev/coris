@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/064-checkpoints-fork/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `3f880c2`: `screens/Checkpoints.dc.html` cards 1–4
+**Design reference**: `shoaldev/shoal-design` @ `3f880c2`: `screens/Checkpoints.dc.html` cards 1–4
 and the protocol notes; `screens/Main.dc.html` (checkpoint line, restore and fork dialogs).
 
 ## Summary

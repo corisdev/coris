@@ -54,4 +54,4 @@ Open it: `cargo run -p coris -- "$dir/review"`, window 1440×900, Changes tab. T
 
 ## 6. Design check
 
-At 1440×900 compare the diff header (36), Split headers (28), line height (21) and line numbers (34) with the diff pane of `../coris-design/screens/SourceControl.dc.html` (SC-004); list differences in the spec's Deviations table.
+At 1440×900 compare the diff header (36), Split headers (28), line height (21) and line numbers (34) with the diff pane of `../shoal-design/coris/screens/SourceControl.dc.html` (SC-004); list differences in the spec's Deviations table.

@@ -159,7 +159,7 @@ fn send_system_notification(
         {
             static APP: std::sync::Once = std::sync::Once::new();
             APP.call_once(|| {
-                let _ = notify_rust::set_application("dev.coris.Coris");
+                let _ = notify_rust::set_application("dev.shoal.Coris");
             });
         }
         let mut notification = notify_rust::Notification::new();

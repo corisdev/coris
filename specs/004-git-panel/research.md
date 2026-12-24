@@ -1,6 +1,6 @@
 # Research: Git panel in the Changes tab
 
-Sources: `spec.md` (with the 2026-12-11 clarifications), `../coris-design` at `c6021cd` (read from `origin/main`)
+Sources: `spec.md` (with the 2026-12-11 clarifications), `../shoal-design` at `c6021cd` (read from `origin/main`)
 (`screens/Main.dc.html`, `screens/SourceControl.dc.html`), `crates/coris_git` and `crates/coris_ui`
 at `3b79722`, `docs/ARCHITECTURE.md`, `gpui-component` 0.13 sources.
 

@@ -8,7 +8,7 @@
 
 **Input**: The Changes tab of the right sidebar: one collapsible block per repository (commit message, Commit button, Merge Changes / Staged Changes / Changes groups, list or tree view, stage and unstage per file), and below it a panel with Branches / Remotes / Stashes / Tags tabs and a Refresh button, each listing by folder. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `fc62caf`
+**Design reference**: `shoaldev/shoal-design` @ `fc62caf`
 
 **Screens**: `screens/Main.dc.html` (Changes tab), `screens/SourceControl.dc.html` (right sidebar), `screens/Dialogs.dc.html` (discard confirmation and error dialogs)
 

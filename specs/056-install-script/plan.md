@@ -5,7 +5,7 @@
 ## Summary
 
 One POSIX `install.sh`, served by GitHub Pages at
-`https://corisdev.github.io/coris/install.sh`, installs the newest release of
+`https://shoaldev.github.io/coris/install.sh`, installs the newest release of
 the chosen channel: on Linux the tarball's `coris.app` folder into
 `~/.local`, a `~/.local/bin/coris` link and a launcher entry with full paths
 (no root); on macOS `Coris.app` into `/Applications`. It checks the SHA-256
@@ -76,7 +76,7 @@ specs/056-install-script/
 ```text
 assets/site/install.sh                     new: the install script (contracts/install-script.md)
 assets/site/index.html                     moved from assets/linux/index.html, rewritten
-assets/linux/dev.coris.Coris.desktop       kept (tarball's entry)
+assets/linux/dev.shoal.Coris.desktop       kept (tarball's entry)
 assets/linux/{AppRun,nfpm.yaml,postinst.sh,postremove.sh,coris.sources,coris.repo,coris-archive-keyring.asc}   removed
 scripts/check-install.sh                   new: runs install.sh on a dist tarball in containers
 scripts/{package-appimage,package-linux,check-linux-packages,build-package-repository,check-package-repository,package-key}.sh   removed

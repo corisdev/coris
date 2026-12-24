@@ -8,7 +8,7 @@
 
 **Input**: User description: "Find in Folder and Find in Files like VS Code, extending 010-search. (1) "Find in Workspace" (Cmd/Ctrl Shift F) seeds the Search field from the editor: the selected text if it is on one line, else the word under the cursor; nothing seeded when no file tab is focused or the selection spans lines. (2) "Find in Folder…" in the Files tab context menu on every folder (root and subfolders), not only roots: it opens the Search tab, shows the details, and fills "files to include" with the folder's relative path in VS Code form (`./src/ui`; in a multi-folder workspace `./<FolderName>/src/ui`, root row gives `./<FolderName>`), then focuses the query field. (3) Make "files to include" and "files to exclude" real: comma-separated glob patterns (gitignore-style, `**`, `{a,b}`, `./` prefix anchored to the folder, a bare name like `src` matches that folder anywhere), "Search only in Open Editors" toggle working, "Use Exclude Settings and Ignore Files" toggle working (off = search ignored files too). Changing them re-runs the search. Core glob matching lives in coris_project with tests. Replace, search editor and send to agent stay out of scope."
 
-**Design reference**: `corisdev/coris-design` @ `7c0beff`
+**Design reference**: `shoaldev/shoal-design` @ `7c0beff`
 
 **Screens**: `screens/Main.dc.html` and `screens/Search.dc.html` (the "files to include" and "files to exclude" fields with their toggles, already drawn by `010-search`). No new screen.
 

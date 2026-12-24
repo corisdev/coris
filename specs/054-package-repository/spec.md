@@ -17,7 +17,7 @@
 ### Session 2026-12-21
 
 - Q: Why a repository? → A: a `.deb`/`.rpm` install only announces a new version (`045` FR-001, `046` FR-008), and the user reported that as "Linux shows the update but cannot install it". With a repository, the system's own updater (`apt upgrade`, `dnf upgrade`, the Software/Discover update list) installs new versions; Coris still never replaces files a package manager owns.
-- Q: Where is it hosted, and what does it cost? → A: GitHub Pages of the public `corisdev/coris` repository: no cost. Pages allows a 1 GB site and about 100 GB of transfer a month; one release's `.deb` and `.rpm` are about 66 MB together, so the repository keeps only the newest few versions (FR-006).
+- Q: Where is it hosted, and what does it cost? → A: GitHub Pages of the public `shoaldev/coris` repository: no cost. Pages allows a 1 GB site and about 100 GB of transfer a month; one release's `.deb` and `.rpm` are about 66 MB together, so the repository keeps only the newest few versions (FR-006).
 - Q: Why not a PPA or COPR? → A: both rebuild from source on their own builders (Launchpad builds have no network); Coris's Rust and GPUI build does not fit that. Out of scope.
 - Q: Why a new key? → A: apt and dnf verify OpenPGP signatures only; the minisign key that signs `SHA256SUMS.txt` cannot be used.
 - Q: Does installing the downloaded `.deb`/`.rpm` also add the repository? → A: yes, as Chrome's and VS Code's packages do. The package carries the repository source and the public key, so one install of the file is enough for every later upgrade, and an existing `.deb`/`.rpm` install joins the repository with its next manual upgrade. The source names the channel of the package's own version: a pre-release adds Preview, a final release adds Stable. This changes `046` FR-002 (Deviations).
@@ -159,7 +159,7 @@ A user whose Coris came from the package sees, in the existing announce banner a
 
 ## Assumptions
 
-- The repository is public, so GitHub Pages is free; Pages is turned on once by the maintainer (source: GitHub Actions or the `gh-pages` branch, decided in `plan.md`). The site URL is `https://corisdev.github.io/coris/` unless a custom domain is set later.
+- The repository is public, so GitHub Pages is free; Pages is turned on once by the maintainer (source: GitHub Actions or the `gh-pages` branch, decided in `plan.md`). The site URL is `https://shoaldev.github.io/coris/` unless a custom domain is set later.
 - Only x86_64, as in `046`.
 - The `.deb` stays unsigned (apt trusts the signed index); the `.rpm` is signed (Deviations).
 - The README suggests Preview while every release is a pre-release, and Stable once `0.1.0` is out.

@@ -227,7 +227,7 @@ the folder, and opening a matching file offers it again.
 - [X] T022 [P] Visual check in `crates/coris_ui/src/visual.rs` and `crates/coris_ui/examples/shot.rs`:
   - Add `shot` views `lsp-offer=<file>`, which shows the offer with a fake installer, and `lsp-installed`, which shows Settings with the Installed card.
   - Compare them with the toasts of `Notifications.dc.html` and the page of `Settings.dc.html` @ `7c0beff`. Record any differences in the spec's Design reference.
-  - Draft the request for an offer screen to `../coris-design`, as `docs/DESIGN-SYNC.md` describes.
+  - Draft the request for an offer screen to `../shoal-design`, as `docs/DESIGN-SYNC.md` describes.
 - [X] T023 [P] Update `docs/ARCHITECTURE.md`:
   - The Language servers section: catalogue and sources, the shared installer, the offer, and no download without Install.
   - The dependency table: `tar` in `coris_lsp::install::node`.

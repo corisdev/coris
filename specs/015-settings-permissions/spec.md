@@ -8,7 +8,7 @@
 
 **Input**: The Permissions page of Settings: the default permission mode for new sessions (Ask, Accept edits, Auto), six agent actions each set to Allow / Ask / Deny, command rules with a scope, trusted folders, and a preview of what is saved. Depends on `007-settings` (the Settings tab, navigation and scope chips); feeds the permission card and mode control of `012-main-window-controls`, the permission dialog of `013-dialogs` and the language server warning of `007-settings`.
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2` (the page is unchanged since `c6021cd`; the navigation now lists General, Agents, Permissions, Git, Appearance, Keymap); `b0b3d17` adds only the menu labels of the title bar Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2` (the page is unchanged since `c6021cd`; the navigation now lists General, Agents, Permissions, Git, Appearance, Keymap); `b0b3d17` adds only the menu labels of the title bar Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/SettingsPermissions.dc.html`
 

@@ -11,7 +11,7 @@ Zed checks no checksum and no signature in either path; Coris does (R3, R8).
 ## R1 Where the script lives
 
 - **Decision**: `assets/site/install.sh`, served by GitHub Pages at
-  `https://corisdev.github.io/coris/install.sh`. The Pages site becomes
+  `https://shoaldev.github.io/coris/install.sh`. The Pages site becomes
   `assets/site/` (the script and a one-page `index.html` pointing to the
   README), deployed by `.github/workflows/pages.yml`, which replaces
   `package-repository.yml` and keeps its trigger: `release.yml`'s publish job
@@ -32,11 +32,11 @@ Zed checks no checksum and no signature in either path; Coris does (R3, R8).
 ## R2 Finding the release
 
 - **Decision**: the script asks GitHub's REST API without credentials:
-  Stable `GET /repos/corisdev/coris/releases/latest` (newest final release,
+  Stable `GET /repos/shoaldev/coris/releases/latest` (newest final release,
   drafts and pre-releases excluded by GitHub), Preview
-  `GET /repos/corisdev/coris/releases?per_page=1` (newest published release,
+  `GET /repos/shoaldev/coris/releases?per_page=1` (newest published release,
   pre-releases included). It takes the first `"tag_name"` with `sed` and
-  downloads `https://github.com/corisdev/coris/releases/download/<tag>/<asset>`
+  downloads `https://github.com/shoaldev/coris/releases/download/<tag>/<asset>`
   and `SHA256SUMS.txt` from there. The channel is `CORIS_CHANNEL`
   (`stable`, default, or `preview`). A Stable 404 (no final release yet) stops
   with "no Stable release yet; use CORIS_CHANNEL=preview".
@@ -60,8 +60,8 @@ Zed checks no checksum and no signature in either path; Coris does (R3, R8).
 ## R4 The Linux tarball and the install folder
 
 - **Decision**: `coris-<v>-linux-x86_64.tar.gz` (name unchanged) holds one
-  folder, `coris.app/`: `bin/coris`, `share/applications/dev.coris.Coris.desktop`,
-  `share/icons/hicolor/scalable/apps/dev.coris.Coris.svg`, `LICENSE`,
+  folder, `coris.app/`: `bin/coris`, `share/applications/dev.shoal.Coris.desktop`,
+  `share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg`, `LICENSE`,
   `README.md` (contracts/release-assets.md). The script unpacks into
   `~/.local/.coris-install-XXXXXX` (same file system), checks it (R3), then
   renames `~/.local/coris.app` to `~/.local/coris.app.previous`, the new one to
@@ -75,9 +75,9 @@ Zed checks no checksum and no signature in either path; Coris does (R3, R8).
 
 ## R5 The launcher entry
 
-- **Decision**: copy `coris.app/share/applications/dev.coris.Coris.desktop`
+- **Decision**: copy `coris.app/share/applications/dev.shoal.Coris.desktop`
   to `~/.local/share/applications/`, with `sed` replacing `Exec=coris` by
-  `Exec="<home>/.local/coris.app/bin/coris"` and `Icon=dev.coris.Coris` by the
+  `Exec="<home>/.local/coris.app/bin/coris"` and `Icon=dev.shoal.Coris` by the
   icon's full path. A home path holding `"`, `\`, `|`, `&` or a newline stops the
   script before any change. `update-desktop-database ~/.local/share/applications`
   runs when present. No icon theme cache is needed: the icon is a full path.
@@ -85,7 +85,7 @@ Zed checks no checksum and no signature in either path; Coris does (R3, R8).
   existing `~/.local/bin/coris` that is not a link stops the script.
 - **Rationale**: FR-004, Zed's approach; the entry points at a fixed path, so
   an update by the app needs no change to it.
-- **Alternatives**: `Icon=dev.coris.Coris` with the icon copied into
+- **Alternatives**: `Icon=dev.shoal.Coris` with the icon copied into
   `~/.local/share/icons` (one more file to remove, and a cache to refresh).
 
 ## R6 macOS
@@ -160,7 +160,7 @@ Zed checks no checksum and no signature in either path; Coris does (R3, R8).
 ## R10 The README and the old installs
 
 - **Decision**: the Linux and macOS install sections become the one command
-  (`curl -fsSL https://corisdev.github.io/coris/install.sh | sh`, with
+  (`curl -fsSL https://shoaldev.github.io/coris/install.sh | sh`, with
   `CORIS_CHANNEL=preview` shown while only pre-releases exist), the list of
   what it writes, how to remove it, and one paragraph for AppImage,
   `.deb`/`.rpm` and repository users (remove the package and

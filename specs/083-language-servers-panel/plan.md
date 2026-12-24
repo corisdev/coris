@@ -2,7 +2,7 @@
 
 **Branch**: `feat/083-language-servers-panel` | **Date**: 2026-12-23 | **Spec**: [spec.md](./spec.md)
 
-**Design reference**: `corisdev/coris-design` @ `f1d61ac`: `screens/Main.dc.html`,
+**Design reference**: `shoaldev/shoal-design` @ `f1d61ac`: `screens/Main.dc.html`,
 `screens/CommandPalette.dc.html`.
 
 ## Summary

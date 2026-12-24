@@ -45,8 +45,8 @@ region task below includes replacing that region's literals with the tokens adde
 
 **⚠️ CRITICAL**: Region tasks use the tokens from T004; finish this phase first
 
-- [X] T003 Check every color in the README token table of `../coris-design` at `0a29a70` against `crates/coris_ui/src/theme.rs` with the loop in quickstart.md step 2; correct `theme.rs` where they differ (FR-002, research R1)
-- [X] T004 Add to `crates/coris_ui/src/theme.rs` a spacing scale on the design's 2 px step (`SPACE_2`, `SPACE_4`, `SPACE_6`, `SPACE_8`, `SPACE_10`, `SPACE_12`, `SPACE_14`, `SPACE_16`), the icon sizes the regions use, and the window-button offset (12, 13) now written in `lib.rs`; for a value off the step, check `../coris-design/screens/Main.dc.html` and either name it with a comment saying where it is used or use the nearest step (research R3)
+- [X] T003 Check every color in the README token table of `../shoal-design` at `0a29a70` against `crates/coris_ui/src/theme.rs` with the loop in quickstart.md step 2; correct `theme.rs` where they differ (FR-002, research R1)
+- [X] T004 Add to `crates/coris_ui/src/theme.rs` a spacing scale on the design's 2 px step (`SPACE_2`, `SPACE_4`, `SPACE_6`, `SPACE_8`, `SPACE_10`, `SPACE_12`, `SPACE_14`, `SPACE_16`), the icon sizes the regions use, and the window-button offset (12, 13) now written in `lib.rs`; for a value off the step, check `../shoal-design/coris/screens/Main.dc.html` and either name it with a comment saying where it is used or use the nearest step (research R3)
 - [X] T005 In `crates/coris_ui/src/theme.rs`, rename `RADIUS_BUBBLE` to `RADIUS_INPUT` (the design's name for 10) and keep `RADIUS_COMPOSER` 12 only if `Main.dc.html` draws the composer at 12, otherwise use `RADIUS_INPUT`; update its uses in `crates/coris_ui/src/chat.rs` and `crates/coris_ui/src/composer.rs` (research R3)
 - [X] T006 [P] In `crates/coris_ui/src/widgets.rs`, check `Fonts::install` picks `UI_FONT` / `MONO_FONT` when installed and the fallbacks otherwise, once at start (data-model.md `Fonts.ui`, `Fonts.mono`; research R2); replace its `px(n)` literals with `theme.rs` tokens
 - [X] T007 [P] In `crates/coris_ui/src/sample.rs`, check the placeholder data against data-model.md: `Session.folder` names an entry of `FOLDERS`; exactly one `Session.selected` is true; `TreeRow.dir` rows come before file rows at each depth in `API_TREE` and `WEB_TREE`; `TreeRow.status`, `Change.color` and `OPEN_FILE_STATUS` use `theme` constants, never literals (FR-001, FR-003)
@@ -138,7 +138,7 @@ region task below includes replacing that region's literals with the tokens adde
 - [X] T025 Run the two `grep` checks of quickstart.md step 2 over `crates/coris_ui/src/*.rs`; both print nothing (FR-001)
 - [X] T026 Run quickstart.md step 3 and confirm `gpui` is named only in `crates/coris_ui/Cargo.toml` (FR-005, FR-008)
 - [X] T027 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` from the root `Cargo.toml` and fix what they report (SC-001)
-- [ ] T028 Run `cargo run -p coris` at 1440×900 and 1200×800 beside `../coris-design/screens/Main.dc.html`; add every visible difference not yet listed, and remove rows no longer true (for example after T004 moved spacing to the step), in "Deviations from the design" of `specs/003-main-shell/spec.md` (SC-003)
+- [ ] T028 Run `cargo run -p coris` at 1440×900 and 1200×800 beside `../shoal-design/coris/screens/Main.dc.html`; add every visible difference not yet listed, and remove rows no longer true (for example after T004 moved spacing to the step), in "Deviations from the design" of `specs/003-main-shell/spec.md` (SC-003)
 - [ ] T029 Walk through `specs/003-main-shell/quickstart.md` end to end, including the check that no child process starts (FR-007)
 
 ---

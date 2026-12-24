@@ -8,7 +8,7 @@
 
 **Input**: User description: keep checking for updates on its own; when a newer version exists, show an Update button beside the two sidebar toggles; only a press downloads it, with the download's percent inside the button; when it is done, restart and update at once, asking first only when work is still running. Rename "Install updates automatically" to "Check for updates automatically"; Off means Coris never checks on its own.
 
-**Design reference**: `../coris-design` at `c1a87b0`. The design has no Update button; its size and colors follow the title bar's controls (height 22, the primary fill of the dialogs' confirm button). The switch keeps its place in `screens/SettingsGeneral.dc.html`, Updates and privacy, with a new label and hint.
+**Design reference**: `../shoal-design` at `c1a87b0`. The design has no Update button; its size and colors follow the title bar's controls (height 22, the primary fill of the dialogs' confirm button). The switch keeps its place in `screens/SettingsGeneral.dc.html`, Updates and privacy, with a new label and hint.
 
 ## Changes to `045`
 

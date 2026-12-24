@@ -2,7 +2,7 @@
 
 ## R1. Hosting and publishing
 
-- **Decision**: GitHub Pages of `corisdev/coris`, published as a **Pages deployment from a workflow** (`actions/upload-pages-artifact` + `actions/deploy-pages`), not a `gh-pages` branch. Pages' source is set once to "GitHub Actions" (`quickstart.md`, maintainer setup). The site URL is `https://corisdev.github.io/coris/`.
+- **Decision**: GitHub Pages of `shoaldev/coris`, published as a **Pages deployment from a workflow** (`actions/upload-pages-artifact` + `actions/deploy-pages`), not a `gh-pages` branch. Pages' source is set once to "GitHub Actions" (`quickstart.md`, maintainer setup). The site URL is `https://shoaldev.github.io/coris/`.
 - **Rationale**: a deployment replaces the whole site at once and keeps no binaries in git (FR-007) — better than a force-pushed orphan branch, which still sends ~400 MB per push and leaves unreachable objects behind. Pages is free for a public repository; the site limit is 1 GB, the artifact is ~400 MB at most (R5).
 - **Alternatives**: orphan `gh-pages` branch (the input; rejected above). Cloudsmith OSS (approval needed, a third party). Cloudflare R2 (account and own domain). PPA/COPR (spec Clarifications).
 

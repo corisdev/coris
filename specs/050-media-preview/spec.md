@@ -8,7 +8,7 @@
 
 **Input**: User description: preview images and SVG like VS Code, and make the Markdown preview easy to read by learning from VS Code's built-in preview. Audio, video and a preview beside the source with scroll sync are out of scope.
 
-**Design reference**: none. `../coris-design` has no image view and no Markdown preview screen. Layout and colors follow VS Code's built-in Image Preview and Markdown preview, drawn with the One Dark Pro tokens of `crates/coris_ui/src/theme.rs`; the Show Source / Open Preview button is the one Markdown already has (`editor.rs`).
+**Design reference**: none. `../shoal-design` has no image view and no Markdown preview screen. Layout and colors follow VS Code's built-in Image Preview and Markdown preview, drawn with the One Dark Pro tokens of `crates/coris_ui/src/theme.rs`; the Show Source / Open Preview button is the one Markdown already has (`editor.rs`).
 
 ## Clarifications
 

@@ -1,7 +1,7 @@
 # Research: Language servers panel and scrollbars (083)
 
 Sources: this repository at `0bd3e3b`, `gpui-component` / `gpui-base` 0.13.0, `gpui-fast` 0.1.22,
-`coris-design` @ `f1d61ac`. Built on `main` at `37b36ce`, which added the theme picker (`016`).
+`shoal-design` @ `f1d61ac`. Built on `main` at `37b36ce`, which added the theme picker (`016`).
 
 ## R0. What happens today
 

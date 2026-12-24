@@ -1,6 +1,6 @@
 # UI contract: Git settings page
 
-Layout, sizes, colors and labels come from `../coris-design/screens/SettingsGit.dc.html` @ `26e4c8c`. Rows reuse the anatomy and element ids of General (`014` contracts/ui.md): a row id `git-stashes` gives `general-row-git-stashes`, `general-switch-git-stashes`, `general-dot-…`, `general-from-…`, `general-reset-…`; dot at −8 px, title with origin in `subtle` 11.5, hint in `muted` 12, Reset chip, control at the right, 44 px rows.
+Layout, sizes, colors and labels come from `../shoal-design/coris/screens/SettingsGit.dc.html` @ `26e4c8c`. Rows reuse the anatomy and element ids of General (`014` contracts/ui.md): a row id `git-stashes` gives `general-row-git-stashes`, `general-switch-git-stashes`, `general-dot-…`, `general-from-…`, `general-reset-…`; dot at −8 px, title with origin in `subtle` 11.5, hint in `muted` 12, Reset chip, control at the right, 44 px rows.
 
 ## Page header
 

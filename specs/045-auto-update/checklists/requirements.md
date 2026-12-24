@@ -25,7 +25,7 @@
 - [x] All functional requirements have clear acceptance criteria
 - [x] User scenarios cover primary flows
 - [x] Deviations from `014` are recorded
-- [x] Design reference recorded (`../coris-design` at `c1a87b0`) and its labels used as drawn; additions to the design are listed in Deviations
+- [x] Design reference recorded (`../shoal-design` at `c1a87b0`) and its labels used as drawn; additions to the design are listed in Deviations
 
 ## Notes
 

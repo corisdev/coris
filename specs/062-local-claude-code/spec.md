@@ -8,7 +8,7 @@
 
 **Input**: User description: An option "Use the Claude Code installed on this computer" (off by default, user settings only) in Settings › Agents. On, Coris starts the Claude Code adapter with the `claude` found on the login search path, so the chat uses the CLI the user keeps up to date and a new model is there after `claude update`, without waiting for a new adapter. Off, the adapter uses the Claude Code that comes with it, as today. A missing or too old `claude` is said clearly, with a way back. It applies from the next start of the agent's process and stops no running session. Claude Code only; Codex is out of scope. Nothing is run to find the CLI, no credentials are stored. Builds on `061`.
 
-**Design reference**: `../coris-design` at `f57d32b`. `screens/Settings.dc.html`, Settings › Agents: the agents table. The design does not draw this option (Deviations).
+**Design reference**: `../shoal-design` at `f57d32b`. `screens/Settings.dc.html`, Settings › Agents: the agents table. The design does not draw this option (Deviations).
 
 ## Clarifications
 

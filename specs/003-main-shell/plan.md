@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/003-main-shell/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `0a29a70` (`screens/Main.dc.html`, `screens/Tokens.dc.html`).
+**Design reference**: `shoaldev/shoal-design` @ `0a29a70` (`screens/Main.dc.html`, `screens/Tokens.dc.html`).
 The design repository is at `b04f7ee`; the only change since `0a29a70` adds `CHANGELOG.md` and a
 README section about it, and touches no screen, so the spec is current.
 

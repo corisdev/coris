@@ -6,7 +6,7 @@
    `gpg --batch --passphrase '' --quick-gen-key 'Coris Packages' rsa4096 sign never`
 2. Commit the public key as `assets/linux/coris-archive-keyring.asc` (`gpg --armor --export <fingerprint>`), replacing `UNSET`.
 3. Store the private key as the repository secret `PACKAGE_SIGNING_KEY` (`gpg --armor --export-secret-keys <fingerprint>`), then delete it from the machine or keep it offline.
-4. Turn on Pages with the source "GitHub Actions" (Settings › Pages, or `gh api -X POST repos/corisdev/coris/pages -f build_type=workflow`).
+4. Turn on Pages with the source "GitHub Actions" (Settings › Pages, or `gh api -X POST repos/shoaldev/coris/pages -f build_type=workflow`).
 
 ## Checks
 

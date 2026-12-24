@@ -8,7 +8,7 @@
 
 **Input**: Milestone M3 of `docs/ARCHITECTURE.md`: the Terminal tab of the center column becomes a real terminal. One pseudo-terminal per terminal, several terminals, the shell starts in a workspace folder, resize, scrollback, copy and paste, theme colours, and agent CLIs (`claude`, `codex`) running inside it. Done when `claude` runs inside the app.
 
-**Design reference**: `corisdev/coris-design` @ `fc62caf`
+**Design reference**: `shoaldev/shoal-design` @ `fc62caf`
 
 **Screens**: `screens/Main.dc.html` (center column, Terminal tab: the 30 high terminal bar with its chips and "+", the terminal body)
 
@@ -185,7 +185,7 @@ The developer prefers fish, nushell or a shell with arguments.
 - **FR-012**: Starting a folder, workspace or the app MUST NOT start a terminal; a terminal starts only when the user selects the Terminal tab with none running (or none of the selected session's, `012` US1), presses "+" or "New terminal" (constitution III).
 - **FR-013**: Terminal output and input MUST NOT be logged or sent anywhere (constitution IV).
 - **FR-014**: The pseudo-terminal, the screen state and the exit handling MUST live in `coris_terminal`, with no GPUI dependency, and the terminal library's types MUST NOT appear in its public API (constitution I, V).
-- **FR-015**: Sizes, colours, spacing and labels MUST come from `corisdev/coris-design` @ `fc62caf`; where the design has no value (close mark on a chip, the exit line, "No terminal", the close dialog), the existing chip, `muted` text and `013-dialogs` styles MUST be reused.
+- **FR-015**: Sizes, colours, spacing and labels MUST come from `shoaldev/shoal-design` @ `fc62caf`; where the design has no value (close mark on a chip, the exit line, "No terminal", the close dialog), the existing chip, `muted` text and `013-dialogs` styles MUST be reused.
 - **FR-016**: Terminals MUST NOT be restored when a workspace is reopened. Nothing about terminals is saved in the layout.
 - **FR-017**: A new terminal MUST start in the selected session's folder or worktree (`012` US1); with no session, or its directory gone, in the folder that holds the active editor tab's file, else the workspace's first folder, else the home directory.
 - **FR-018**: With no `[terminal] shell` setting, a terminal MUST run the user's own shell, in the order of User Story 6 scenario 1, and MUST NOT fall back to `/bin/sh` while zsh, bash or fish is installed.

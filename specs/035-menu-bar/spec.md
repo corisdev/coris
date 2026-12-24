@@ -8,7 +8,7 @@
 
 **Input**: The application menu bar of the design: nine menus, File, Edit, Selection, View, Go, Session, Git, Terminal, Help, with every item, separator, submenu and shortcut of the board. From design `2a56330` the menus are the operating system's own and are never drawn in Coris's title bar: on macOS the system menu bar after a "Coris" menu; on Windows and Linux the native menu of the window, where the platform gives one. Items that cannot act are disabled, never hidden; every item is also a palette command named "<Menu>: <Item>". Many items belong to features not built yet; this spec places them, disables them until their feature lands, and names the spec that owns each. The workspace items of the former title-bar workspace chip (`001-app-shell`) move to the File menu. Depends on `003-main-shell` (title bar), `008-command-palette` and `017-settings-keymap`.
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2` (synced 2026-12-14 from `b0b3d17`: `2a56330` moves the menus out of the title bar to the operating system's menu; the menu contents are unchanged)
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2` (synced 2026-12-14 from `b0b3d17`: `2a56330` moves the menus out of the title bar to the operating system's menu; the menu contents are unchanged)
 
 **Screens**: `screens/MenuBar.dc.html` (every menu open, the macOS menu bar, the rules)
 

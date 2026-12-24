@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/008-command-palette/spec.md`, clarified on 2026-12-13. Part C (User Stories 4 to 6, FR-010 to FR-015, design `de6c5d2` and `b0b3d17`) was planned on 2026-12-13 after the spec's design sync; see [Part C](#part-c-quick-pick-and-command-center).
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`; `screens/CommandPalette.dc.html` is unchanged at `ec65498`.
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd`; `screens/CommandPalette.dc.html` is unchanged at `ec65498`.
 
 ## Summary
 

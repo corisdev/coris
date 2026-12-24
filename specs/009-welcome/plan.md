@@ -6,7 +6,7 @@
 on 2026-12-14 (clone through the palette and the system folder dialog; install guides inside Coris;
 SC-004 reworded).
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd` (`Welcome.dc.html` is unchanged up to
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd` (`Welcome.dc.html` is unchanged up to
 `dae88b2`; the title-bar mark removed by `10401d7` stays removed, research R3).
 
 ## Summary

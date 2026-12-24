@@ -43,7 +43,7 @@ helper swap → next start reads `update-result.json`), unchanged.
 |---|---|---|
 | program folder | `~/.local/coris.app` | `/Applications/Coris.app` |
 | command link | `~/.local/bin/coris` → `~/.local/coris.app/bin/coris` | `~/.local/bin/coris` → `/Applications/Coris.app/Contents/MacOS/coris` |
-| launcher entry | `~/.local/share/applications/dev.coris.Coris.desktop` | (none; the `.app`) |
+| launcher entry | `~/.local/share/applications/dev.shoal.Coris.desktop` | (none; the `.app`) |
 | temporary | `~/.local/.coris-install-XXXXXX`, removed on exit | `$TMPDIR/coris-install-XXXXXX`, removed on exit |
 | during replace | `~/.local/coris.app.previous`, removed after | `/Applications/Coris.app.previous`, removed after |
 

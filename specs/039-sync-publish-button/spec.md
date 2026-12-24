@@ -8,7 +8,7 @@
 
 **Input**: User feedback: when there are commits to pull or push, the Commit button becomes Sync; a branch that is not published shows Publish Branch; both as in VS Code.
 
-**Design reference**: `corisdev/coris-design` @ `a4072bc`. The design draws only the Commit button; the Deviations section lists the change.
+**Design reference**: `shoaldev/shoal-design` @ `a4072bc`. The design draws only the Commit button; the Deviations section lists the change.
 
 ## Clarifications
 

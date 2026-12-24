@@ -8,7 +8,7 @@
 
 **Input**: User feedback: the Changes buttons need a loading state; every action that talks to a remote must show that it is running.
 
-**Design reference**: `corisdev/coris-design` @ `c1a87b0`. The design draws no loading state; the Deviations section lists the change.
+**Design reference**: `shoaldev/shoal-design` @ `c1a87b0`. The design draws no loading state; the Deviations section lists the change.
 
 ## Clarifications
 

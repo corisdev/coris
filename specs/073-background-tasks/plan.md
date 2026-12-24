@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/073-background-tasks/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `b882446`: `screens/BackgroundTasks.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `b882446`: `screens/BackgroundTasks.dc.html`.
 
 ## Summary
 

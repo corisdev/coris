@@ -8,7 +8,7 @@
 
 **Input**: The Settings tab: section navigation and the agents table, with settings files stored as JSON. Depends on `003-main-shell`; builds on the settings layers of `001-app-shell`. The language servers section and the scope chips were moved out on 2026-12-13 (see Clarifications).
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd`
 
 **Screens**: `screens/Settings.dc.html`
 

@@ -8,7 +8,7 @@
 
 **Input**: User feedback: Open Folder and Add Folder to Workspace start where the last folder was picked; the status bar shows the real commits to sync and syncs on a click, as VS Code; the problem counts show only with language servers on; a search result opens in the middle of the view; the terminal has a right-click menu and Cmd/Ctrl+K clears it.
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`. The Deviations section lists the changes.
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`. The Deviations section lists the changes.
 
 ## Clarifications
 

@@ -8,7 +8,7 @@
 
 **Input**: User description: switch every icon in the app to VS Code Codicons, per the design change “Icons: VS Code Codicons” (2026-12-21). Today the right sidebar draws Codicons and the rest of the window draws the Lucide icons that come with the component library; the design now uses Codicons on every screen.
 
-**Design reference**: `corisdev/coris-design` @ `3f880c2`. Screens: every `screens/*.dc.html` with icons (Main, Tasks, Timeline, Dialogs, CommandPalette, Search, Settings*, NewSession, Notifications, MergeEditor, InteractiveRebase, AgentFlow, AskQuestion, ChatDetails, ContextUsage, McpServers, McpComposer, Checkpoints). Changelog entry “Icons: VS Code Codicons” (2026-12-21); README › Icons; the design repository's `CLAUDE.md`.
+**Design reference**: `shoaldev/shoal-design` @ `3f880c2`. Screens: every `screens/*.dc.html` with icons (Main, Tasks, Timeline, Dialogs, CommandPalette, Search, Settings*, NewSession, Notifications, MergeEditor, InteractiveRebase, AgentFlow, AskQuestion, ChatDetails, ContextUsage, McpServers, McpComposer, Checkpoints). Changelog entry “Icons: VS Code Codicons” (2026-12-21); README › Icons; the design repository's `CLAUDE.md`.
 
 **Depends on**: nothing new. Touches every view that draws an icon.
 

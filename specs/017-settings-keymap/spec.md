@@ -8,7 +8,7 @@
 
 **Input**: The Keymap page of Settings: bindings grouped by area with When and Source columns, search by name or by keys, filters for changed bindings and conflicts, recording a new binding, a conflict warning, reset, the base keymap and the `keymap.json` file. Depends on `007-settings` (the Settings tab and navigation); the bindings it lists are used by `008-command-palette`, `010-search`, `011-split-view`, `012-main-window-controls` and others.
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`; `screens/SettingsKeymap.dc.html` changes only the shared chrome at `ec65498`, and again only the chrome up to `b0b3d17` (menu labels, command center)
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd`; `screens/SettingsKeymap.dc.html` changes only the shared chrome at `ec65498`, and again only the chrome up to `b0b3d17` (menu labels, command center)
 
 **Design sync pending**: `b0b3d17` changes the default bindings, not the page (FR-008a, not built yet)
 

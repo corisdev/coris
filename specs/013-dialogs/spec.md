@@ -8,7 +8,7 @@
 
 **Input**: The one alert dialog frame of the design in five levels (info, confirm, warning, destructive, error), its variants (typed confirmation, error with details, unsaved changes with three choices, agent permission from another session), the toast and the banner that replace a dialog when no decision is needed, and the rules for wording, default button and focus. Depends on `003-main-shell`. Used by `004-git-panel` (discard, git errors), `005-git-graph` (switch while an agent works), `007-settings` and `012-main-window-controls` (language server warning, permission from another session), and since then by `018-editor` (unsaved changes), `027-agent-sessions` (permission from another session), `028-chat-details`, `031-agent-drafts`, `032-merge-editor`, `033-tasks`, `036-multi-window` (Quit) and `045-auto-update` (window banner).
 
-**Design reference**: `corisdev/coris-design` @ `adafc19`
+**Design reference**: `shoaldev/shoal-design` @ `adafc19`
 
 **Screens**: `screens/Dialogs.dc.html` (the frame, levels, variants, the look of one toast and one banner, the rules), `screens/Notifications.dc.html` (where toasts and banners go, timing and limits)
 

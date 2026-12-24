@@ -8,7 +8,7 @@
 
 **Input**: User description: "Make the editor menu items that are still disabled work (Go to Line, Next/Previous Change, Last Edit Location, Save All, Save As, Revert File, Toggle Comment, Move/Copy Line, ...)"
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`. The menus and their labels are already built by `035-menu-bar`; the Deviations section lists what differs.
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`. The menus and their labels are already built by `035-menu-bar`; the Deviations section lists what differs.
 
 **Screens**: `screens/MenuBar.dc.html` (File, Edit, Selection, View, Go)
 

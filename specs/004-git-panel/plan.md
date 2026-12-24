@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/004-git-panel/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd` (`screens/Main.dc.html` Changes tab,
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd` (`screens/Main.dc.html` Changes tab,
 `screens/SourceControl.dc.html` right sidebar). Current with the design repository's HEAD.
 
 ## Summary

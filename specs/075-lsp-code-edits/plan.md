@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/075-lsp-code-edits/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `0084a46`: `screens/CodeEdits.dc.html`,
+**Design reference**: `shoaldev/shoal-design` @ `0084a46`: `screens/CodeEdits.dc.html`,
 `screens/SettingsGeneral.dc.html`, `screens/SettingsGeneralWorkspace.dc.html`, `screens/MenuBar.dc.html`.
 
 ## Summary

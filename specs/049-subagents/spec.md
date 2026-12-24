@@ -8,7 +8,7 @@
 
 **Input**: User description: update the subagent design (full: transcript blocks, Stop, the subagent's transcript, the sessions list, the composer chip and the Agent map).
 
-**Design reference**: `corisdev/coris-design` @ `adafc19`. Screens: `Subagents.dc.html` (five cards: blocks in the transcript, the subagent's transcript, the sessions list, the Agent map, states and rules) and `Main.dc.html` (the block in a turn, the "1 agent" chip and the Agent map). Changelog entry "Subagents in Main; Agent map" (2026-12-16). Replaces the subagent chip and its list from `037`.
+**Design reference**: `shoaldev/shoal-design` @ `adafc19`. Screens: `Subagents.dc.html` (five cards: blocks in the transcript, the subagent's transcript, the sessions list, the Agent map, states and rules) and `Main.dc.html` (the block in a turn, the "1 agent" chip and the Agent map). Changelog entry "Subagents in Main; Agent map" (2026-12-16). Replaces the subagent chip and its list from `037`.
 
 ## Clarifications
 

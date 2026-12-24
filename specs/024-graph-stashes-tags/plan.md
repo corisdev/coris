@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/024-graph-stashes-tags/spec.md`, which depends on `005-git-graph` (walker, lanes, toolbar, commit menu) and builds on `023-graph-git-operations` (the `Op`s of the git panel, the dialogs, Find).
 
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`. The toolbar chips and lists, the filter field, the stash row and the stash menu come from `screens/SourceControl.dc.html`. The Changes tab without the Repositories section comes from `screens/Main.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `26e4c8c`. The toolbar chips and lists, the filter field, the stash row and the stash menu come from `screens/SourceControl.dc.html`. The Changes tab without the Repositories section comes from `screens/Main.dc.html`.
 
 ## Summary
 

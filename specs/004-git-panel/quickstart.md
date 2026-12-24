@@ -4,7 +4,7 @@
 
 - The pinned toolchain (`rust-toolchain.toml`).
 - `git` on `PATH`: Coris uses it for every write, and the `coris_git` integration tests require it.
-- The design checkout at `../coris-design` for visual comparison.
+- The design checkout at `../shoal-design` for visual comparison.
 
 ## 1. Quality gates (SC-001)
 
@@ -24,7 +24,7 @@ temporary repositories (see `contracts/repository.md`, "Behavior every implement
 cargo run
 ```
 
-1. Select the Changes tab. Compare with `../coris-design/screens/Main.dc.html` (Changes tab) at
+1. Select the Changes tab. Compare with `../shoal-design/coris/screens/Main.dc.html` (Changes tab) at
    1440×900: header rows 26, group and file rows 22, commit field 28, button 26, ref panel 312
    with a 32 header (`contracts/ui-git-panel.md`).
 2. Press `+` on a file under Changes: it moves to Staged Changes, both counts change, the button

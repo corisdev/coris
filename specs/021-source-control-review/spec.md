@@ -8,7 +8,7 @@
 
 **Input**: The rest of milestone M4 in `docs/ARCHITECTURE.md` (source control: status, diff, hunk staging, commit, branches, sync). `004-git-panel` already shows the real repositories of the workspace with status, stage, unstage, discard, commit, sync and refs. This feature adds a diff view of a changed file opened from the Changes tab, staging, unstaging and discarding one hunk at a time, and switching to or creating a branch from the repository header. Done when a full commit, reviewed hunk by hunk on a new branch, is made without leaving the app.
 
-**Design reference**: `corisdev/coris-design` @ `fc62caf`
+**Design reference**: `shoaldev/shoal-design` @ `fc62caf`
 
 **Screens**: `screens/SourceControl.dc.html` (the diff pane under the graph: 36 high header, Unified and Split chips, hunk actions, the Unified body and the two Split columns with their 28 high headers), `screens/Main.dc.html` (Changes tab, the repository header's branch button), `screens/Dialogs.dc.html` (destructive and error levels)
 

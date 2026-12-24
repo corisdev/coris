@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/025-interactive-rebase/spec.md`, which depends on `005-git-graph` (commit menu, walker) and `023-graph-git-operations` (the commit `Op`s of the git panel, the trust check on writes).
 
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`. The screen comes from `screens/InteractiveRebase.dc.html`, the menu entry from `screens/SourceControl.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `26e4c8c`. The screen comes from `screens/InteractiveRebase.dc.html`, the menu entry from `screens/SourceControl.dc.html`.
 
 ## Summary
 

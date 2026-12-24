@@ -8,7 +8,7 @@
 
 **Input**: User description: "Review the agent's plan: read it, comment on it, then approve it." Covers: the plan in the chat when an agent in its plan mode asks to start work, the ways to approve it, the plan in a tab with comments, asking for changes and the next plan, answered plans, and agents that send a plan without asking.
 
-**Design reference**: `corisdev/coris-design` @ `ad6d444`
+**Design reference**: `shoaldev/shoal-design` @ `ad6d444`
 
 **Screens**: `screens/PlanReview.dc.html` (cards 1 to 6)
 

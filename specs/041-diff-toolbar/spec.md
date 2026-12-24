@@ -8,7 +8,7 @@
 
 **Input**: User feedback: a diff (Changes or compare) tab needs the title toolbar VS Code shows with Claude Code and GitLens (add to the chat, open file, previous and next change, collapse unchanged regions, previous revision, the commit of a line, next revision, More Actions) and VS Code's More Actions menu. The merge editor hides its Collapse toggle from the toolbar; its colors and the Commit button follow VS Code.
 
-**Design reference**: `corisdev/coris-design` @ `c1a87b0`. The design has no diff toolbar; the Deviations section lists the changes.
+**Design reference**: `shoaldev/shoal-design` @ `c1a87b0`. The design has no diff toolbar; the Deviations section lists the changes.
 
 ## Clarifications
 

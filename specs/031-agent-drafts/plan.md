@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/031-agent-drafts/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2`: `screens/AgentFlow.dc.html` (cards
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2`: `screens/AgentFlow.dc.html` (cards
 5 and 6), `SourceControl.dc.html`, `Settings.dc.html`, `SettingsGit.dc.html` and `MenuBar.dc.html`.
 The later design commits up to `f57d32b` change these screens only by switching to Codicons and
 renaming Boron to Coris. The sparkle is `Codicon::Sparkle`, as it already is in code.

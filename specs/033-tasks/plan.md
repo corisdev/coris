@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/033-tasks/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `adafc19` (`screens/Tasks.dc.html`, `screens/MenuBar.dc.html`). Current with the design repository's `main`.
+**Design reference**: `shoaldev/shoal-design` @ `adafc19` (`screens/Tasks.dc.html`, `screens/MenuBar.dc.html`). Current with the design repository's `main`.
 
 ## Summary
 

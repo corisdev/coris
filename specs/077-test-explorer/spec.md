@@ -8,7 +8,7 @@
 
 **Input**: User description: "Test Explorer: list the tests of a folder, run one or many, show the result beside the code, and send failing tests to the agent"
 
-**Design reference**: `corisdev/coris-design` @ `2392c37`
+**Design reference**: `shoaldev/shoal-design` @ `2392c37`
 
 **Screens**: `screens/Tests.dc.html` (this feature), `screens/MenuBar.dc.html` (View › Tests), `screens/Tasks.dc.html` (runs under RUNNING AND RECENT), `screens/Main.dc.html` (the `beaker` icon after Tasks in the icon bar)
 

@@ -103,9 +103,9 @@ staged), but no file contents were changed. The workspace does not build until P
 
 ### Implementation for User Story 3
 
-- [X] T023 [US3] Check that `git -C ../coris-design rev-parse --short HEAD` prints `0a29a70` and `git -C ../coris-design status --porcelain brand/` prints nothing; if either fails, stop and report, and do not change `../coris-design` (research R7)
-- [X] T024 [US3] Create `assets/brand/` and copy the eight files from `../coris-design/brand/*.svg` into it, without `brand-sheet.png` (data-model.md: Brand asset.Set)
-- [X] T025 [US3] Compare each file in `assets/brand/` with `git -C ../coris-design show 0a29a70:brand/<file>` using `cmp`; every file must match (data-model.md: Brand asset.Rule)
+- [X] T023 [US3] Check that `git -C ../shoal-design rev-parse --short HEAD` prints `0a29a70` and `git -C ../shoal-design status --porcelain brand/` prints nothing; if either fails, stop and report, and do not change `../shoal-design` (research R7)
+- [X] T024 [US3] Create `assets/brand/` and copy the eight files from `../shoal-design/coris/brand/*.svg` into it, without `brand-sheet.png` (data-model.md: Brand asset.Set)
+- [X] T025 [US3] Compare each file in `assets/brand/` with `git -C ../shoal-design show 0a29a70:brand/<file>` using `cmp`; every file must match (data-model.md: Brand asset.Rule)
 
 **Checkpoint**: All user stories work on their own
 
@@ -191,5 +191,5 @@ makes the single commit.
 ## Notes
 
 - [P] tasks touch different files and have no dependency on unfinished tasks
-- Never edit `../coris-design`; it is read-only
+- Never edit `../shoal-design`; it is read-only
 - No dependency or toolchain version changes (FR-007)

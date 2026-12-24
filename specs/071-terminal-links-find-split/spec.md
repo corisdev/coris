@@ -8,7 +8,7 @@
 
 **Input**: User description: "Open file paths (src/a.rs:42:5) and URLs from the terminal, find in the terminal, split a terminal side by side, and make the Terminal menu items that are still disabled work"
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`. The menu and its labels are already built by `035-menu-bar`. The design draws no terminal links, find bar or split; the Deviations section says what they follow instead.
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`. The menu and its labels are already built by `035-menu-bar`. The design draws no terminal links, find bar or split; the Deviations section says what they follow instead.
 
 **Screens**: `screens/MenuBar.dc.html` (Terminal), `screens/Main.dc.html` (Terminal tab)
 

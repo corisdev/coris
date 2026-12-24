@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/014-settings-general/spec.md`, clarified on 2026-12-13.
 
-**Design reference**: `corisdev/coris-design` @ `8ccec54`, `screens/SettingsGeneral.dc.html`. It adds the layered scope (the dot, "From …", Reset, locked user-only sections) to what `c6021cd` drew.
+**Design reference**: `shoaldev/shoal-design` @ `8ccec54`, `screens/SettingsGeneral.dc.html`. It adds the layered scope (the dot, "From …", Reset, locked user-only sections) to what `c6021cd` drew.
 
 ## Summary
 

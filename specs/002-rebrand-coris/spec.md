@@ -8,7 +8,7 @@
 
 **Input**: The product is named Coris. The repository still uses the working name "ADE" in crate names, the binary, file names and text.
 
-**Design reference**: `corisdev/coris-design` @ `0a29a70`
+**Design reference**: `shoaldev/shoal-design` @ `0a29a70`
 
 **Screens**: `screens/Brand.dc.html`, `brand/*.svg`, README section "Brand"
 
@@ -55,7 +55,7 @@ The interface can show the Coris mark, and packaging can use the app icon, witho
 
 **Acceptance Scenarios**:
 
-1. **Given** the repository, **When** `assets/brand/` is listed, **Then** it contains the eight SVG files of `../coris-design/brand/`.
+1. **Given** the repository, **When** `assets/brand/` is listed, **Then** it contains the eight SVG files of `../shoal-design/coris/brand/`.
 
 ### Edge Cases
 
@@ -84,7 +84,7 @@ Result of `git grep -nPi '(?<![a-z])ade(?![a-z])'` over tracked and untracked fi
 | `Cargo.lock`: three `checksum` lines | `…99ade5f…`, `…fd1ade9…`, `…09ade6d…` | Hexadecimal SHA-256 digests of third-party crates; the pattern only matches by chance. |
 | `specs/002-rebrand-coris/` (all documents) | `ade`, `ade_*`, `.ade`, `ade-workspace`, ADE | This feature's own record of the old names; it has to name them. |
 
-Outside this repository, `../coris-design/README.md` still names `crates/ade_ui`; that repository is read-only for this work.
+Outside this repository, `../shoal-design/coris/README.md` still names `crates/ade_ui`; that repository is read-only for this work.
 
 ## Success Criteria *(mandatory)*
 

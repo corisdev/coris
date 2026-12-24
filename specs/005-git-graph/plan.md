@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/005-git-graph/spec.md`, narrowed by its Clarifications of 2026-12-12 to User Stories 1 and 2 and the graph part of User Story 5. User Story 3 moved to `021-source-control-review`; User Story 4 (3-way merge) moves to its own spec.
 
-**Design reference**: `corisdev/coris-design` @ `02d270f`, `screens/SourceControl.dc.html` (graph header, rows, action bar, diff pane), `screens/Dialogs.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `02d270f`, `screens/SourceControl.dc.html` (graph header, rows, action bar, diff pane), `screens/Dialogs.dc.html`.
 
 ## Summary
 

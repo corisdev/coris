@@ -8,7 +8,7 @@
 
 **Input**: User description: "A suggestion of the next message under the chat, from the agent, one at a time." Covers: the grey suggestion in the empty composer, using, replacing and dismissing it, when there is none, and the setting that turns it off with its cost.
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`
 
 **Screens**: `screens/PromptSuggestions.dc.html` (cards 1 to 6), `screens/SettingsGeneral.dc.html` and `screens/SettingsGeneralWorkspace.dc.html` ("Chat · user only")
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/061-adapter-updates/spec.md`
 
-**Design reference**: `../coris-design` at `f57d32b`: `Settings.dc.html`, Settings › Agents
+**Design reference**: `../shoal-design` at `f57d32b`: `Settings.dc.html`, Settings › Agents
 (the agents table). The version line, Update, Check now and Use pinned version are not drawn
 (spec Deviations).
 

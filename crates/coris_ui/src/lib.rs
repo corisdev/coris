@@ -152,8 +152,8 @@ use crate::widgets::Fonts;
 
 pub const APP_NAME: &str = "Coris";
 /// The app's identifier: the macOS bundle's, and on Linux the name of the
-/// desktop entry (`assets/linux/dev.coris.Coris.desktop`).
-const APP_ID: &str = "dev.coris.Coris";
+/// desktop entry (`assets/linux/dev.shoal.Coris.desktop`).
+const APP_ID: &str = "dev.shoal.Coris";
 
 /// Tabs of the center column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -209,7 +209,7 @@ repositories (quickstart.md step 1)
 
 - [X] T055 [P] Check `crates/coris_ui/src/git_panel.rs`, `git_refs.rs` and `sample_repo.rs` for color and size literals; every value comes from `crates/coris_ui/src/theme.rs` (FR-007)
 - [X] T056 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` from the root `Cargo.toml` (SC-001)
-- [ ] T057 Run the app and walk quickstart.md step 2 at 1440×900 against `../coris-design/screens/Main.dc.html`; list every visible difference, including the dialogs (against `Dialogs.dc.html`) and the disabled Commit look, in the "Deviations from the design" table of `specs/004-git-panel/spec.md` (SC-002)
+- [ ] T057 Run the app and walk quickstart.md step 2 at 1440×900 against `../shoal-design/coris/screens/Main.dc.html`; list every visible difference, including the dialogs (against `Dialogs.dc.html`) and the disabled Commit look, in the "Deviations from the design" table of `specs/004-git-panel/spec.md` (SC-002)
 - [X] T058 [P] Update `specs/003-main-shell/contracts/ui-shell.md` to point to `specs/004-git-panel/contracts/ui-git-panel.md` for the contents of `changes-view`
 
 ---

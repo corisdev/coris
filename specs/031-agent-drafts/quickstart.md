@@ -37,7 +37,7 @@ What the tests must show, mapped to the spec:
 ## Manual walk-through
 
 Do this once with the real adapters, then compare the screens with
-`../coris-design/screens/AgentFlow.dc.html` (cards 5 and 6).
+`../shoal-design/coris/screens/AgentFlow.dc.html` (cards 5 and 6).
 
 1. `cargo run -p coris`, then open a trusted repository that has a GitHub remote.
 2. Stage two files and press the sparkle in the commit box:

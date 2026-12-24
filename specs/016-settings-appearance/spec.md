@@ -8,7 +8,7 @@
 
 **Input**: The Appearance page of Settings: the One Dark Pro themes, how code is coloured, interface and code font with size, ligatures, density, chat column width, reduce motion, and a preview that follows the settings. Depends on `007-settings` (the Settings tab and navigation); applies to the whole window built in `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `f1d61ac` (page redrawn in `32e1083`, icon bar in `33fe398`)
+**Design reference**: `shoaldev/shoal-design` @ `f1d61ac` (page redrawn in `32e1083`, icon bar in `33fe398`)
 
 **Screens**: `screens/SettingsAppearance.dc.html`, `screens/SettingsAppearanceStates.dc.html`; README, "Other themes" and "Code colors"
 

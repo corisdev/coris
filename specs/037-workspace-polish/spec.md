@@ -8,7 +8,7 @@
 
 **Input**: User feedback, one list: Explorer (no LSP badge, ⌘⇧F always opens Search and ⌘F finds and replaces in the file, a VS Code right-click menu, no "…" button), Terminal (Tab does not work), Agent (the session row menu pushes the rows below it down, a scrollbar in the chat, Quote into the composer at the caret, a wider chat, running sub-agents), the composer turning "-" and "1." into lists with Tab to indent, Workspace (⌘⇧N, ⌘W again and again, a middle click closes a tab, Settings opens on General, several folders added at once), Settings (font sizes for the editor, the terminal and the chat). The macOS menu bar name waits for the release build.
 
-**Design reference**: `corisdev/coris-design` @ `a4072bc`. The design draws none of these changes; the Deviations section lists where the app now differs from it.
+**Design reference**: `shoaldev/shoal-design` @ `a4072bc`. The design draws none of these changes; the Deviations section lists where the app now differs from it.
 
 ## Clarifications
 

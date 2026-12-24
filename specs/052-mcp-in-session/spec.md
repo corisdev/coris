@@ -8,7 +8,7 @@
 
 **Input**: User description: a folder's `.mcp.json` is read by Claude Code itself, not by Coris. Typing `/mcp` in the composer opens a popover listing the session's servers; a server that needs it can be signed in from there; once signed in, Claude can use its tools in the same session. This is the `052` part of `051`'s split: `/mcp` in the composer, what a running session reports per server, sign-in asked from a session, a server that failed in a session (Reconnect), Reconnect and Turn off for a session.
 
-**Design reference**: `corisdev/coris-design` @ `7c0beff`. Screens: `Main.dc.html` (the slash menu with “/mcp” typed, the MCP servers popover, its server pages and its Add server form; the same in `Tasks.dc.html` and `Timeline.dc.html`), `McpComposer.dc.html` (the six composer states), `McpServers.dc.html` cards 1 “Sign in from a session” and 2 “A server failed to start” (cards 3 and 4 are `051`). Changelog entries “/mcp in the composer” and “MCP panel: add, sign in, reconnect” (2026-12-17).
+**Design reference**: `shoaldev/shoal-design` @ `7c0beff`. Screens: `Main.dc.html` (the slash menu with “/mcp” typed, the MCP servers popover, its server pages and its Add server form; the same in `Tasks.dc.html` and `Timeline.dc.html`), `McpComposer.dc.html` (the six composer states), `McpServers.dc.html` cards 1 “Sign in from a session” and 2 “A server failed to start” (cards 3 and 4 are `051`). Changelog entries “/mcp in the composer” and “MCP panel: add, sign in, reconnect” (2026-12-17).
 
 **Depends on**: `051` (servers passed to sessions, Settings › MCP servers, its Output).
 

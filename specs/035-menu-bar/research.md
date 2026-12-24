@@ -122,9 +122,9 @@ Decisions for `035-menu-bar` at design `dae88b2`. GPUI is `gpui-fast` 0.1.22 thr
 
 ## R11. Help links and About
 
-- **Decision**: Documentation opens `https://github.com/corisdev/coris#readme`, Release Notes
-  `https://github.com/corisdev/coris/releases/tag/v<version>` (the running version from
-  `CARGO_PKG_VERSION`), Report Issue `https://github.com/corisdev/coris/issues/new`, each through
+- **Decision**: Documentation opens `https://github.com/shoaldev/coris#readme`, Release Notes
+  `https://github.com/shoaldev/coris/releases/tag/v<version>` (the running version from
+  `CARGO_PKG_VERSION`), Report Issue `https://github.com/shoaldev/coris/issues/new`, each through
   `cx.open_url` with no query string (FR-013: nothing about the user or the workspace). About Coris
   opens a `013-dialogs` information dialog: "Coris", the version, "Apache-2.0" (the licence of the
   workspace `Cargo.toml`), with OK.

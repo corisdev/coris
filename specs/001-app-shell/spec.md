@@ -8,7 +8,7 @@
 
 **Input**: Milestone M1 of `docs/ARCHITECTURE.md`: multi-folder workspace, file tree, layered settings and the saved window layout, fed into the Files tab of the right sidebar that `003-main-shell` drew with sample data. Rewritten on 2026-12-12 against the design: the first draft (written before the design) asked for a generic left/bottom/right dock with the explorer on the left and for settings edited only as files; the design instead fixes the columns of `003-main-shell`, puts Files in the right sidebar, opens workspaces from Welcome (`009-welcome`) and edits settings in Settings (`007-settings`, `014-settings-general`).
 
-**Design reference**: `corisdev/coris-design` @ `fc62caf`
+**Design reference**: `shoaldev/shoal-design` @ `fc62caf`
 
 **Screens**: `screens/Main.dc.html` (Files tab, workspace chip in the title bar), `screens/SettingsGeneral.dc.html` ("Hide ignored files")
 

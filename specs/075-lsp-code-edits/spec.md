@@ -8,7 +8,7 @@
 
 **Input**: User description: "Language server editing: code actions and quick fixes, rename symbol, format document and selection; also completion placeholders, automatic imports and signature help, which `019-lsp` left to a later spec"
 
-**Design reference**: `corisdev/coris-design` @ `0084a46`
+**Design reference**: `shoaldev/shoal-design` @ `0084a46`
 
 **Screens**: `screens/CodeEdits.dc.html` (every state of this feature), `screens/SettingsGeneral.dc.html` and `screens/SettingsGeneralWorkspace.dc.html` ("Format on save"), `screens/MenuBar.dc.html` (File › Save without Formatting; Edit › Format Document, Format Selection)
 

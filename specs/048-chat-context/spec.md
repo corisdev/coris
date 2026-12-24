@@ -8,7 +8,7 @@
 
 **Input**: User description: the user's message fits its text, with a max width as in VS Code; update the composer to the design, also on the new session screen, where icons are missing; find out why the context shows nothing and make it work.
 
-**Design reference**: `corisdev/coris-design` @ `adafc19`. Screens: `Main.dc.html` (user message, composer, the context ring and its popover), `NewSession.dc.html` (pills and composer), `ContextUsage.dc.html` (four cards: the popover, groups open, the ring states, where the numbers come from). Changelog entries "Context, simpler" (2026-12-16) and, for the composer only, "Subagents in Main; Agent map" (the Agent map chip itself is `049`).
+**Design reference**: `shoaldev/shoal-design` @ `adafc19`. Screens: `Main.dc.html` (user message, composer, the context ring and its popover), `NewSession.dc.html` (pills and composer), `ContextUsage.dc.html` (four cards: the popover, groups open, the ring states, where the numbers come from). Changelog entries "Context, simpler" (2026-12-16) and, for the composer only, "Subagents in Main; Agent map" (the Agent map chip itself is `049`).
 
 ## Clarifications
 

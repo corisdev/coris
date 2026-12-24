@@ -8,7 +8,7 @@
 
 **Input**: User description: implement the MCP servers design: Settings › MCP servers (installed list, the selected server, Add server, trust), the servers passed to agents, the server chips in New session and the "Servers changed · Reload session" bar. Browse the MCP Registry is a later spec; `/mcp` in the composer (live status in a session, sign-in, reconnect) is `052`. Secrets: `${env:NAME}` here; keychain secrets and sign-in from Settings follow in their own spec (Constitution IV, 1.1.0).
 
-**Design reference**: `corisdev/coris-design` @ `78be485`. Screens: `SettingsMcp.dc.html` (Settings › MCP servers, the Add server quick pick, the trust dialog), `McpServers.dc.html` (card 3 "Settings changed, session open" and card 4 "Where it comes from"; cards 1 and 2 are `052`), and the Settings nav of `Settings`, `SettingsGeneral`, `SettingsGeneralWorkspace`, `SettingsAppearance`, `SettingsKeymap`, `SettingsPermissions`, `SettingsGit`. Changelog entry "MCP servers" (2026-12-17).
+**Design reference**: `shoaldev/shoal-design` @ `78be485`. Screens: `SettingsMcp.dc.html` (Settings › MCP servers, the Add server quick pick, the trust dialog), `McpServers.dc.html` (card 3 "Settings changed, session open" and card 4 "Where it comes from"; cards 1 and 2 are `052`), and the Settings nav of `Settings`, `SettingsGeneral`, `SettingsGeneralWorkspace`, `SettingsAppearance`, `SettingsKeymap`, `SettingsPermissions`, `SettingsGit`. Changelog entry "MCP servers" (2026-12-17).
 
 ## Clarifications
 

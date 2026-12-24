@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/069-plan-review/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `ad6d444`: `screens/PlanReview.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `ad6d444`: `screens/PlanReview.dc.html`.
 
 ## Summary
 

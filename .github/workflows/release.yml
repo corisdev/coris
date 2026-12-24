@@ -147,8 +147,8 @@ jobs:
           # (056 contracts/release-assets.md).
           app="dist/linux/coris.app"
           install -Dm755 target/${{ matrix.target }}/release/coris "$app/bin/coris"
-          install -Dm644 assets/linux/dev.coris.Coris.desktop "$app/share/applications/dev.coris.Coris.desktop"
-          install -Dm644 assets/brand/coris-app-icon.svg "$app/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg"
+          install -Dm644 assets/linux/dev.shoal.Coris.desktop "$app/share/applications/dev.shoal.Coris.desktop"
+          install -Dm644 assets/brand/coris-app-icon.svg "$app/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg"
           install -m644 LICENSE README.md "$app/"
           tar -C dist/linux -czf "dist/coris-$VERSION-linux-x86_64.tar.gz" coris.app
           rm -rf dist/linux

@@ -5,7 +5,7 @@
 **Input**: Feature specification from `specs/029-side-chat/spec.md`; the one open question was
 settled on 2026-12-14 (no side chat when the fork cannot be made read only or asking).
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2`. Screens: `SideChat.dc.html` (cards 1–3),
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2`. Screens: `SideChat.dc.html` (cards 1–3),
 `ChatDetails.dc.html` (card 2).
 
 ## Summary

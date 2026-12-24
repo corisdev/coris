@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/007-settings/spec.md`, clarified on 2026-12-13.
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`. Screen: `screens/Settings.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd`. Screen: `screens/Settings.dc.html`.
 
 ## Summary
 

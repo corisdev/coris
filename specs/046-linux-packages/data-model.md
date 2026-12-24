@@ -10,8 +10,8 @@ No runtime data. The only model is the package definition (`assets/linux/nfpm.ya
 | version | `V` from the tag, `version_schema: semver` | pre-release → `~` (research R4, FR-004) |
 | release (rpm) | `1` | |
 | arch | `amd64` (deb) / `x86_64` (rpm) | x86_64 only |
-| maintainer | `Coris <https://github.com/corisdev/coris>` | no personal address |
-| homepage | `https://github.com/corisdev/coris` | |
+| maintainer | `Coris <https://github.com/shoaldev/coris>` | no personal address |
+| homepage | `https://github.com/shoaldev/coris` | |
 | license | `Apache-2.0` | |
 | section / group | `devel` / `Development/Tools` | |
 | description | "Run and supervise AI coding agents, with the editor, file and git tools needed to review their work." | |
@@ -21,8 +21,8 @@ No runtime data. The only model is the package definition (`assets/linux/nfpm.ya
 | Source | Destination | Mode |
 |---|---|---|
 | `target/<triple>/release/coris` | `/usr/bin/coris` | 0755 |
-| `assets/linux/dev.coris.Coris.desktop` | `/usr/share/applications/dev.coris.Coris.desktop` | 0644 |
-| `assets/brand/coris-app-icon.svg` | `/usr/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg` | 0644 |
+| `assets/linux/dev.shoal.Coris.desktop` | `/usr/share/applications/dev.shoal.Coris.desktop` | 0644 |
+| `assets/brand/coris-app-icon.svg` | `/usr/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg` | 0644 |
 | `LICENSE` | `/usr/share/doc/coris/copyright` (deb), `/usr/share/licenses/coris/LICENSE` (rpm, `%license`) | 0644 |
 
 Nothing else; no `managed-by-package-manager` marker (spec Clarifications).

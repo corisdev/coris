@@ -43,4 +43,4 @@ Expected: all pass (SC-001, SC-003).
 cargo run -p coris_ui --features visual-test --example shot -- <folder> /tmp/settings.png settings
 ```
 
-Compare with `../coris-design/screens/Settings.dc.html` at 1440×900: navigation 180 wide, agent rows 44 (SC-002). The `settings` view argument is added to the `shot` example by this feature.
+Compare with `../shoal-design/coris/screens/Settings.dc.html` at 1440×900: navigation 180 wide, agent rows 44 (SC-002). The `settings` view argument is added to the `shot` example by this feature.

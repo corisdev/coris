@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/066-parallel-attempts/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `3f880c2`: `screens/Checkpoints.dc.html` cards 5–6.
+**Design reference**: `shoaldev/shoal-design` @ `3f880c2`: `screens/Checkpoints.dc.html` cards 5–6.
 
 ## Summary
 

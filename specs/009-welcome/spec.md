@@ -8,7 +8,7 @@
 
 **Input**: The window shown when no workspace is open: open a folder, a workspace file or clone a repository; recent workspaces; agents found on this computer. Depends on `003-main-shell`; the open and recent behavior builds on `001-app-shell` (FR-001, FR-003, FR-004).
 
-**Design reference**: `corisdev/coris-design` @ `c6021cd`
+**Design reference**: `shoaldev/shoal-design` @ `c6021cd`
 
 **Screens**: `screens/Welcome.dc.html`; `screens/SettingsGeneral.dc.html` ("When Coris starts")
 

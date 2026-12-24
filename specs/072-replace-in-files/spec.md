@@ -8,7 +8,7 @@
 
 **Input**: User description: "Replace in Files: make the Replace field, Preserve Case, Replace All and the Replace and Dismiss buttons of the Search view work, and enable Edit › Replace in Files"
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`
 
 **Screens**: `screens/Search.dc.html` (the Replace field with Preserve Case, Replace All, and the Replace and Dismiss buttons of a match), `screens/MenuBar.dc.html` (Edit › Replace in Files)
 

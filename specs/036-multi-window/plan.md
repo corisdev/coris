@@ -5,7 +5,7 @@
 **Input**: Feature specification from `specs/036-multi-window/spec.md`; its one open question was
 settled on 2026-12-14 (macOS keeps running with no window).
 
-**Design reference**: `corisdev/coris-design` @ `a4072bc` (`MenuBar.dc.html` New Window,
+**Design reference**: `shoaldev/shoal-design` @ `a4072bc` (`MenuBar.dc.html` New Window,
 `CommandPalette.dc.html` Recent's Ctrl hint; no new screen).
 
 ## Summary

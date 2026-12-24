@@ -8,7 +8,7 @@
 
 **Input**: User description: "Run the tests by itself after each turn of the agent, for folders where the user turned it on"
 
-**Design reference**: `corisdev/coris-design` @ `46d598a`
+**Design reference**: `shoaldev/shoal-design` @ `46d598a`
 
 **Screens**: `screens/TestsAfterTurn.dc.html` (this feature), `screens/Tests.dc.html` (the Tests view and its marks), `screens/Main.dc.html` (the end of a turn, the sessions list)
 

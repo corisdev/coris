@@ -1,6 +1,6 @@
 # Research: Main window shell from the design
 
-Sources: `../coris-design` at `0a29a70` (`README.md` token table, `screens/Main.dc.html`,
+Sources: `../shoal-design` at `0a29a70` (`README.md` token table, `screens/Main.dc.html`,
 `screens/Tokens.dc.html`), `crates/coris_ui` at `a13475d`, `docs/ARCHITECTURE.md`.
 
 ## R1. Where the tokens live and how they are checked (FR-001, FR-002)

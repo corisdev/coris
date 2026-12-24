@@ -8,7 +8,7 @@
 
 **Input**: User feedback: the Git Graph shows several chosen branches; the commit message the agent drafts keeps its line breaks; a diff tab has the tab menu; a sub-agent folds; a pasted image shows in the composer; inline code and selected text are easy to see in the chat, and the selection menu is one row above the selected line; the editor copies a file's remote URL with its lines; the inline blame card shows only when the pointer rests on the blame text.
 
-**Design reference**: `corisdev/coris-design` @ `7c0beff`. The Deviations section lists the changes.
+**Design reference**: `shoaldev/shoal-design` @ `7c0beff`. The Deviations section lists the changes.
 
 ## Clarifications
 

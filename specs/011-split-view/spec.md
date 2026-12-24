@@ -8,7 +8,7 @@
 
 **Input**: Split the center column in two so one session's chat sits beside another session's terminal. Depends on `003-main-shell`.
 
-**Design reference**: `corisdev/coris-design` @ `ec65498` (Split screen changed since `c6021cd` only in the sessions sidebar, built by `027`)
+**Design reference**: `shoaldev/shoal-design` @ `ec65498` (Split screen changed since `c6021cd` only in the sessions sidebar, built by `027`)
 
 **Design sync pending**: `b0b3d17`; `Split.dc.html` changed only in the shared chrome (`de6c5d2`, `f8046e5`, `b0b3d17`); the new rules come from `EditorDetails.dc.html` cards 1 to 3. User Story 4 is built from `e26a2e6`; the shared chrome stays pending
 

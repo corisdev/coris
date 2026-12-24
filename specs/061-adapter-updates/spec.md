@@ -8,7 +8,7 @@
 
 **Input**: User description: Check for and install newer ACP adapters of the built-in agents (Claude Code: `@agentclientprotocol/claude-agent-acp`, Codex: `@agentclientprotocol/codex-acp`) without rebuilding Coris. Today the adapter versions are pinned in code and the managed install goes into Coris's data folder with `npm`; the adapter is found in the order managed → search path → pinned `npx`. When Anthropic ships a new model (for example Opus 5.6), the user waits for a new Coris. Wanted: Coris checks the npm registry for an adapter newer than the one installed, tells the user (agent picker / settings), and installs only when the user confirms; it never installs npm code the user has not agreed to. The version pinned in code stays the default and the minimum; the user can go back to it. No credentials stored. macOS and Linux, nothing that makes Windows harder.
 
-**Design reference**: `../coris-design` at `f57d32b`. `screens/Settings.dc.html`, Settings › Agents: the agents table (name, chat command, CLI command, "Found" / "Not found", Edit). The design does not draw an adapter version or an update yet; this feature adds text and one button to the existing table row (Deviations).
+**Design reference**: `../shoal-design` at `f57d32b`. `screens/Settings.dc.html`, Settings › Agents: the agents table (name, chat command, CLI command, "Found" / "Not found", Edit). The design does not draw an adapter version or an update yet; this feature adds text and one button to the existing table row (Deviations).
 
 ## Clarifications
 

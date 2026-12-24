@@ -20,7 +20,7 @@
 
 **Input**: User description: "012". Resume this spec. Written on 2026-12-11 (design `c6021cd`) for every control of the main window no other spec covered; since then `019-lsp`, `027-agent-sessions`, `037-workspace-polish`, `048-chat-context` and `052-mcp-in-session` built most of it. This update records where each part went and keeps four things nobody owns yet: the Terminal tab that shows a chat session as its agent's raw CLI, the bar on lines the agent added, the git status letter on a file tab, and picking another agent in the composer of a session.
 
-**Design reference**: `corisdev/coris-design` @ `7c0beff`
+**Design reference**: `shoaldev/shoal-design` @ `7c0beff`
 
 **Screens**: `screens/Main.dc.html` (Terminal tab bar with "Same session as Chat, shown as the raw CLI"; file tab with its status letter and the path bar legend "Green bar: lines the agent added"; the composer's "Choose agent" menu); the same parts in `screens/Timeline.dc.html`, `screens/Tasks.dc.html` and `screens/Split.dc.html`.
 

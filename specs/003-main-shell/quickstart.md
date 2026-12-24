@@ -1,6 +1,6 @@
 # Quickstart: verify the main window shell
 
-Run from the repository root, on the pinned toolchain, with `../coris-design` checked out.
+Run from the repository root, on the pinned toolchain, with `../shoal-design` checked out.
 
 ## 1. Quality gates and window tests (SC-001, SC-002, US1 s4, US3 s3, US4 s1)
 
@@ -19,7 +19,7 @@ Expected: all pass. `coris_ui` runs five window tests: `regions_have_the_designe
 ```sh
 grep -nE '0x[0-9a-fA-F]{6}|rgba?\(|hsla\(' crates/coris_ui/src/*.rs | grep -v theme.rs
 grep -nE 'px\([0-9.]+\)' crates/coris_ui/src/*.rs | grep -v theme.rs
-git -C ../coris-design show 0a29a70:README.md | grep -oE '`#[0-9a-f]{6}`' | tr -d '`#' \
+git -C ../shoal-design show 0a29a70:README.md | grep -oE '`#[0-9a-f]{6}`' | tr -d '`#' \
   | while read h; do grep -qi "0x$h" crates/coris_ui/src/theme.rs || echo "MISSING $h"; done
 ```
 
@@ -42,7 +42,7 @@ through `coris_ui`, the binary. The workspace `Cargo.toml` has no new dependency
 cargo run -p coris
 ```
 
-At 1440 × 900, side by side with `../coris-design/screens/Main.dc.html` in a browser:
+At 1440 × 900, side by side with `../shoal-design/coris/screens/Main.dc.html` in a browser:
 
 - Title bar with the mark and `shop-platform`; sessions in three folder groups; chat column
   centered, at most 760 wide; composer controls in the order of US3 scenario 2.

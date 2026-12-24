@@ -5,7 +5,7 @@
 **Input**: Feature specification from `specs/035-menu-bar/spec.md`, synced to design `dae88b2`: the
 menus are the operating system's own and are never drawn in the title bar.
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2`. Screens: `MenuBar.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2`. Screens: `MenuBar.dc.html`.
 
 ## Summary
 

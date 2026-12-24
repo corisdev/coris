@@ -25,7 +25,7 @@ cargo test -p coris_ui git_settings       # window tests of the page and the gea
 cargo run -p coris_ui --features visual-test --example shot -- <folder> /tmp/git.png git
 ```
 
-Compare with `../coris-design/screens/SettingsGit.dc.html` at 1440×900: chip row, two columns, row heights 44, locked groups at User.
+Compare with `../shoal-design/coris/screens/SettingsGit.dc.html` at 1440×900: chip row, two columns, row heights 44, locked groups at User.
 
 ## 3. By hand
 

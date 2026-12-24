@@ -13,8 +13,8 @@ Not published any more: `coris-<v>-linux-x86_64.AppImage`, `.deb`, `.rpm`.
 ```text
 coris.app/
 ├── bin/coris                                              0755
-├── share/applications/dev.coris.Coris.desktop             0644 (Exec=coris %F, Icon=dev.coris.Coris)
-├── share/icons/hicolor/scalable/apps/dev.coris.Coris.svg  0644
+├── share/applications/dev.shoal.Coris.desktop             0644 (Exec=coris %F, Icon=dev.shoal.Coris)
+├── share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg  0644
 ├── LICENSE
 └── README.md
 ```

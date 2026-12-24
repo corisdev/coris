@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/071-terminal-links-find-split/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `02430e5`: `screens/MenuBar.dc.html` (Terminal),
+**Design reference**: `shoaldev/shoal-design` @ `02430e5`: `screens/MenuBar.dc.html` (Terminal),
 `screens/Main.dc.html` (Terminal tab).
 
 ## Summary

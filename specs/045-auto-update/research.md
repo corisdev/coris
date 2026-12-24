@@ -134,7 +134,7 @@ the old file after the old one is renamed to `<name>.previous`. Same rollback.
 ## R9. The AppImage
 
 **Decision.** `scripts/package-appimage.sh` builds an `AppDir` (`AppRun` = the binary, the existing
-`dev.coris.Coris.desktop`, the icon from `assets/brand`) and runs `appimagetool` (a pinned release,
+`dev.shoal.Coris.desktop`, the icon from `assets/brand`) and runs `appimagetool` (a pinned release,
 checked against a pinned SHA-256, run with `--appimage-extract-and-run` so the runner needs no FUSE).
 `appimagetool` 1.9 downloads the latest static type 2 runtime unless one is given, so the script
 also pins the runtime (`type2-runtime` release `20251108`, SHA-256 checked) and passes it with
@@ -203,7 +203,7 @@ when it is set and stays ad hoc (`--sign -`) otherwise, so local and fork builds
 release workflow imports a self-signed code signing certificate (`.p12`, from the secrets
 `MACOS_SIGNING_P12`, base64, and `MACOS_SIGNING_PASSWORD`) into a temporary keychain, sets
 `CORIS_SIGN_IDENTITY` to its SHA-1 hash, and after packaging checks with `codesign -d -r-` that the
-designated requirement is `identifier "dev.coris.Coris" and certificate leaf = H"…"` (not a
+designated requirement is `identifier "dev.shoal.Coris" and certificate leaf = H"…"` (not a
 `cdhash`). A missing secret fails the run, as the minisign key does. The temporary keychain is
 deleted at the end of the job.
 

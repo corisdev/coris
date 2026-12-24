@@ -8,7 +8,7 @@
 
 **Input**: User description: "Render diagrams: draw Mermaid diagrams in agent messages, in plans and in the Markdown preview, which `050-media-preview` left out"
 
-**Design reference**: `corisdev/coris-design` @ `2392c37`
+**Design reference**: `shoaldev/shoal-design` @ `2392c37`
 
 **Screens**: `screens/Diagrams.dc.html` (this feature), `screens/PlanReview.dc.html` (the plan in the chat and in its tab)
 

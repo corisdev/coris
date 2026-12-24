@@ -150,12 +150,14 @@ ln -sfn "$folder/$program" "$link"
 
 if [ "$platform" = linux ]; then
   apps=$HOME/.local/share/applications
-  entry=$apps/dev.coris.Coris.desktop
+  entry=$apps/dev.shoal.Coris.desktop
   mkdir -p "$apps"
   sed -e "s|^Exec=coris |Exec=\"$folder/bin/coris\" |" \
-    -e "s|^Icon=dev\.coris\.Coris\$|Icon=$folder/share/icons/hicolor/scalable/apps/dev.coris.Coris.svg|" \
-    "$folder/share/applications/dev.coris.Coris.desktop" >"$entry.tmp"
+    -e "s|^Icon=dev\.shoal\.Coris\$|Icon=$folder/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg|" \
+    "$folder/share/applications/dev.shoal.Coris.desktop" >"$entry.tmp"
   mv "$entry.tmp" "$entry"
+  # The entry's name up to 0.1.0-alpha.23.
+  rm -f "$apps/dev.coris.Coris.desktop"
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q "$apps" 2>/dev/null || true
   fi

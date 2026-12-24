@@ -8,7 +8,7 @@
 
 **Input**: All cards of `SideChat.dc.html` (the side chat beside the session, how it opens, its rules) and the design changelog entry "Side chat" of 2026-12-13: a panel in the Chat tab where the user asks the agent about the session on a fork of it, so the session itself gains nothing and keeps running. Depends on `027-agent-sessions` (sessions, transcript, composer, permission cards, history) and `028-chat-details` (the selection menu, quotes, the turn footer).
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2` Synced to `dae88b2` on 2026-12-14: `2a56330`, `10401d7` and `dae88b2` change only the shared chrome (no logo or menu labels in the title bar, the running and needs-you counts in the Sessions header, the language server item in the status bar), owned by `003`, `035`, `027` and `019`.
 
 **Screens**: `screens/SideChat.dc.html` (cards 1–3); `screens/ChatDetails.dc.html` (card 2, the selection menu)
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/040-agent-polish/spec.md`, built on `027-agent-sessions` and `028-chat-details`.
 
-**Design reference**: `corisdev/coris-design` @ `c1a87b0`. Boards: `AskQuestion.dc.html`, `ContextUsage.dc.html`, and on `Main` the Sessions header, the usage popover and the composer ring. The reopen notice follows Claude Code in VS Code; it has no board.
+**Design reference**: `shoaldev/shoal-design` @ `c1a87b0`. Boards: `AskQuestion.dc.html`, `ContextUsage.dc.html`, and on `Main` the Sessions header, the usage popover and the composer ring. The reopen notice follows Claude Code in VS Code; it has no board.
 
 **References**: the ACP crates 5.9.0 / schema 1.25.0, the Claude Code adapter 0.117.1, and `gpui-pre` 0.3.16 `list.rs` ([research.md](./research.md)).
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/023-graph-git-operations/spec.md`, which depends on `005-git-graph` (table, commit menu, toolbar) and `021-source-control-review` (trust check, dialogs).
 
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`. The toolbar's Find and Fetch buttons come from `screens/SourceControl.dc.html`, and so does the commit menu. The alert levels come from `screens/Dialogs.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `26e4c8c`. The toolbar's Find and Fetch buttons come from `screens/SourceControl.dc.html`, and so does the commit menu. The alert levels come from `screens/Dialogs.dc.html`.
 
 ## Summary
 

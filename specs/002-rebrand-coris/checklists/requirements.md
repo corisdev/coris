@@ -41,5 +41,5 @@
   covered (added to FR-004); the constitution, which names ADE, was not listed (added to FR-005,
   with the amendment rule in Assumptions); the template's Measurable Outcomes heading and
   Assumptions section were missing (added).
-- Verified: design commit `0a29a70` exists in `../coris-design`, and its `brand/` holds 8 SVG files,
+- Verified: design commit `0a29a70` exists in `../shoal-design`, and its `brand/` holds 8 SVG files,
   matching User Story 3.

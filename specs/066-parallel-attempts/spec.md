@@ -8,7 +8,7 @@
 
 **Input**: User description: cards 5–6 of the design's “Checkpoints, forks and worktrees” board (2026-12-21). In New session, “+ agent” adds a second attempt at the same prompt; each attempt runs in its own branch and worktree, grouped under one row in Sessions. Once two attempts have changes, Compare opens an editor tab with the size of each change, tests, time and tokens, the files each one touched, a three-way view per file, and Keep A / Keep B. Builds on `064-checkpoints-fork` and `065-worktree-setup-run`.
 
-**Design reference**: `corisdev/coris-design` @ `3f880c2` (content from `cae9856`). Screens: `Checkpoints.dc.html` cards 5 “One task, two agents” and 6 “Compare attempts”. Changelog entry “Checkpoints, forks and worktrees” (2026-12-21). New session (`NewSession.dc.html`, `027` US1b) and the Sessions sidebar are not redrawn; the card shows the additions.
+**Design reference**: `shoaldev/shoal-design` @ `3f880c2` (content from `cae9856`). Screens: `Checkpoints.dc.html` cards 5 “One task, two agents” and 6 “Compare attempts”. Changelog entry “Checkpoints, forks and worktrees” (2026-12-21). New session (`NewSession.dc.html`, `027` US1b) and the Sessions sidebar are not redrawn; the card shows the additions.
 
 **Depends on**: `027-agent-sessions` (New session tab and pickers, Sessions sidebar), `032-merge-editor` (three-way view), `030-agent-review` / `021-source-control-review` (Review diff), `033-tasks` (test runs), `065-worktree-setup-run` (setup per worktree, Archive).
 

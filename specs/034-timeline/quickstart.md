@@ -24,7 +24,7 @@ git -c user.email=mate@example.com -c user.name=Teammate commit -q --allow-empty
 # hooks and a filter that would fail if anything ran them (SC-004)
 printf '#!/bin/sh\nexit 1\n' > .git/hooks/post-checkout && chmod +x .git/hooks/post-checkout
 echo '*.rs filter=boom' > .gitattributes && git config filter.boom.smudge false
-cd /Volumes/Data/Projects/Personal/corisdev/coris
+cd /Volumes/Data/Projects/Personal/shoaldev/coris
 cargo run -p coris -- /tmp/timeline-demo/api
 ```
 

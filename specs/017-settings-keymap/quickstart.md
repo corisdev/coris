@@ -18,7 +18,7 @@ The window tests cover SC-003 and SC-004 (research R12).
 cargo run -p coris_ui --features visual-test --example shot -- <folder> /tmp/keymap.png keymap
 ```
 
-Compare the result with `../coris-design/screens/SettingsKeymap.dc.html` at 1440×900. The header should be 30 high, groups 26, rows 31, key caps 20 and the search field 300×28. The `keymap` shot mode loads a `keymap.json` that gives one changed row, one conflict and one row being recorded, as the design does.
+Compare the result with `../shoal-design/coris/screens/SettingsKeymap.dc.html` at 1440×900. The header should be 30 high, groups 26, rows 31, key caps 20 and the search field 300×28. The `keymap` shot mode loads a `keymap.json` that gives one changed row, one conflict and one row being recorded, as the design does.
 
 ## By hand
 

@@ -1,7 +1,7 @@
 # Research: Alert dialogs, toast and banner
 
 Read on 2026-12-17 from `main` at `v0.1.0-alpha.10`, `gpui-kit` 0.13 (`gpui-component` 0.13.0,
-`gpui-base` 0.13.0) and `corisdev/coris-design` @ `adafc19`.
+`gpui-base` 0.13.0) and `shoaldev/shoal-design` @ `adafc19`.
 
 ## R1. What exists
 

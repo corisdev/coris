@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/027-agent-sessions/spec.md` (milestone M6). It is the Part B of `003-main-shell` (sessions, chat, composer), `006-new-session` (the whole dialog), `012-main-window-controls` User Story 1 (permission card) and, for two chats side by side, `011-split-view`.
 
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`. Screens: `Main.dc.html`, `NewSession.dc.html`, `Split.dc.html`, `Dialogs.dc.html`.
+**Design reference**: `shoaldev/shoal-design` @ `26e4c8c`. Screens: `Main.dc.html`, `NewSession.dc.html`, `Split.dc.html`, `Dialogs.dc.html`.
 
 **References**: Zed @ `7d0c075` and Athas @ `937fe4a`, read for how they use ACP. Each decision in [research.md](./research.md) names the one it follows. The user's direction: take the better of the two, prefer faster and lighter, spend no agent tokens Coris does not need, and give the chat the polish of Claude Code for VS Code.
 

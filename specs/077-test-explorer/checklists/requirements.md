@@ -33,4 +33,4 @@
 
 - Crate names and the quality gates (SC-001) appear on purpose: the repository's spec convention requires naming where core logic lives.
 - The choices under Clarifications were made by the author of the spec, not by the user; review them before `/speckit-plan`.
-- The screens are drawn: `screens/Tests.dc.html` of `../coris-design`, commit `2392c37`.
+- The screens are drawn: `screens/Tests.dc.html` of `../shoal-design`, commit `2392c37`.

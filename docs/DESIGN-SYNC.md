@@ -7,8 +7,8 @@ written against, in a **Design reference** block near the top of `spec.md`:
     **Design reference**: `shoaldev/shoal-design` @ `<commit>`
     **Screens**: `coris/screens/Main.dc.html`, `coris/screens/Tokens.dc.html`
 
-Specs written before 2026-12-23 name the repository `corisdev/coris-design` and the screens without
-`coris/`. It is the same repository under its old name, and the commits they record are still valid.
+Specs written before 2026-12-23 name the screens without `coris/`, as they were at the commits they
+record. Those commits are still valid.
 
 ## When the design changes
 

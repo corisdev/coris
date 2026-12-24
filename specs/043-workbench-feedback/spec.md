@@ -8,7 +8,7 @@
 
 **Input**: User feedback: the Git Graph's update button is a cloud download with a spinner while it runs; a new session's draft takes pasted images and lists the agent's skills; opening a file reveals it in the Explorer; a workspace opens with its folders closed; Linux gets menus.
 
-**Design reference**: `corisdev/coris-design` @ `c1a87b0`. The Deviations section lists the changes.
+**Design reference**: `shoaldev/shoal-design` @ `c1a87b0`. The Deviations section lists the changes.
 
 ## Clarifications
 

@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/001-app-shell/spec.md`
 
-**Design reference**: `corisdev/coris-design` @ `caee77e` (`screens/Main.dc.html` Files tab and
+**Design reference**: `shoaldev/shoal-design` @ `caee77e` (`screens/Main.dc.html` Files tab and
 workspace chip, `screens/SettingsGeneral.dc.html` "Hide ignored files", `screens/Menus.dc.html`
 for the look of the workspace menu, `screens/Notifications.dc.html` for the banner). Current with
 the design repository's `origin/main`.

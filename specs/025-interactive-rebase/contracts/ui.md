@@ -1,6 +1,6 @@
 # Contract: the Interactive Rebase screen
 
-Design: `screens/InteractiveRebase.dc.html` (`corisdev/coris-design` @ `26e4c8c`), center column. Module `coris_ui::rebase_view`; state in [data-model.md](../data-model.md).
+Design: `screens/InteractiveRebase.dc.html` (`shoaldev/shoal-design` @ `26e4c8c`), center column. Module `coris_ui::rebase_view`; state in [data-model.md](../data-model.md).
 
 ## Opening
 

@@ -93,7 +93,7 @@ Decisions for `014-settings-general`, clarified on 2026-12-13 and synced with de
 ## R8. Checking for updates
 
 - **Decision**:
-  - "Check now" runs `curl` in the background with `-fsSL --max-time 10`, the header `Accept: application/vnd.github+json`, and the URL `https://api.github.com/repos/corisdev/coris/releases?per_page=30`.
+  - "Check now" runs `curl` in the background with `-fsSL --max-time 10`, the header `Accept: application/vnd.github+json`, and the URL `https://api.github.com/repos/shoaldev/coris/releases?per_page=30`.
   - It sends nothing else: no query beyond the page size, no identifier, no settings (FR-010). The reply is parsed by a new module in `coris_workspace`, `updates.rs`:
     - `newest(releases_json, current, channel) -> Result<Option<Release>, UpdateError>`;
     - `Release { version, url }`.
@@ -137,7 +137,7 @@ Decisions for `014-settings-general`, clarified on 2026-12-13 and synced with de
     - It never includes the session title, the prompt, code or tool output, because a session's title can be the user's first prompt (US4.9, constitution IV).
   - **Sending**:
     - it happens on the background executor, and an error is dropped (FR-011);
-    - on macOS, `set_application("dev.coris.Coris")` is called once and its error ignored, so an unbundled `cargo run` still works;
+    - on macOS, `set_application("dev.shoal.Coris")` is called once and its error ignored, so an unbundled `cargo run` still works;
     - in tests, `Shell` sends to a recording sink instead of `notify-rust`, so window tests can check what would be shown.
 - **Rationale**:
   - The rule is a pure function of states, so it is tested without a window.

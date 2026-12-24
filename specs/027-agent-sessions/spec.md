@@ -8,7 +8,7 @@
 
 **Input**: Milestone M6 of `docs/ARCHITECTURE.md`: agents over ACP. Real agent sessions in the sessions sidebar and the Chat tab, replacing the sample data of `003-main-shell`: the agent registry (built-in Claude Code and Codex plus user-added agents in settings), starting an agent's ACP adapter as a subprocess on stdio, streaming the agent's messages, thoughts and tool calls into the chat, permission requests answered with Allow once / Allow always / Deny (never auto-approved, constitution III), proposed edits shown as diffs to accept or reject, several sessions running in parallel each bound to one project, a session optionally running in its own git worktree on a new branch, cancelling a turn, and the New session dialog's Part B (`006-new-session` User Story 3) wired to it. Done when Claude Code and Codex run side by side.
 
-**Design reference**: `corisdev/coris-design` @ `dae88b2` (counts in the Sessions header `dae88b2`, User Story 9; new session as a draft chat `4b72b43`, Done group and Mark as done `f8046e5`; was `ec65498`, `ab12363`, `33b7fe5`, `4ec2942`, `c31c1b2`, before that `26e4c8c`)
+**Design reference**: `shoaldev/shoal-design` @ `dae88b2` (counts in the Sessions header `dae88b2`, User Story 9; new session as a draft chat `4b72b43`, Done group and Mark as done `f8046e5`; was `ec65498`, `ab12363`, `33b7fe5`, `4ec2942`, `c31c1b2`, before that `26e4c8c`)
 
 **Screens**: `screens/Main.dc.html` (sessions sidebar, chat, tool calls, permission card, composer); `screens/NewSession.dc.html` (the dialog up to `ec65498`; from `4b72b43` the draft chat of User Story 1b); `screens/Split.dc.html` (two chats side by side); `screens/Dialogs.dc.html` (permission from another session)
 
@@ -527,4 +527,4 @@ The developer sees, before typing, whether the next message will still use the a
 - Branch names are suggested from the task in lower-case kebab-case, at most 40 characters after the prefix, made unique with a number when taken.
 - Worktree directories are named `<folder>-<branch with / replaced by ->` under the worktree location.
 - Sample session titles, branches and texts in the design are illustrative.
-- The design reference is the current `coris-design` HEAD; the screens listed have not changed for chat and sessions since the specs that first described them.
+- The design reference is the current `shoal-design` HEAD; the screens listed have not changed for chat and sessions since the specs that first described them.

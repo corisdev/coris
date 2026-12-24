@@ -87,7 +87,7 @@ project's formatter writes it, and one Undo takes it back.
 - [X] T034 [P] Update `docs/ARCHITECTURE.md`: `change`, `actions` and `applyEdit` in the `coris_lsp` part, `change` and `indent` in the `coris_project` row, format on save and the shared Undo in the editor part
 - [X] T035 [P] Update `specs/019-lsp/spec.md` (parts now built, except completion and signature help), `specs/035-menu-bar/spec.md` and `specs/035-menu-bar/contracts/menus.md` (owners), and `specs/084-editor-context-menu/spec.md` (places now filled) (FR-020)
 - [X] T036 Ignored tests with a real rust-analyzer in `crates/coris_ui/src/rename_symbol.rs` and `crates/coris_ui/src/formatting.rs`, their names holding `rust_analyzer`: SC-002 (functions, types and methods; `cargo check`; Undo to the same bytes) and SC-006 (the same text as `cargo fmt`); also a rename on line 1 of a closed file with a byte order mark (R1); run them and write the result into `specs/075-lsp-code-edits/quickstart.md`
-- [X] T037 Views for the states of this part in `crates/coris_ui/examples/shot.rs` and `crates/coris_ui/src/visual.rs`; compare with `../coris-design/screens/CodeEdits.dc.html` and the Settings screens, and list new differences in `specs/075-lsp-code-edits/spec.md` (Deviations)
+- [X] T037 Views for the states of this part in `crates/coris_ui/examples/shot.rs` and `crates/coris_ui/src/visual.rs`; compare with `../shoal-design/coris/screens/CodeEdits.dc.html` and the Settings screens, and list new differences in `specs/075-lsp-code-edits/spec.md` (Deviations)
 - [X] T038 Walk through steps 1–6, 9 and 10 of "By hand" in `specs/075-lsp-code-edits/quickstart.md` on macOS and on Linux; write down there what was not checked
 - [X] T039 Read the change under `crates/` for `log`, `tracing` and `println!` calls that could hold contents or server messages (FR-018). Run the gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; note in `specs/075-lsp-code-edits/spec.md` which stories are built
 
@@ -126,7 +126,7 @@ second; after `)` it closes.
 ## Phase 9: Polish and close
 
 - [X] T050 [P] Update `docs/ARCHITECTURE.md` (own completion list, `snippet`, `signature`) and `specs/019-lsp/spec.md` (FR-025 replaced by FR-013 here, signature help built)
-- [X] T051 Views for completion, placeholders and parameter hints in `crates/coris_ui/examples/shot.rs` and `crates/coris_ui/src/visual.rs`; compare with `../coris-design/screens/CodeEdits.dc.html`
+- [X] T051 Views for completion, placeholders and parameter hints in `crates/coris_ui/examples/shot.rs` and `crates/coris_ui/src/visual.rs`; compare with `../shoal-design/coris/screens/CodeEdits.dc.html`
 - [X] T052 Walk through steps 7, 8 and 10 of "By hand" in `specs/075-lsp-code-edits/quickstart.md` on macOS and on Linux; write down there what was not checked
 - [X] T053 Read the change under `crates/` again for logged contents (FR-018), run the full gates of T039, and set the status in `specs/075-lsp-code-edits/spec.md`
 

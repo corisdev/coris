@@ -4,7 +4,7 @@
 
 **Input**: Feature specification from `specs/026-settings-git/spec.md` (not clarified; open points decided in research.md).
 
-**Design reference**: `corisdev/coris-design` @ `26e4c8c`, `screens/SettingsGit.dc.html`, `screens/Settings.dc.html`, `screens/SourceControl.dc.html`. Up to `8ccec54` only the window chrome of these screens changed.
+**Design reference**: `shoaldev/shoal-design` @ `26e4c8c`, `screens/SettingsGit.dc.html`, `screens/Settings.dc.html`, `screens/SourceControl.dc.html`. Up to `8ccec54` only the window chrome of these screens changed.
 
 ## Summary
 
