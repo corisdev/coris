@@ -5095,7 +5095,9 @@ mod tests {
                 "{item}"
             );
         }
-        click(cx, o.window, "graph-commit-menu-backdrop");
+        // Not by the backdrop: the menu may lie over its center, where a click
+        // lands, depending on the order of the rows.
+        click(cx, o.window, "graph-branch-menu-copy-name");
 
         // A right-click beside the chips still opens the commit menu.
         menu(cx, &o, "topic work", "graph-menu-copy-hash");
