@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-22
 
-**Status**: Draft
+**Status**: Implemented; the walk by hand of the quickstart in the running app, and a run on Linux, are still to do (T039)
 
 **Input**: User description: "Test Explorer: list the tests of a folder, run one or many, show the result beside the code, and send failing tests to the agent"
 
@@ -41,6 +41,21 @@ Choices made while writing this spec; each can still be changed before the plan.
 - Q: Which copy of the code is tested when a session has its own worktree? → A: The one the row belongs to. Worktrees are listed after their folder, as in the Tasks view.
 - Q: Does a failing test go to the agent by itself? → A: No. "Send to agent" fills the message box and the user sends it, as `033` does.
 
+### Session 2026-12-24
+
+Found while planning ([research.md](./research.md)).
+
+- Q: Which test failed when a Rust test ends the whole program? → A: The test only when it is known; otherwise its target. Tests run in parallel, and `cargo test` names one only once it has ended (R6).
+- Q: How long did a Rust test take? → A: Only the time of its target is shown; the stable tool gives none per test (R6).
+- Q: Which versions of Vitest and Jest? → A: Vitest 3 or newer, Jest 27 or newer. An older one gets a message and nothing runs (R7).
+- Q: What of the severity marks of PROBLEMS beside the line numbers? → A: They keep their place, between the test mark and the line number (R10).
+
+Found by `/speckit-analyze`.
+
+- Q: Can "only the tests chosen" always be kept? → A: Except where the tool itself cannot tell two tests apart: tests of one Vitest or Jest file whose joined names are equal, or match the name of a row made while running (FR-006).
+- Q: What happens to a click on Run while a run goes on in the same folder or worktree? → A: Nothing starts, and a message says "Tests are already running". It does not wait in a queue.
+- Q: A test writes a file of its package while it runs. Is its result out of date? → A: Yes, by FR-009. That can say so once too often, but never keeps an old result as new.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Run a test from the code (Priority: P1)
@@ -53,7 +68,7 @@ The developer reads a test the agent wrote, clicks the mark beside it, and sees 
 
 **Acceptance Scenarios**:
 
-1. **Given** a file with tests, **When** it is open, **Then** each test, and each group of tests, has a mark on its first line: not run, running, passed, failed or skipped, told apart by shape as well as colour.
+1. **Given** a file with tests, **When** it is open, **Then** each test, and each group of tests, has a mark on the line that names it (`fn`, `mod`, or the call of `it` or `describe`; not that of an attribute): not run, running, passed, failed or skipped, told apart by shape as well as colour.
 2. **Given** a mark, **When** the user clicks it, **Then** that test or group runs, and only that.
 3. **Given** a failed test, **When** its result arrives, **Then** its message shows at the end of the line that failed, and resting the mouse there shows all of it, with the expected and the actual value one above the other when the tool gives them.
 4. **Given** the cursor inside a test, **When** the user runs "Run Test at Cursor", **Then** the innermost test or group around it runs.
@@ -72,13 +87,14 @@ The right sidebar lists every test of the workspace with its last result.
 
 **Acceptance Scenarios**:
 
-1. **Given** the right sidebar, **When** the user selects Tests, after Tasks in the icon bar, **Then** a tree shows folder, then package, then file or module, then test, with the result of each and, on each group, the worst result under it.
+1. **Given** the right sidebar, **When** the user selects Tests, after Tasks in the icon bar, **Then** a tree shows folder, then package, then file or module, then test, with the result of each and, on each group, the first of these that a test under it has: running, failed, not run, passed, skipped. So a tick on a group means that nothing in it failed or was left out.
 2. **Given** a workspace just opened, **When** the view lists it, **Then** tests are found by reading files and nothing has run.
 3. **Given** any row, **When** the user presses Run or Enter on it, **Then** what is under it runs; the title row has Run All, Run Failed, Filter, Refresh and Collapse All.
 4. **Given** a run, **When** results arrive, **Then** rows change as each test ends, and the row under the title counts them: "41 passed · 2 failed · 1 skipped · 12s".
 5. **Given** the filter "Failed", **When** it is on, **Then** only failed tests and the rows above them show.
 6. **Given** a click on a test, **When** its file can be found, **Then** the file opens at the test; for a failed one, at the line that failed.
 7. **Given** a run, **When** the user presses Stop, **Then** it ends as a task does (`033` FR-009), and tests without a result go back to what they were.
+8. **Given** a run in a folder or worktree, **When** the user runs other tests of it, **Then** nothing starts and a message says "Tests are already running".
 
 ---
 
@@ -112,19 +128,21 @@ The same for a TypeScript or JavaScript folder.
 1. **Given** a folder whose `package.json` depends on Vitest or Jest, **When** it is listed, **Then** its test files are read for `describe`, `it` and `test`, with groups inside groups.
 2. **Given** a test whose name is made while running (`it.each`, a variable), **When** it is listed, **Then** it is one row with its source text as name; after a run the real ones are under it.
 3. **Given** the runner is not installed in the folder, **When** the user runs a test, **Then** nothing is downloaded, and a message offers the folder's install task (`033`).
+4. **Given** Vitest older than 3 or Jest older than 27, **When** the user runs a test, **Then** nothing runs, and a message names the version found and the one needed.
 
 ### Edge Cases
 
-- **The code does not build**: no test gets a result; the run says "Did not build", its errors are in PROBLEMS (`076`), and "Send to agent" sends those.
+- **The code does not build**: no test gets a result; the run says "Did not build", its errors are in PROBLEMS (`076`), and "Send to agent" sends those. Vitest and Jest build nothing: for them it says "Did not start".
 - **Two tests with the same name** in different packages or files: told apart by package and file, in the tree and when run.
-- **A test that ends the whole program** (a crash or `exit`): the one that was running is marked failed with "Ended the test program"; those after it go back to not run.
+- **A test that ends the whole program** (a crash or `exit`): the one that was running is marked failed with "Ended the test program" when it is known: the tool names it, or it alone has no result. Otherwise its target (Rust) or file is marked so. Tests without a result go back to what they were.
 - **Output that looks like a result line, printed by a test**: the counts are checked against the tool's own summary; when they differ, the view says so.
-- **Ignored Rust tests and `it.skip`**: shown as skipped; running one by its own mark runs it, for Rust.
-- **Many tests**: a folder with 10,000 stays quick to list, filter and scroll.
+- **Ignored Rust tests and `it.skip`**: shown as skipped; running one by its own mark runs it, for Rust. For Vitest and Jest, Run is disabled there, and the tooltip says that the test is skipped in the code.
+- **Many tests**: a folder with 10,000 is listed within 2 seconds (SC-005); a change of the filter shows within 100 ms, and scrolling draws only the rows in view.
 - **A folder that is not trusted**: tests are listed; running asks first, as for any task.
 - **The agent runs the tests itself**: Coris does not read results from its commands; the marks show only runs made in Coris.
 - **The folder's build is locked by a running agent**: the run waits as Cargo does, and its terminal says so.
-- **Unsaved edits**: the run uses the files on disk; when a file of the folder has unsaved edits, the run's row says "Without unsaved changes".
+- **A test file that cannot be loaded** (Vitest, Jest): the file's row is failed, with the reason; its tests go back to what they were.
+- **Unsaved edits**: the run uses the files on disk; when a file of the folder has unsaved edits, the run's row says "without unsaved changes".
 - **A file renamed or deleted since**: its rows go within 2 seconds.
 
 ## Requirements *(mandatory)*
@@ -141,14 +159,14 @@ The same for a TypeScript or JavaScript folder.
 **Running**
 
 - **FR-005**: Tests MUST run only when the user asks, with the folder's own tool, in a terminal of `033`, under its rules for trust, directory, worktree, Stop and environment. The run MUST be listed under RUNNING AND RECENT.
-- **FR-006**: Running a selection MUST run the tests chosen and no others. Where the tool cannot take the selection in one command, more than one MUST be run, one after another.
+- **FR-006**: Running a selection MUST run the tests chosen and no others. Where the tool cannot take the selection in one command, more than one MUST be run, one after another. The only exception is two tests of one Vitest or Jest file that the tool cannot tell apart by name: both run, and both get their results.
 - **FR-007**: Running MUST NOT change or add any file in the folder beyond what the tool itself does.
 - **FR-008**: Results MUST appear as tests end, and MUST match the tool's own summary; if they do not, the view MUST say that results may be incomplete.
 - **FR-009**: A result MUST turn "out of date" when any file of its package changes after the run started.
 
 **Showing**
 
-- **FR-010**: The marks in the code MUST have a place of their own: they MUST NOT cover the line number, the bar of agent lines, blame, or the light bulb of `075`. From left to right: blame when it is on, the agent bar, the mark, the line number, the light bulb. The place MUST be there only in files that have tests, so that a result never moves the code.
+- **FR-010**: The marks in the code MUST have a place of their own: they MUST NOT cover the line number, the bar of agent lines, blame, the severity mark of PROBLEMS (`019`), or the light bulb of `075`. From left to right: blame when it is on, the agent bar, the mark, the severity mark, the line number, the light bulb. The place MUST be there only in files that have tests, so that a result never moves the code.
 - **FR-011**: A failure MUST show at the line that failed when that line is in the folder, and at the test's first line otherwise. It MUST NOT be counted in PROBLEMS.
 - **FR-012**: The tree and the marks MUST work by keyboard, and name the test and its state to screen readers.
 - **FR-013**: Results MUST be kept while the window is open, not saved.
@@ -178,7 +196,7 @@ Keys can be set in Settings › Keymap (`017`).
 ### Key Entities
 
 - **Test**: folder or worktree, package, file, place, name with its groups, tool, state and last result.
-- **Result**: passed, failed, skipped or not run; time taken; message, expected and actual value, failing place; and whether it is out of date.
+- **Result**: passed, failed, skipped or not run; time taken, when the tool gives it (for Rust only per target); message, expected and actual value, failing place; and whether it is out of date.
 - **Test run**: the tests asked for, its commands and terminals, its counts, and whether it built.
 
 ## Deviations from the design
@@ -186,6 +204,7 @@ Keys can be set in Settings › Keymap (`017`).
 | Where | Design | This spec | Why |
 |---|---|---|---|
 | Stop | In the row under RUNNING AND RECENT only | Also on the running rows of the tree | User Story 2, scenario 7 |
+| Time of a Rust test | On each test's row and in its hover | On its target's row only | Stable `cargo test` gives none per test |
 
 ## Success Criteria *(mandatory)*
 
@@ -195,7 +214,7 @@ Keys can be set in Settings › Keymap (`017`).
 - **SC-002**: In this repository, the tests found by reading cover at least 95% of those the tool lists, and after a full run 100%.
 - **SC-003**: For a fixed set of projects, the counts of every run equal the tool's own summary.
 - **SC-004**: Opening a workspace and the Tests view starts no process, in 100% of test runs.
-- **SC-005**: A folder with 10,000 tests is listed within 2 seconds in a release build, and typing stays responsive meanwhile.
+- **SC-005**: A folder with 10,000 tests is listed within 2 seconds in a release build. Meanwhile, and while the filter changes, no work on the UI thread takes longer than 100 ms.
 - **SC-006**: From opening a test file, a developer knows whether a test passes in one click, and hands a failure to the agent in two more.
 
 ## Assumptions
