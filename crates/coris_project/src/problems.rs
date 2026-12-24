@@ -6,12 +6,14 @@
 //! than the disk's list of names.
 
 mod builtin;
+mod filter;
 mod lines;
 mod matcher;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+pub use filter::Filter;
 pub use matcher::Matcher;
 
 use lines::Lines;

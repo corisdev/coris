@@ -1,6 +1,6 @@
 //! Title bar: the command center (Back, Forward and the box
 //! that opens the quick pick), the Update button while an update can be
-//! applied (`047`), the sidebar toggles and Settings. The mark
+//! applied (`047`), the panel toggles and Settings. The mark
 //! and the session counters left it with design `dae88b2`, the workspace
 //! chip once its items were in the menus (`003` FR-009, `035`).
 
@@ -25,7 +25,7 @@ use crate::update_model::UpdateModel;
 pub fn render(
     workspace: &Workspace,
     (can_back, can_forward): (bool, bool),
-    (sessions_shown, right_shown): (bool, bool),
+    (sessions_shown, panel_shown, right_shown): (bool, bool, bool),
     menu_bar: Option<AnyElement>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
@@ -85,9 +85,21 @@ pub fn render(
                                 Codicon::LayoutSidebarLeftOff
                             },
                             "Toggle Sessions Sidebar",
-                            crate::SESSIONS_SIDEBAR_KEY,
+                            Some(crate::SESSIONS_SIDEBAR_KEY),
                             cx,
                             |this, cx| this.toggle_sessions_sidebar(cx),
+                        ))
+                        .child(layout_button(
+                            "toggle-panel",
+                            if panel_shown {
+                                Codicon::LayoutPanel
+                            } else {
+                                Codicon::LayoutPanelOff
+                            },
+                            "Toggle Problems Panel",
+                            None,
+                            cx,
+                            |this, cx| this.toggle_problems(cx),
                         ))
                         .child(layout_button(
                             "toggle-right-sidebar",
@@ -97,7 +109,7 @@ pub fn render(
                                 Codicon::LayoutSidebarRightOff
                             },
                             "Toggle Right Sidebar",
-                            crate::RIGHT_SIDEBAR_KEY,
+                            Some(crate::RIGHT_SIDEBAR_KEY),
                             cx,
                             |this, cx| this.toggle_right_sidebar(cx),
                         )),
@@ -194,17 +206,20 @@ fn update_button(cx: &mut Context<Shell>) -> Option<AnyElement> {
     )
 }
 
-/// A button that hides or shows a sidebar, drawn filled while it shows, as
-/// VS Code's layout controls are; for a sidebar dragged closed (`003` US6).
+/// A button that hides or shows a panel, drawn filled while it shows, as
+/// VS Code's layout controls are; for one dragged closed (`003` US6).
 fn layout_button(
     id: &'static str,
     glyph: Codicon,
     label: &'static str,
-    key: &'static str,
+    key: Option<&'static str>,
     cx: &mut Context<Shell>,
     toggle: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> AnyElement {
-    let tip = format!("{label} ({})", binding_label(key));
+    let tip = match key {
+        Some(key) => format!("{label} ({})", binding_label(key)),
+        None => label.to_string(),
+    };
     div()
         .id(id)
         .size(size(theme::NAV_BUTTON_SIZE))

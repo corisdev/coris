@@ -239,7 +239,7 @@ pub(crate) mod tests {
         assert_eq!(label(cx, o.window, "run-problems-1"), "2 problems");
         assert_eq!(
             label(cx, o.window, "problem-place-0"),
-            "a.c 2:11 \u{b7} build"
+            "build [Ln 2, Col 11]"
         );
         assert_eq!(label(cx, o.window, "status-problems"), "1 error, 1 warning");
         // The switch stays in reach, under the rows.
@@ -271,7 +271,10 @@ pub(crate) mod tests {
         // It moves with the text.
         press(cx, &o, "home");
         type_in(cx, &o, "  ");
-        assert_eq!(label(cx, o.window, "problem-place-0"), "2:13 \u{b7} build");
+        assert_eq!(
+            label(cx, o.window, "problem-place-0"),
+            "build [Ln 2, Col 13]"
+        );
         act(cx, &o, |s, _, cx| {
             s.stop_run(coris_project::tasks::RunId(1), cx)
         });

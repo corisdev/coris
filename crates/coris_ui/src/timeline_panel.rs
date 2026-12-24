@@ -403,7 +403,7 @@ pub(crate) enum MenuItem {
 }
 
 /// A popup over the window at `at`, closed by a click outside it.
-fn popup(
+pub(crate) fn popup(
     element_id: &'static str,
     at: Point<Pixels>,
     list: Stateful<Div>,
@@ -433,7 +433,7 @@ fn popup(
         .into_any_element()
 }
 
-fn menu_list(element_id: &'static str) -> Stateful<Div> {
+pub(crate) fn menu_list(element_id: &'static str) -> Stateful<Div> {
     div()
         .id(element_id)
         .w(size(220.))

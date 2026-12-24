@@ -38,6 +38,7 @@ pub mod install;
 pub mod installer;
 pub mod offer;
 pub mod plan;
+pub mod problem_list;
 mod registry;
 mod rpc;
 mod server;

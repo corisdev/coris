@@ -240,13 +240,12 @@ pub const TERMINAL_CURSOR_HEIGHT: f32 = 16.;
 /// The breadcrumb bar above the open file.
 pub const PATH_BAR_HEIGHT: f32 = 28.;
 pub const GUTTER_WIDTH: f32 = 34.;
-pub const PROBLEMS_HEADING_HEIGHT: f32 = 24.;
-/// A PROBLEMS row (`.r`), the "servers are off" line, its `.btn`, and how
-/// tall the list grows before it scrolls.
+pub const PROBLEMS_FILTER_WIDTH: f32 = 300.;
+/// A line of PROBLEMS that says why there are none, the "servers are off"
+/// line and its `.btn`.
 pub const PROBLEMS_ROW_HEIGHT: f32 = 26.;
 pub const PROBLEMS_OFF_HEIGHT: f32 = 40.;
 pub const PROBLEMS_BUTTON_HEIGHT: f32 = 28.;
-pub const PROBLEMS_MAX_HEIGHT: f32 = 200.;
 /// Settings › Language servers (`019` US9): a folder row and its name and
 /// language columns, and a server row.
 pub const LSP_PAGE_FOLDER_ROW_HEIGHT: f32 = 44.;

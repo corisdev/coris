@@ -52,7 +52,7 @@ A developer runs `cargo build` in a folder with language servers off. Its errors
 
 **Acceptance Scenarios**:
 
-1. **Given** a task that prints an error in a known form, **When** the line is printed, **Then** PROBLEMS lists it within a second, before the task ends, with severity, message and "<file> <line>:<column> · <task>".
+1. **Given** a task that prints an error in a known form, **When** the line is printed, **Then** PROBLEMS lists it within a second, before the task ends, under its file, with severity, message, the task as its source, line and column (`019` US3.2).
 2. **Given** such a problem, **When** its file is open, **Then** it is drawn in the code as a server's problem is (`019` US2), and F8 reaches it.
 3. **Given** servers off for the folder and problems from tasks, **When** PROBLEMS shows, **Then** it lists them, with the "Turn on for <folder>" line below; the status bar counts them.
 4. **Given** a run that ended, **When** the same task starts again, **Then** its old problems go at once; those of other tasks stay.

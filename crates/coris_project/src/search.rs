@@ -180,7 +180,7 @@ pub struct PathFilter {
 }
 
 /// Splits a field on commas outside `{…}`, keeping `\`-escaped characters.
-fn split(field: &str) -> Vec<&str> {
+pub(crate) fn split(field: &str) -> Vec<&str> {
     let mut items = Vec::new();
     let (mut depth, mut start, mut escaped) = (0usize, 0, false);
     for (i, c) in field.char_indices() {

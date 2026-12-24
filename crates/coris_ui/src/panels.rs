@@ -1,9 +1,11 @@
-//! Dragging the borders of the sessions and right sidebars (`003` User
-//! Story 6, `EditorDetails.dc.html` card 3). The ranges and the snap are
-//! `coris_workspace::PanelRange`'s; this draws the handles and the width
-//! label and keeps the widths.
+//! Dragging the borders of the sessions and right sidebars and of the
+//! PROBLEMS panel (`003` User Story 6, `EditorDetails.dc.html` card 3). The ranges and the snap are
+//! `coris_workspace::PanelRange`'s; this draws the handles and the size
+//! label and keeps the sizes.
 
-use coris_workspace::{CENTER_MIN_WIDTH, PanelRange, RIGHT_PANEL, SESSIONS_PANEL};
+use coris_workspace::{
+    CENTER_MIN_HEIGHT, CENTER_MIN_WIDTH, PROBLEMS_PANEL, PanelRange, RIGHT_PANEL, SESSIONS_PANEL,
+};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::{
@@ -15,11 +17,13 @@ use gpui_kit::{
 use crate::Shell;
 use crate::theme::{self, color, size};
 
-/// Which sidebar a border resizes.
+/// Which panel a border resizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
     Sessions,
     Right,
+    /// The PROBLEMS panel, under the center.
+    Bottom,
 }
 
 impl Side {
@@ -27,6 +31,7 @@ impl Side {
         match self {
             Side::Sessions => SESSIONS_PANEL,
             Side::Right => RIGHT_PANEL,
+            Side::Bottom => PROBLEMS_PANEL,
         }
     }
 }
@@ -44,14 +49,15 @@ impl Render for NoGhost {
     }
 }
 
-/// The handle on the inner border of a sidebar; a double click puts back the
-/// default width.
+/// The handle on the inner border of a panel; a double click puts back the
+/// default size.
 pub(crate) fn handle(side: Side, cx: &mut Context<Shell>) -> impl IntoElement {
-    let (id, edge) = match side {
-        Side::Sessions => ("sessions-resize", HandleEdge::Trailing),
-        Side::Right => ("right-resize", HandleEdge::Leading),
+    let (id, axis, edge) = match side {
+        Side::Sessions => ("sessions-resize", Axis::Horizontal, HandleEdge::Trailing),
+        Side::Right => ("right-resize", Axis::Horizontal, HandleEdge::Leading),
+        Side::Bottom => ("problems-resize", Axis::Vertical, HandleEdge::Leading),
     };
-    resize_handle::<PanelDrag, NoGhost>(id, Axis::Horizontal)
+    resize_handle::<PanelDrag, NoGhost>(id, axis)
         .inside(edge)
         .on_drag(PanelDrag(side), |_, _, _, cx| cx.new(|_| NoGhost))
         // The band hides the row under it: a drag let go on it ends here.
@@ -93,6 +99,7 @@ pub(crate) fn width_label(shell: &Shell, side: Side, cx: &Context<Shell>) -> Opt
         match side {
             Side::Sessions => label.right(size(theme::SPACE_8)),
             Side::Right => label.left(size(theme::SPACE_8)),
+            Side::Bottom => label.left(relative(0.48)).top(size(theme::SPACE_8)),
         }
         .into_any_element(),
     )
@@ -103,6 +110,7 @@ impl Shell {
         match side {
             Side::Sessions => self.sessions_width,
             Side::Right => self.right_width,
+            Side::Bottom => self.problems_height,
         }
     }
 
@@ -110,27 +118,36 @@ impl Shell {
         match side {
             Side::Sessions => self.sessions_width = width,
             Side::Right => self.right_width = width,
+            Side::Bottom => self.problems_height = width,
         }
         cx.notify();
     }
 
     /// Follows a border drag over the row of the three columns: below the
-    /// minimum the panel closes, and the center keeps `CENTER_MIN_WIDTH`.
+    /// minimum the panel closes, and the center keeps `CENTER_MIN_WIDTH` and
+    /// `CENTER_MIN_HEIGHT`.
     pub(crate) fn drag_panel(&mut self, event: &DragMoveEvent<PanelDrag>, cx: &mut Context<Self>) {
         let PanelDrag(side) = *event.drag(cx);
-        let (bounds, x) = (event.bounds, event.event.position.x);
-        let (wanted, other) = match side {
-            Side::Sessions => (f32::from(x - bounds.left()), self.right_shown_width(cx)),
+        let (bounds, at) = (event.bounds, event.event.position);
+        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let (wanted, room) = match side {
+            Side::Sessions => (
+                f32::from(at.x - bounds.left()),
+                width - self.right_shown_width(cx) - CENTER_MIN_WIDTH,
+            ),
             Side::Right => (
-                f32::from(bounds.right() - x),
+                f32::from(bounds.right() - at.x),
                 if self.sessions_hidden {
-                    0.
+                    width - CENTER_MIN_WIDTH
                 } else {
-                    self.sessions_width
+                    width - self.sessions_width - CENTER_MIN_WIDTH
                 },
             ),
+            Side::Bottom => (
+                f32::from(bounds.bottom() - at.y),
+                height - CENTER_MIN_HEIGHT,
+            ),
         };
-        let room = f32::from(bounds.size.width) - other - CENTER_MIN_WIDTH;
         let start = match self.panel_drag {
             Some((s, start)) if s == side => start,
             _ => self.panel_width(side),
@@ -145,6 +162,7 @@ impl Shell {
                 match side {
                     Side::Sessions => self.sessions_hidden = true,
                     Side::Right => self.hide_right_sidebar(cx),
+                    Side::Bottom => self.problems = None,
                 }
                 cx.notify();
             }
@@ -216,6 +234,53 @@ mod tests {
         // A double click puts back the default.
         with(cx, o.window, |w, cx| w.double_click("sessions-resize", cx));
         assert_eq!(width(cx, &o, "sessions"), theme::LEFT_SIDEBAR_WIDTH);
+    }
+
+    /// `019` US3.7 to 3.9.
+    #[gpui_kit::test]
+    fn the_problems_panel_is_dragged_from_its_top_border(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |_| {});
+        with(cx, o.window, |w, cx| w.click("toggle-panel", cx));
+        let height = |cx: &mut TestAppContext, id: &'static str| {
+            with(cx, o.window, move |w, cx| {
+                w.render_frame(cx);
+                f32::from(w.find(id).bounds().size.height)
+            })
+        };
+        let up = |cx: &mut TestAppContext, dy: f32| {
+            with(cx, o.window, move |w, cx| {
+                w.render_frame(cx);
+                let from = w.find("problems-resize").bounds().center();
+                w.drag(from, point(from.x, from.y - px(dy)), cx);
+            });
+            cx.run_until_parked();
+        };
+        let default = coris_workspace::PROBLEMS_PANEL.default;
+        assert_eq!(height(cx, "problems"), default);
+        up(cx, 120.);
+        let taller = height(cx, "problems");
+        assert!(near(taller, default + 120.), "{taller}");
+        let saved = cx.update(|cx| {
+            let s = o.shell.read(cx);
+            let key = s.workspace.key().unwrap();
+            s.state.load_layout(&key).unwrap().unwrap().problems_height
+        });
+        assert_eq!(saved, Some(taller));
+
+        up(cx, 3000.);
+        let center = height(cx, "center");
+        assert!(near(center, coris_workspace::CENTER_MIN_HEIGHT), "{center}");
+        // A height saved in a taller window leaves room for the center.
+        cx.update(|cx| o.shell.update(cx, |s, _| s.problems_height = 3000.));
+        let center = height(cx, "center");
+        assert!(near(center, coris_workspace::CENTER_MIN_HEIGHT), "{center}");
+        with(cx, o.window, |w, cx| w.double_click("problems-resize", cx));
+        assert_eq!(height(cx, "problems"), default);
+
+        up(cx, -200.);
+        assert!(!present(cx, o.window, "problems"), "it snaps closed");
+        with(cx, o.window, |w, cx| w.click("toggle-panel", cx));
+        assert_eq!(height(cx, "problems"), default, "as it was");
     }
 
     #[gpui_kit::test]

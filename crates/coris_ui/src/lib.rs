@@ -656,7 +656,9 @@ pub struct Shell {
     /// The widths of the sessions and right sidebars (`003` US6).
     sessions_width: f32,
     right_width: f32,
-    /// The sidebar whose border is being dragged, and its width before.
+    /// The height of the PROBLEMS panel.
+    problems_height: f32,
+    /// The panel whose border is being dragged, and its size before.
     panel_drag: Option<(panels::Side, f32)>,
     /// Sessions whose permission dialog waits for the open dialog to close,
     /// oldest first (`013` FR-008c).
@@ -683,6 +685,7 @@ pub struct Shell {
     task_prompt: Option<Entity<task_prompt::TaskPrompt>>,
     /// The PROBLEMS panel is open under the editor (`019` US3).
     problems: Option<problems::Problems>,
+    problems_view: problems::ProblemsView,
     /// The welcome screen's state (`009`).
     welcome: welcome::Welcome,
     /// Where the Untitled workspaces are kept (`060`).
@@ -945,6 +948,7 @@ impl Shell {
             sessions_hidden: false,
             sessions_width: coris_workspace::SESSIONS_PANEL.default,
             right_width: coris_workspace::RIGHT_PANEL.default,
+            problems_height: coris_workspace::PROBLEMS_PANEL.default,
             panel_drag: None,
             waiting_permissions: Default::default(),
             right_hidden: false,
@@ -961,6 +965,7 @@ impl Shell {
             lsp_panel: None,
             lsp_collapsed: Default::default(),
             problems: None,
+            problems_view: problems::ProblemsView::new(window, cx),
             welcome: welcome::Welcome::default(),
             untitled_dir: boot.untitled_dir.clone(),
             agent_line_tasks: HashMap::new(),
@@ -1245,6 +1250,8 @@ impl Shell {
             command_link::refresh(cx);
         }
         self.center = tab;
+        // What was opened shows.
+        self.problems_view.maximized = false;
         self.recent.retain(|t| *t != tab);
         self.recent.push(tab);
         self.groups_show(tab);
@@ -1570,6 +1577,7 @@ impl Render for Shell {
                         (self.nav.can_back(), self.nav.can_forward()),
                         (
                             !self.sessions_hidden,
+                            self.problems.is_some(),
                             self.split
                                 .as_ref()
                                 .map_or(!self.right_hidden, |s| s.sidebar),
@@ -1604,7 +1612,16 @@ impl Render for Shell {
                                 .min_h_0()
                                 .flex()
                                 .flex_col()
-                                .child(self.render_groups(cx))
+                                .when(!self.problems_view.maximized, |column| {
+                                    column.child(
+                                        div()
+                                            .flex_1()
+                                            .min_h(size(coris_workspace::CENTER_MIN_HEIGHT))
+                                            .flex()
+                                            .flex_col()
+                                            .child(self.render_groups(cx)),
+                                    )
+                                })
                                 .children(problems::render(self, cx)),
                         )
                         .when(self.right_shown(cx), |row| {
@@ -1650,6 +1667,7 @@ impl Render for Shell {
             })
             .children(tasks_panel::render_menu(self, cx))
             .children(timeline_panel::render_menu(self, cx))
+            .children(problems::render_menu(self, cx))
             .children(self.tab_menu.map(|(tab, at)| {
                 let pinned = matches!(tab, CenterTab::File(id)
                     if self.editors.read(cx).doc(id).is_some_and(|d| d.pinned));
@@ -2041,6 +2059,14 @@ pub(crate) mod tests {
             cx.update_window(window.into(), |_, window, cx| window.click(button, cx))
                 .unwrap();
             assert!(shown(cx, panel), "{button} shows {panel} again");
+        }
+        // Closed at first: the panel under the center.
+        for on in [true, false] {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.click("toggle-panel", cx)
+            })
+            .unwrap();
+            assert_eq!(shown(cx, "problems"), on);
         }
     }
 

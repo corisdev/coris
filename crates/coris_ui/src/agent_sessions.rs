@@ -8464,6 +8464,7 @@ pub(crate) mod window_tests {
         for id in [
             "command-center-box",
             "toggle-sessions-sidebar",
+            "toggle-panel",
             "toggle-right-sidebar",
             "title-settings",
         ] {

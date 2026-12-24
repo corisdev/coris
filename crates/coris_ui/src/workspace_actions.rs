@@ -308,6 +308,7 @@ impl Shell {
         layout.blame = self.blame.gutter;
         layout.sessions_width = Some(self.sessions_width);
         layout.right_width = Some(self.right_width);
+        layout.problems_height = Some(self.problems_height);
         layout.window = self.placement.clone();
         let _ = self.state.save_layout(&key, &layout);
     }
@@ -325,6 +326,7 @@ impl Shell {
         self.split = None;
         self.sessions_width = coris_workspace::SESSIONS_PANEL.default;
         self.right_width = coris_workspace::RIGHT_PANEL.default;
+        self.problems_height = coris_workspace::PROBLEMS_PANEL.default;
         self.blame.gutter = false;
         let Some(key) = self.workspace.key() else {
             return;
@@ -343,6 +345,7 @@ impl Shell {
         self.blame.gutter = layout.blame;
         self.sessions_width = coris_workspace::SESSIONS_PANEL.restore(layout.sessions_width);
         self.right_width = coris_workspace::RIGHT_PANEL.restore(layout.right_width);
+        self.problems_height = coris_workspace::PROBLEMS_PANEL.restore(layout.problems_height);
         cx.notify();
     }
 

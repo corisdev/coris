@@ -313,6 +313,8 @@ pub struct Layout {
     /// Dragged widths of the sessions and right sidebars (`003` US6).
     pub sessions_width: Option<f32>,
     pub right_width: Option<f32>,
+    /// The dragged height of the PROBLEMS panel (`019` US3).
+    pub problems_height: Option<f32>,
     /// Where the workspace's window was last (`044`).
     pub window: Option<WindowPlacement>,
     #[serde(flatten)]
@@ -358,7 +360,8 @@ impl WindowPlacement {
     }
 }
 
-/// The widths a side panel can be dragged to (`003` FR-010), in pixels.
+/// The sizes a panel can be dragged to (`003` FR-010), in pixels: the width
+/// of a side panel, the height of the one under the center.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PanelRange {
     pub min: f32,
@@ -378,6 +381,14 @@ pub const RIGHT_PANEL: PanelRange = PanelRange {
     default: 320.,
     max: 560.,
 };
+/// The PROBLEMS panel; the window and [`CENTER_MIN_HEIGHT`] are its limit.
+pub const PROBLEMS_PANEL: PanelRange = PanelRange {
+    min: 100.,
+    default: 240.,
+    max: 4000.,
+};
+/// The lowest the center column gets from a drag.
+pub const CENTER_MIN_HEIGHT: f32 = 160.;
 /// The narrowest the center column gets from a drag.
 pub const CENTER_MIN_WIDTH: f32 = 480.;
 

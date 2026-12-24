@@ -8,8 +8,9 @@ that `gpui-kit`'s dialog, button and input ask for are answered with codicons by
 ## `codicons/`: interface icons
 
 - Source: [microsoft/vscode-codicons](https://github.com/microsoft/vscode-codicons), `src/icons/*.svg`
-  on `main`, fetched 2026-12-12; the four `layout-sidebar-*` icons from the npm package
-  `@vscode/codicons` 0.0.46, `src/icons/`. `history` and `run-all` fetched 2026-12-14;
+  on `main`, fetched 2026-12-12; the `layout-sidebar-*` icons from the npm package
+  `@vscode/codicons` 0.0.46, `src/icons/`; the `layout-panel*` and `screen-*` icons from its
+  0.0.46-24, fetched 2026-12-24. `history` and `run-all` fetched 2026-12-14;
   `worktree` fetched 2026-12-16; `expand-all` fetched 2026-12-21; the icons that replaced Lucide
   (`063`) fetched 2026-12-22; `repo-forked` (`064`) fetched 2026-12-22;
   `output` (`083`, `073`), `pass` and `circle-slash` (`073`) fetched 2026-12-23;
