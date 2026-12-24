@@ -1017,7 +1017,7 @@ mod tests {
     /// `075`: a problem's message stands at the end of the line too.
     #[gpui_kit::test]
     fn the_inline_blame_stands_after_a_problems_message(cx: &mut TestAppContext) {
-        use crate::lsp::tests::{act, settings_on, wait, with_proj};
+        use crate::lsp::tests::{act, fake_only, wait};
         let script = coris_lsp::testing::Script::default().publish(
             "a.txt",
             serde_json::json!([{ "message": "a long message of a problem", "severity": 1,
@@ -1027,12 +1027,12 @@ mod tests {
         let o = open_proj(cx, |proj| {
             write(proj, "a.txt", "hello\n");
             repo(proj);
-            let user = with_proj(&settings_on().to_string(), proj);
+            let user = fake_only().to_string();
             write(&proj.parent().unwrap().join("user"), "settings.json", &user);
         });
         let root = o.proj();
         act(cx, &o, move |shell, _, cx| {
-            shell.state.set_trusted(&root, true).unwrap();
+            shell.trust_with_lsp(&root, cx);
             let start = move |_: &_| script.clone();
             shell.set_lsp_launcher(coris_lsp::Launcher::Fake(super::Arc::new(start)), cx);
         });

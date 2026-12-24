@@ -1084,8 +1084,7 @@ mod tests {
     use crate::files::tests::{Opened, write};
     use crate::git_panel::tests::{click, label, present};
     use crate::lsp::tests::{
-        act, here, keys, list_focused, open, open_at, open_lsp, received, relaunch, settings_on,
-        wait,
+        act, fake_only, here, keys, list_focused, open, open_at, open_lsp, received, relaunch, wait,
     };
 
     const PREPARE: &str = "textDocument/prepareCallHierarchy";
@@ -1110,7 +1109,7 @@ mod tests {
         cx: &mut TestAppContext,
         edit: impl FnOnce(&Opened, &mut Script),
     ) -> (Opened, Script) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         write(&o.proj(), "a.txt", "fn refund() {}\nend\n");
         write(
             &o.proj(),
@@ -1364,13 +1363,13 @@ mod tests {
             hang: vec!["initialize".into()],
             ..Script::default()
         };
-        let o = open_lsp(cx, settings_on(), true, &starting);
+        let o = open_lsp(cx, fake_only(), true, &starting);
         open(cx, &o, "a.txt");
         keys(cx, &o, "shift-alt-h");
         assert_eq!(note(cx, &o), "fake is not ready");
 
         let off = Script::default();
-        let o = open_lsp(cx, json!({}), true, &off);
+        let o = crate::lsp::tests::open_off(cx, json!({}), &off);
         open(cx, &o, "a.txt");
         keys(cx, &o, "shift-alt-h");
         assert_eq!(note(cx, &o), "Language servers are off for proj");

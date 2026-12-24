@@ -1,6 +1,6 @@
 //! Settings › Language servers (`019` User Story 9): a switch per folder,
-//! a card of servers per folder that is on, and the folder's `lsp` entry as
-//! it is saved.
+//! a card of servers per folder that is on, and the folder's lasting server
+//! switches as they are saved.
 
 use std::path::{Path, PathBuf};
 
@@ -58,7 +58,7 @@ impl Shell {
             .or_else(|| roots.first().map(|(_, r)| r.clone()));
         page = page.child(self.lsp_installed_card(cx));
         if let Some(root) = shown {
-            page = page.child(self.lsp_saved_as(&root, cx));
+            page = page.children(self.lsp_saved_as(&root, cx));
         }
         div()
             .id("lsp-page")
@@ -469,24 +469,21 @@ impl Shell {
     ) {
         self.lsp
             .update(cx, |lsp, _| lsp.last_switched = Some(root.to_path_buf()));
-        let result = self.settings.write_lsp_switch(root, Some(server), on);
+        let result = self.settings.write_lsp_switch(root, server, on);
         self.after_general_write(result, window, cx);
     }
 
-    /// The folder's entry in the user's settings, under that file's path
-    /// (US9 s6).
-    fn lsp_saved_as(&self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
+    /// The folder's server switches in the user's settings, under that
+    /// file's path, when it has some (US9 s6).
+    fn lsp_saved_as(&self, root: &Path, cx: &mut Context<Self>) -> Option<AnyElement> {
         let file = short_path(self.settings.user_file());
         let key = coris_settings::folder_key(root);
-        let entry = match self.settings.layer_value(Scope::User, "lsp.folders") {
-            Some(serde_json::Value::Object(map)) => map.get(&key).cloned(),
-            _ => None,
-        }
-        .unwrap_or_else(|| serde_json::json!({ "enabled": false }));
-        let value = serde_json::json!({ "folders": { key: entry } });
+        let folders = self.settings.layer_value(Scope::User, "lsp.folders")?;
+        let servers = folders.get(&key)?.get("servers")?;
+        let value = serde_json::json!({ "folders": { key: { "servers": servers } } });
         let body = serde_json::to_string_pretty(&value).unwrap_or_default();
         let text = format!("// {file}\n\"lsp\": {body}");
-        div()
+        let shown = div()
             .id("lsp-page-saved-as")
             .mt(size(theme::SPACE_16))
             .py(size(theme::SPACE_10))
@@ -504,7 +501,8 @@ impl Shell {
                     .collect::<Vec<_>>(),
             )
             .test_support()
-            .into_any_element()
+            .into_any_element();
+        Some(shown)
     }
 }
 
@@ -561,9 +559,7 @@ mod tests {
     use crate::CenterTab;
     use crate::files::tests::{Opened, write};
     use crate::git_panel::tests::{click, label, present};
-    use crate::lsp::tests::{
-        PROJ, act, open_lsp, received, settings_on, user_text, wait, written_switch,
-    };
+    use crate::lsp::tests::{act, fake_only, is_on, open_lsp, open_off, received, user_text, wait};
     use crate::settings_view::SettingsSection;
 
     fn open_page(cx: &mut TestAppContext, o: &Opened) {
@@ -597,10 +593,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_folder_switch_turns_it_on_and_its_servers_turn_off_for_good(cx: &mut TestAppContext) {
-        let mut settings = settings_on();
-        settings["lsp"]["folders"][PROJ]["enabled"] = json!(false);
         let script = Script::default();
-        let o = open_lsp(cx, settings, true, &script);
+        let o = open_off(cx, fake_only(), &script);
+        let before = user_text(&o);
         // The status bar menu's "Language Server Settings…" opens the page.
         click(cx, o.window, "status-lsp");
         click(cx, o.window, "lsp-settings");
@@ -610,18 +605,14 @@ mod tests {
         assert!(!present(cx, o.window, "lsp-page-card-proj"));
 
         click(cx, o.window, "lsp-page-switch-proj");
-        assert_eq!(written_switch(&o), Some(true));
+        assert!(is_on(cx, &o));
+        assert_eq!(user_text(&o), before, "the folder's switch is not saved");
         assert!(
             !o.proj().join(".coris").exists(),
             "nothing written in the folder"
         );
         assert_eq!(label(cx, o.window, "lsp-page-switch-proj"), "On");
-        let saved = label(cx, o.window, "lsp-page-saved-as");
-        assert!(saved.contains("\"enabled\": true"), "{saved}");
-        assert!(
-            saved.contains("settings.json") && saved.contains("\"folders\""),
-            "{saved}"
-        );
+        assert!(!present(cx, o.window, "lsp-page-saved-as"), "nothing saved");
 
         // Its servers, once a file of theirs is open.
         let path = o.proj().join("a.txt");
@@ -656,7 +647,11 @@ mod tests {
             label(cx, o.window, "lsp-page-state-proj-fake"),
             "Off for proj"
         );
-        assert!(label(cx, o.window, "lsp-page-saved-as").contains("\"fake\""));
+        let saved = label(cx, o.window, "lsp-page-saved-as");
+        assert!(
+            saved.contains("settings.json") && saved.contains("\"fake\""),
+            "{saved}"
+        );
 
         // It lasts: the settings read again keep it off.
         act(cx, &o, |s, _, cx| s.refresh_lsp(cx));
@@ -671,7 +666,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn an_untrusted_folder_asks_first(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), false, &Script::default());
+        let o = open_lsp(cx, fake_only(), false, &Script::default());
         let before = user_text(&o);
         open_page(cx, &o);
         click(cx, o.window, "lsp-page-switch-proj");
@@ -681,8 +676,8 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn an_invalid_file_shows_its_error_and_the_switch_writes_nothing(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+    fn an_invalid_file_shows_its_error_and_is_left_alone(cx: &mut TestAppContext) {
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let file = cx.update(|cx| o.shell.read(cx).settings.user_file().to_path_buf());
         let dir = file.parent().unwrap().to_path_buf();
         write(&dir, "settings.json", "{ \"lsp\": ");
@@ -692,6 +687,7 @@ mod tests {
         open_page(cx, &o);
         assert!(present(cx, o.window, "lsp-page-error-proj"));
         click(cx, o.window, "lsp-page-switch-proj");
+        assert!(!is_on(cx, &o), "the switch needs no file");
         assert_eq!(user_text(&o), "{ \"lsp\": ");
     }
 }

@@ -193,9 +193,7 @@ fn lsp_settings(folder: &Path, view: &str, query: &str, user_dir: &Path, setting
     }
     let script_file = user_dir.join("lsp-script.json");
     std::fs::write(&script_file, script.to_string()).expect("the shot's server script");
-    let root = folder.canonicalize().expect("the folder exists");
     let value = serde_json::json!({ "lsp": {
-        "folders": { coris_settings::folder_key(&root): { "enabled": true } },
         "servers": {
             "rust-analyzer": { "enabled": false },
             "taplo": { "enabled": false },
@@ -681,12 +679,6 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         "lsp" | "lsp-panel" | "lsp-settings" | "code-edits" | "calls"
     ) {
         lsp_settings(folder, view, query, &user_dir, &settings);
-    } else if matches!(view, "lsp-offer" | "lsp-installed") {
-        let root = folder.canonicalize().expect("the folder exists");
-        let value = serde_json::json!({ "lsp": {
-            "folders": { coris_settings::folder_key(&root): { "enabled": true } }
-        } });
-        std::fs::write(&settings, value.to_string()).expect("the shot's settings");
     } else {
         let _ = std::fs::remove_file(&settings);
     }
@@ -1173,7 +1165,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             shell.update(cx, |shell, cx| {
                 let root = shell.workspace.projects.first().map(|p| p.root.clone());
                 if let Some(root) = root {
-                    shell.state.set_trusted(&root, true).expect("trusted");
+                    shell.trust_with_lsp(&root, cx);
                 }
                 // The fake needs no login environment: start at once.
                 shell.set_lsp_launcher(coris_lsp::Launcher::Process, cx);
@@ -1239,7 +1231,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             shell.update(cx, |shell, cx| {
                 let root = shell.workspace.projects.first().map(|p| p.root.clone());
                 if let Some(root) = root {
-                    shell.state.set_trusted(&root, true).expect("trusted");
+                    shell.trust_with_lsp(&root, cx);
                 }
                 let source =
                     coris_lsp::installer::InstallSource::Fake(Arc::new(|_, _| Ok("1.0.0".into())));

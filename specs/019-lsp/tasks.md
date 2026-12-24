@@ -188,3 +188,9 @@ gets GPUI window tests. Research items are cited as R1–R14.
 
 - [X] T064 [US5] Core: the list by file, its selection, stepping, dismissing and the nearest word, in `crates/coris_project/src/references.rs` with unit tests
 - [X] T065 [US5] The tab in `crates/coris_ui/src/references.rs`, its icon in `right_sidebar.rs`, "Reference K of N", F4 in `searching.rs`; references leave `search.rs`; window tests in `crates/coris_ui/src/lsp.rs`; the `references` view of the screenshot example
+
+## The folder's switch is not saved (US1 s2, s2a, 2026-12-24)
+
+- [X] T066 [US1] `plan` takes the switch; `lsp.folders.<path>.enabled` goes from `coris_settings`; unit tests in `crates/coris_lsp/src/plan.rs`, `crates/coris_settings/src/write.rs`
+- [X] T067 [US1] The window keeps the switch and forgets it with the folder or the workspace, in `crates/coris_ui/src/lsp.rs`; window tests `a_folder_opened_again_starts_off`, `a_switch_in_the_settings_file_turns_nothing_on`
+- [X] T068 [US9] The Settings preview shows server switches only, in `crates/coris_ui/src/lsp_settings_view.rs`

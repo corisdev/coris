@@ -12,7 +12,7 @@ use coris_lsp::completion::CompletionItem;
 use coris_lsp::plan::plan;
 use coris_lsp::testing::Script;
 use coris_lsp::{Edit, Launcher, LspEvent, Registry, ServerKey};
-use coris_settings::{LspFolderSettings, LspServerSettings, LspSettings};
+use coris_settings::{LspServerSettings, LspSettings};
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
 use serde_json::{Value, json};
@@ -52,13 +52,6 @@ fn fixture(scripts: Vec<Script>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let folder = std::fs::canonicalize(dir.path()).unwrap();
     let mut settings = LspSettings::default();
-    settings.folders.insert(
-        coris_settings::folder_key(&folder),
-        LspFolderSettings {
-            enabled: true,
-            ..Default::default()
-        },
-    );
     let names = ["one", "two"];
     for name in &names[..scripts.len()] {
         settings.servers.insert(
@@ -80,7 +73,7 @@ fn fixture(scripts: Vec<Script>) -> Fixture {
     )
     .with_timeout(Duration::from_millis(400));
     let events = registry.take_events().unwrap();
-    registry.apply(plan(&folder, &settings, true));
+    registry.apply(plan(&folder, &settings, true, true));
     let mut f = Fixture {
         registry,
         events,

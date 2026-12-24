@@ -3603,7 +3603,7 @@ pub(crate) mod tests {
         use coris_lsp::testing::Script;
         use serde_json::json;
 
-        use crate::lsp::tests::{act, open_lsp, settings_on, wait};
+        use crate::lsp::tests::{act, fake_only, open_lsp, wait};
         let range = |l0: u32, c0: u32, l1: u32, c1: u32| {
             json!({ "start": { "line": l0, "character": c0 },
                     "end": { "line": l1, "character": c1 } })
@@ -3615,7 +3615,7 @@ pub(crate) mod tests {
                      "children": [{ "name": "total", "kind": 6, "range": range(2, 2, 2, 14),
                                     "selectionRange": range(2, 5, 2, 10) }] }]),
         );
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         write(&o.proj(), "c.txt", "struct Order {\n\n  fn total() {}\n}\n");
         open_file(cx, &o, o.proj().join("c.txt"));
         let shell = o.shell.clone();
@@ -3637,8 +3637,8 @@ pub(crate) mod tests {
         use coris_lsp::testing::Script;
         use serde_json::json;
 
-        use crate::lsp::tests::{act, open_lsp, received, settings_on, wait};
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        use crate::lsp::tests::{act, fake_only, open_lsp, received, wait};
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let target = o.proj().join("c.txt");
         let at = |line: u32| {
             json!({ "start": { "line": line, "character": 7 },

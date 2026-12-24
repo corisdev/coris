@@ -628,7 +628,7 @@ mod tests {
         let key = crate::folder_key(&web);
         user(
             dir.path(),
-            &serde_json::json!({ "lsp": { "folders": { key: { "enabled": true } } } }).to_string(),
+            &serde_json::json!({ "lsp": { "folders": { key: { "servers": { "taplo": { "enabled": false } } } } } }).to_string(),
         );
         let mut s = store(dir.path());
         s.set_workspace(
@@ -645,36 +645,32 @@ mod tests {
         s.add_project(&api);
         s.add_project(&web);
         // Objects merge per key, not per object.
-        assert!(s.resolve(Some(&web)).lsp.is_folder_on(&web));
-        assert!(!s.resolve(Some(&web)).lsp.is_server_enabled(&web, "gopls"));
+        assert!(!s.resolve(Some(&web)).lsp.server_allowed(&web, "taplo"));
+        assert!(!s.resolve(Some(&web)).lsp.server_allowed(&web, "gopls"));
         assert!(s.resolve(Some(&api)).lsp.servers["gopls"].enabled);
     }
 
-    /// `019` (Clarifications 2026-12-18): a folder's switches come from the
-    /// user layer only; a repository cannot turn its own servers on.
+    /// `019` (Clarifications 2026-12-18): a folder's server switches come
+    /// from the user layer only.
     #[test]
     fn folder_switches_are_user_only() {
         let dir = tempfile::tempdir().unwrap();
         // A dot in the path stays inside one key.
         let api = project(dir.path(), "api.v2", "");
         let key = crate::folder_key(&api);
-        let on = serde_json::json!({ "lsp": { "enabled": true, "folders": { &key: { "enabled": true } } } });
-        std::fs::write(api.join(".coris/settings.json"), on.to_string()).unwrap();
+        let off = serde_json::json!({ &key: { "servers": { "gopls": { "enabled": false } } } });
+        let own = serde_json::json!({ "lsp": { "folders": &off } });
+        std::fs::write(api.join(".coris/settings.json"), own.to_string()).unwrap();
         let mut s = store(dir.path());
-        s.set_workspace(Some(dir.path().join("w.coris-workspace")), table(on));
+        s.set_workspace(Some(dir.path().join("w.coris-workspace")), table(own));
         s.add_project(&api);
-        assert!(!s.resolve(Some(&api)).lsp.is_folder_on(&api));
+        assert!(s.resolve(Some(&api)).lsp.server_allowed(&api, "gopls"));
         assert!(matches!(
             s.write(Scope::Project(&api), "lsp.folders", serde_json::json!({})),
             Err(crate::SettingsError::UserOnly { .. })
         ));
-        s.write(
-            Scope::User,
-            "lsp.folders",
-            serde_json::json!({ &key: { "enabled": true } }),
-        )
-        .unwrap();
-        assert!(s.resolve(Some(&api)).lsp.is_folder_on(&api));
+        s.write(Scope::User, "lsp.folders", off).unwrap();
+        assert!(!s.resolve(Some(&api)).lsp.server_allowed(&api, "gopls"));
     }
 
     #[test]
@@ -710,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn lsp_defaults_are_off_with_downloads_allowed() {
+    fn lsp_defaults_switch_nothing_and_allow_downloads() {
         let dir = tempfile::tempdir().unwrap();
         let lsp = store(dir.path()).resolve(None).lsp;
         assert!(lsp.folders.is_empty());

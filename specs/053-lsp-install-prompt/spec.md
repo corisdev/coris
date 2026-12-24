@@ -14,7 +14,7 @@
 
 **Design request (draft, for `../shoal-design`)**: an offer screen in `Notifications.dc.html` showing its states (offer, installing with a progress line, installed with **Start for <folder>**, failed with **Retry**, Go missing), and whether its text may wrap to two lines. Also an **Installed** card on the Language servers page of `Settings.dc.html` with the columns name, language, version, size and origin, and the actions **Uninstall** and **Turn off**/**Turn on**. The status bar menu rows for a missing server (`contracts/ui.md`) should be added too.
 
-**Depends on**: `019-lsp` (servers per folder, the folder switch kept in the user's settings, the trust warning, downloads into Coris's data folder, Settings › Language servers).
+**Depends on**: `019-lsp` (servers per folder, the folder switch, which lasts while the folder is open, the trust warning, downloads into Coris's data folder, Settings › Language servers).
 
 ## Scope
 
@@ -151,7 +151,7 @@ The developer wants to know what Coris installed and how much space it takes, an
 - A file served by a user-declared server: the declared one is used and no offer is shown.
 - A file opened outside every folder of the workspace (a single file): the offer is shown and Install works, but no server starts for it (no folder to run in).
 - Coris quits during an install: the partial download is removed at the next start, and the offer comes back when needed.
-- A committed `.coris/settings.json` cannot turn a folder's servers on (`019`: the switches are kept in the user's settings).
+- A committed `.coris/settings.json` cannot turn a folder's servers on (`019`: no setting does).
 
 ## Requirements *(mandatory)*
 

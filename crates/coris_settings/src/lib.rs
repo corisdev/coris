@@ -451,14 +451,14 @@ impl Default for TerminalSettings {
 
 /// Language server settings (`019`, `contracts/settings.md`).
 ///
-/// Every folder is off by default: a language server runs code chosen by
-/// the repository, so a folder must opt in. Its switches live in the user
-/// layer under [`LspSettings::folders`], never in the folder itself.
+/// No setting turns a folder's servers on: a language server runs code
+/// chosen by the repository, so the user turns them on each time the folder
+/// is opened (`coris_lsp::plan`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LspSettings {
-    /// Each folder's switches, keyed by [`folder_key`]. User layer only
-    /// ([`USER_ONLY`]), so a repository cannot turn its own servers on.
+    /// Each folder's own server switches, keyed by [`folder_key`]. User
+    /// layer only ([`USER_ONLY`]), so a repository cannot change them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub folders: BTreeMap<String, LspFolderSettings>,
     /// Whether Coris may download a built-in server it cannot find. User
@@ -515,12 +515,10 @@ impl Default for LspServerSettings {
     }
 }
 
-/// One `lsp.folders.<path>` entry: a folder's master switch and its
-/// lasting per-server switches.
+/// One `lsp.folders.<path>` entry: a folder's lasting per-server switches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LspFolderSettings {
-    pub enabled: bool,
     /// Servers turned off or on for this folder only.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub servers: BTreeMap<String, LspFolderServer>,
@@ -544,19 +542,6 @@ pub fn folder_key(root: &Path) -> String {
 }
 
 impl LspSettings {
-    /// Whether `root`'s master switch is on.
-    pub fn is_folder_on(&self, root: &Path) -> bool {
-        self.folders
-            .get(&folder_key(root))
-            .is_some_and(|f| f.enabled)
-    }
-
-    /// Whether `server` may run in `root`: the folder is on and the server
-    /// is not turned off (see [`LspSettings::server_allowed`]).
-    pub fn is_server_enabled(&self, root: &Path, server: &str) -> bool {
-        self.is_folder_on(root) && self.server_allowed(root, server)
-    }
-
     /// Whether `server` is on for `root`: the folder's own switch for it
     /// when there is one (Settings › Language servers), else
     /// `lsp.servers.<name>.enabled`, which applies to every folder.
@@ -725,52 +710,30 @@ mod tests {
     }
 
     #[test]
-    fn lsp_is_off_by_default() {
-        let settings: Settings = serde_json::from_str("{}").unwrap();
-        assert!(!settings.lsp.is_folder_on(Path::new("/api")));
-        assert!(
-            !settings
-                .lsp
-                .is_server_enabled(Path::new("/api"), "rust-analyzer")
-        );
-    }
-
-    #[test]
-    fn folders_are_switched_by_their_path() {
-        let settings: Settings = serde_json::from_str(
-            r#"{ "lsp": { "folders": { "/src/api.v2": { "enabled": true } } } }"#,
-        )
-        .unwrap();
-        assert!(settings.lsp.is_folder_on(Path::new("/src/api.v2")));
-        assert!(!settings.lsp.is_folder_on(Path::new("/src/web")));
-    }
-
-    #[test]
     fn server_can_be_disabled_everywhere_or_per_folder() {
         let settings: Settings = serde_json::from_str(
             r#"{ "lsp": {
                 "servers": { "rust-analyzer": { "enabled": false } },
                 "folders": {
-                    "/api": { "enabled": true, "servers": { "taplo": { "enabled": false } } },
-                    "/web": { "enabled": true }
+                    "/api": { "servers": { "taplo": { "enabled": false } } }
                 }
             } }"#,
         )
         .unwrap();
         let (api, web) = (Path::new("/api"), Path::new("/web"));
-        assert!(!settings.lsp.is_server_enabled(api, "rust-analyzer"));
-        assert!(!settings.lsp.is_server_enabled(web, "rust-analyzer"));
+        assert!(!settings.lsp.server_allowed(api, "rust-analyzer"));
+        assert!(!settings.lsp.server_allowed(web, "rust-analyzer"));
         // A folder's own switch wins over the one for every folder.
         let on: Settings = serde_json::from_str(
             r#"{ "lsp": {
                 "servers": { "taplo": { "enabled": false } },
-                "folders": { "/api": { "enabled": true, "servers": { "taplo": { "enabled": true } } } }
+                "folders": { "/api": { "servers": { "taplo": { "enabled": true } } } }
             } }"#,
         )
         .unwrap();
-        assert!(on.lsp.is_server_enabled(api, "taplo"));
-        assert!(!settings.lsp.is_server_enabled(api, "taplo"));
-        assert!(settings.lsp.is_server_enabled(web, "taplo"));
-        assert!(settings.lsp.is_server_enabled(api, "gopls"));
+        assert!(on.lsp.server_allowed(api, "taplo"));
+        assert!(!settings.lsp.server_allowed(api, "taplo"));
+        assert!(settings.lsp.server_allowed(web, "taplo"));
+        assert!(settings.lsp.server_allowed(api, "gopls"));
     }
 }

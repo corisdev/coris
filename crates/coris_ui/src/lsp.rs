@@ -55,6 +55,9 @@ pub(crate) type AskedEdit = (Result<Change, Refused>, ApplyReply);
 /// The window's language servers.
 pub(crate) struct LspModel {
     pub(crate) registry: Registry,
+    /// The folders whose servers the user turned on since they were opened
+    /// here. Never saved: a folder opened again starts off.
+    on: BTreeSet<PathBuf>,
     /// The login environment is read: plans may start servers (R13).
     ready: bool,
     /// The plans computed before then, applied once it is.
@@ -98,6 +101,7 @@ impl LspModel {
             .expect("a new registry has its events");
         let model = cx.new(|_| Self {
             registry,
+            on: BTreeSet::new(),
             ready,
             waiting: Vec::new(),
             open: BTreeSet::new(),
@@ -618,9 +622,15 @@ impl Shell {
         model
     }
 
-    /// Every available folder's plan from its settings and trust, after a
-    /// change to either or to the folders (FR-001, FR-026).
+    /// Every available folder's plan from its switch, settings and trust,
+    /// after a change to one of them or to the folders (FR-001, FR-026).
     pub(crate) fn refresh_lsp(&mut self, cx: &mut Context<Self>) {
+        let folders = &self.workspace.projects;
+        self.lsp.update(cx, |lsp, _| {
+            lsp.on
+                .retain(|root| folders.iter().any(|p| p.root == *root))
+        });
+        let on = &self.lsp.read(cx).on;
         let plans: Vec<FolderPlan> = self
             .workspace
             .projects
@@ -629,7 +639,7 @@ impl Shell {
             .map(|p| {
                 let settings = self.settings.resolve(Some(&p.root)).lsp;
                 let trusted = self.state.is_trusted(&p.root).unwrap_or(false);
-                plan(&p.root, &settings, trusted)
+                plan(&p.root, &settings, on.contains(&p.root), trusted)
             })
             .collect();
         self.lsp.update(cx, |lsp, cx| {
@@ -686,10 +696,16 @@ impl Shell {
         .detach();
     }
 
+    /// Another workspace opens: its folders start off, also those the last
+    /// one had.
+    pub(crate) fn lsp_forget_switches(&mut self, cx: &mut Context<Self>) {
+        self.lsp.update(cx, |lsp, _| lsp.on.clear());
+    }
+
     /// The folder's switch, in one place for the menu, the PROBLEMS panel,
-    /// Settings and the palette (US1.2, FR-026): off turns the folder off
-    /// in the user's settings, never in the folder's own file; on turns it
-    /// on, after the warning and trusting the folder when it is not trusted.
+    /// Settings and the palette (US1.2, FR-026), until the folder is closed:
+    /// nothing is saved. On comes after the warning and trusting the folder
+    /// when it is not trusted.
     pub(crate) fn set_lsp_enabled(
         &mut self,
         root: PathBuf,
@@ -699,8 +715,15 @@ impl Shell {
     ) {
         let trusted = self.state.is_trusted(&root).unwrap_or(false);
         if !on || trusted {
-            let result = self.settings.write_lsp_switch(&root, None, on);
-            self.after_general_write(result, window, cx);
+            self.lsp.update(cx, |lsp, _| {
+                if on {
+                    lsp.on.insert(root);
+                } else {
+                    lsp.on.remove(&root);
+                }
+            });
+            self.refresh_lsp(cx);
+            cx.notify();
             return;
         }
         let name = self
@@ -729,11 +752,8 @@ impl Shell {
                 let root = root.clone();
                 shell
                     .update(cx, |this, cx| {
+                        this.lsp.update(cx, |lsp, _| lsp.on.insert(root.clone()));
                         this.set_folder_trust(root.clone(), true, window, cx);
-                        if !this.settings.resolve(Some(&root)).lsp.is_folder_on(&root) {
-                            let result = this.settings.write_lsp_switch(&root, None, true);
-                            this.after_general_write(result, window, cx);
-                        }
                     })
                     .ok();
             }),
@@ -1525,9 +1545,18 @@ impl Shell {
 
 #[cfg(any(test, feature = "visual-test"))]
 impl Shell {
+    /// Trusts `root` and turns its servers on, before a launcher is set.
+    pub(crate) fn trust_with_lsp(&mut self, root: &Path, cx: &mut Context<Self>) {
+        self.state.set_trusted(root, true).expect("trusted");
+        self.lsp
+            .update(cx, |lsp, _| lsp.on.insert(root.to_path_buf()));
+    }
+
     /// Servers from `launcher` (the fake), started at once.
     pub(crate) fn set_lsp_launcher(&mut self, launcher: Launcher, cx: &mut Context<Self>) {
+        let on = self.lsp.read(cx).on.clone();
         self.lsp = LspModel::new(launcher, true, cx);
+        self.lsp.update(cx, |lsp, _| lsp.on = on);
         cx.observe(&self.lsp, Self::lsp_changed).detach();
         self.refresh_lsp(cx);
     }
@@ -1547,26 +1576,13 @@ pub(crate) mod tests {
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::with;
 
-    /// Stands for the test folder's path in `lsp.folders` until
-    /// [`with_proj`] puts the real one in.
-    pub(crate) const PROJ: &str = "<proj>";
-
-    /// User settings turning the test folder on, with only the declared
-    /// `fake` server, for `.txt` files.
-    pub(crate) fn settings_on() -> Value {
-        json!({ "lsp": { "folders": { "<proj>": { "enabled": true } }, "servers": {
+    /// User settings with only the declared `fake` server, for `.txt` files.
+    pub(crate) fn fake_only() -> Value {
+        json!({ "lsp": { "servers": {
             "rust-analyzer": { "enabled": false },
             "taplo": { "enabled": false },
             "fake": { "command": "fake", "extensions": ["txt"] }
         } } })
-    }
-
-    /// `text` with [`PROJ`] replaced by `proj`'s key.
-    pub(crate) fn with_proj(text: &str, proj: &Path) -> String {
-        // The workspace keeps folders by their real path.
-        let proj = std::fs::canonicalize(proj).unwrap_or_else(|_| proj.to_path_buf());
-        let key = serde_json::to_string(&coris_settings::folder_key(&proj)).unwrap();
-        text.replace(&format!("\"{PROJ}\""), &key)
     }
 
     /// The user's settings file of `o`.
@@ -1580,14 +1596,13 @@ pub(crate) mod tests {
         std::fs::read_to_string(file).unwrap_or_default()
     }
 
-    /// The test folder's master switch as written in the user's settings.
-    pub(crate) fn written_switch(o: &Opened) -> Option<bool> {
-        let user: Value = serde_json::from_str(&user_text(o)).ok()?;
-        user["lsp"]["folders"][coris_settings::folder_key(&o.proj())]["enabled"].as_bool()
+    /// Whether the test folder's servers are on.
+    pub(crate) fn is_on(cx: &mut TestAppContext, o: &Opened) -> bool {
+        cx.update(|cx| o.shell.read(cx).lsp_folder_on(&o.proj(), cx))
     }
 
-    /// `proj` with `a.txt`, the user settings `user` and trusted or not;
-    /// servers are the fake running `script`.
+    /// `proj` with `a.txt` and the user settings `user`: trusted with its
+    /// servers on, or not trusted; servers are the fake running `script`.
     pub(crate) fn open_lsp(
         cx: &mut TestAppContext,
         user: Value,
@@ -1600,18 +1615,32 @@ pub(crate) mod tests {
             write(
                 &proj.parent().unwrap().join("user"),
                 "settings.json",
-                &with_proj(&user.to_string(), proj),
+                &user.to_string(),
             );
         });
         let given = script.clone();
         let root = o.proj();
         act(cx, &o, move |shell, _, cx| {
             if trusted {
-                shell.state.set_trusted(&root, true).unwrap();
+                shell.trust_with_lsp(&root, cx);
             }
             shell.set_lsp_launcher(Launcher::Fake(Arc::new(move |_| given.clone())), cx);
         });
         o
+    }
+
+    /// [`open_lsp`], trusted and with its servers off.
+    pub(crate) fn open_off(cx: &mut TestAppContext, user: Value, script: &Script) -> Opened {
+        let o = open_lsp(cx, user, false, script);
+        let root = o.proj();
+        act(cx, &o, |s, w, cx| s.set_folder_trust(root, true, w, cx));
+        o
+    }
+
+    /// Turns the test folder's servers on, as every switch does.
+    pub(crate) fn turn_on(cx: &mut TestAppContext, o: &Opened) {
+        let root = o.proj();
+        act(cx, o, |s, w, cx| s.set_lsp_enabled(root, true, w, cx));
     }
 
     pub(crate) fn act<R>(
@@ -1672,7 +1701,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn buffers_reach_the_server_as_typed_saved_reloaded_and_closed(cx: &mut TestAppContext) {
         let script = Script::default();
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         let id = open(cx, &o, "a.txt");
         let opened = received(cx, &script, "textDocument/didOpen", 1);
         assert_eq!(opened[0]["params"]["textDocument"]["text"], "hello\n");
@@ -1759,7 +1788,7 @@ pub(crate) mod tests {
                 diagnostic(1, 0, 5, 2, "meh")
             ]),
         );
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         write(&o.proj(), "c.txt", "hello\nworld\n");
         let id = open(cx, &o, "c.txt");
         wait(cx, "underlines", |cx| underlines(cx, &o, id).len() == 2);
@@ -1832,7 +1861,7 @@ pub(crate) mod tests {
                 json!({ "contents": [{ "language": "", "value": "fn hello()" }, "Says hi."] }),
             )
             .publish("c.txt", json!([diagnostic(0, 0, 5, 1, "bad hello")]));
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         write(&o.proj(), "c.txt", "hello\nworld\n");
         let id = open(cx, &o, "c.txt");
         wait(cx, "underlines", |cx| underlines(cx, &o, id).len() == 1);
@@ -1855,7 +1884,7 @@ pub(crate) mod tests {
         use gpui_kit::test::TestWindowExt as _;
         let script =
             Script::default().reply("textDocument/hover", json!({ "contents": "Says hi." }));
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         write(&o.proj(), "c.txt", &"hello world\n".repeat(30));
         let id = open(cx, &o, "c.txt");
         received(cx, &script, "textDocument/didOpen", 1);
@@ -1893,7 +1922,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn no_answer_and_no_problem_shows_no_popover(cx: &mut TestAppContext) {
         let script = Script::default();
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         let id = open(cx, &o, "a.txt");
         received(cx, &script, "textDocument/didOpen", 1);
         assert_eq!(hover_at(cx, &o, id, Position::new(0, 1)), None);
@@ -1973,7 +2002,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn f12_opens_the_definition_and_go_back_returns(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let b = o.proj().join("b.txt");
         let script =
             Script::default().reply("textDocument/definition", json!([place(&b, 0, 1, 4)]));
@@ -1987,7 +2016,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn cmd_click_goes_through_the_component_to_the_definition(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let b = o.proj().join("b.txt");
         let script =
             Script::default().reply("textDocument/definition", json!([place(&b, 0, 1, 4)]));
@@ -2052,7 +2081,7 @@ pub(crate) mod tests {
     /// a.txt: "hello"; c.txt: "say hello", "hello". Two definitions and
     /// three references of hello, the cursor on it in a.txt.
     fn open_hello(cx: &mut TestAppContext) -> (Opened, Script) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         write(&o.proj(), "c.txt", "say hello\nhello\n");
         let (a, c) = (o.proj().join("a.txt"), o.proj().join("c.txt"));
         let script = Script::default()
@@ -2147,7 +2176,7 @@ pub(crate) mod tests {
     /// listed, and the list is asked again and stepped through.
     #[gpui_kit::test]
     fn type_definitions_and_implementations_open_or_list(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         write(&o.proj(), "c.txt", "say hello\nhello\n");
         let (b, c) = (o.proj().join("b.txt"), o.proj().join("c.txt"));
         let script = Script::default()
@@ -2191,7 +2220,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn find_all_lists_a_single_implementation(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let b = o.proj().join("b.txt");
         let script =
             Script::default().reply("textDocument/implementation", json!([place(&b, 0, 1, 4)]));
@@ -2218,7 +2247,7 @@ pub(crate) mod tests {
             capabilities: Some(json!({ "textDocumentSync": 2, "implementationProvider": true })),
             ..Script::default()
         };
-        let o = open_lsp(cx, settings_on(), true, &part);
+        let o = open_lsp(cx, fake_only(), true, &part);
         open_at(cx, &o, &part, "a.txt", Position::new(0, 2));
         ask(cx, &o, AskedKind::TypeDefinitions, Show::Go);
         let not_offered = "The language server does not offer this";
@@ -2307,7 +2336,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn no_answer_says_so_and_nothing_moves(cx: &mut TestAppContext) {
         let script = Script::default();
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         open_at(cx, &o, &script, "a.txt", Position::new(0, 2));
         go(cx, &o, false);
         go(cx, &o, true);
@@ -2325,7 +2354,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn a_definition_outside_the_folders_opens_read_only(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let lib = o.dir.path().join("lib").join("std.txt");
         write(lib.parent().unwrap(), "std.txt", "pub fn hello\n");
         let script =
@@ -2378,7 +2407,7 @@ pub(crate) mod tests {
                      "children": [{ "name": "total", "kind": 6, "range": range(1, 2, 1, 14),
                                     "selectionRange": range(1, 5, 1, 10) }] }]),
         );
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         write(&o.proj(), "c.txt", "struct Order {\n  fn total() {}\n}\n");
         open_at(cx, &o, &script, "c.txt", Position::new(1, 8));
         let label =
@@ -2434,7 +2463,7 @@ pub(crate) mod tests {
         script
             .diagnostics
             .insert("big.txt".into(), Value::Array(problems));
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         write(&o.proj(), "big.txt", &text);
         let id = open(cx, &o, "big.txt");
         let path = o.proj().join("big.txt");
@@ -2497,7 +2526,7 @@ pub(crate) mod tests {
             .to_vec(),
             ..Default::default()
         };
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         let id = open(cx, &o, "a.txt");
         received(cx, &script, "initialize", 1);
         let state = cx.update(|cx| {
@@ -2529,10 +2558,64 @@ pub(crate) mod tests {
         assert!(saved.starts_with(&"x".repeat(20)), "{saved}");
     }
 
+    /// The switch lasts while the folder is open and is saved nowhere: a
+    /// folder closed and opened again starts off, still trusted.
+    #[gpui_kit::test]
+    fn a_folder_opened_again_starts_off(cx: &mut TestAppContext) {
+        let script = Script::default();
+        let o = open_lsp(cx, fake_only(), true, &script);
+        let before = user_text(&o);
+        received(cx, &script, "initialize", 1);
+        let root = o.proj();
+
+        // The same folder as another workspace.
+        let again = coris_workspace::Workspace::single(root.clone());
+        act(cx, &o, |s, w, cx| s.open_workspace(again, w, cx));
+        assert!(!is_on(cx, &o));
+        received(cx, &script, "exit", 1);
+        assert!(cx.update(|cx| o.shell.read(cx).state.is_trusted(&root).unwrap()));
+
+        // Turned on, it lasts through a settings change and no question.
+        turn_on(cx, &o);
+        received(cx, &script, "initialize", 2);
+        act(cx, &o, |s, _, cx| s.apply_settings_change(cx));
+        assert!(is_on(cx, &o));
+
+        // Taken out of the workspace and put back.
+        act(cx, &o, |s, _, cx| {
+            let folders = std::mem::take(&mut s.workspace.projects);
+            s.refresh_lsp(cx);
+            s.workspace.projects = folders;
+            s.refresh_lsp(cx);
+        });
+        assert!(!is_on(cx, &o));
+        assert_eq!(user_text(&o), before, "nothing is saved");
+    }
+
+    /// A switch saved by an earlier version turns nothing on.
+    #[gpui_kit::test]
+    fn a_switch_in_the_settings_file_turns_nothing_on(cx: &mut TestAppContext) {
+        let script = Script::default();
+        let o = open_lsp(cx, fake_only(), false, &script);
+        let root = o.proj();
+        let mut old = fake_only();
+        old["lsp"]["folders"][coris_settings::folder_key(&root)] = json!({ "enabled": true });
+        let file = cx.update(|cx| o.shell.read(cx).settings.user_file().to_path_buf());
+        let dir = file.parent().unwrap().to_path_buf();
+        write(&dir, "settings.json", &old.to_string());
+        act(cx, &o, move |s, w, cx| {
+            s.set_folder_trust(root, true, w, cx);
+            s.reload_settings_in(&FsEvent::DirChanged(dir), cx);
+        });
+        open(cx, &o, "a.txt");
+        assert!(!is_on(cx, &o));
+        assert!(script.recorder.messages().is_empty());
+    }
+
     #[gpui_kit::test]
     fn an_untrusted_folder_sends_nothing(cx: &mut TestAppContext) {
         let script = Script::default();
-        let o = open_lsp(cx, settings_on(), false, &script);
+        let o = open_lsp(cx, fake_only(), false, &script);
         open(cx, &o, "a.txt");
         std::thread::sleep(Duration::from_millis(50));
         cx.run_until_parked();

@@ -594,7 +594,7 @@ mod tests {
     use super::*;
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present, with};
-    use crate::lsp::tests::{act, user_text, wait, with_proj, written_switch};
+    use crate::lsp::tests::{act, is_on, user_text, wait};
     use crate::lsp_panel::tests::press_button;
 
     const OFFER: &str = "lsp-offer-taplo";
@@ -627,16 +627,7 @@ mod tests {
             write(
                 &proj.parent().unwrap().join("user"),
                 "settings.json",
-                &with_proj(
-                    &{
-                        let mut lsp = json!({ "folders": { "<proj>": { "enabled": on } } });
-                        for (k, v) in more.as_object().cloned().unwrap_or_default() {
-                            lsp[k] = v;
-                        }
-                        json!({ "lsp": lsp }).to_string()
-                    },
-                    proj,
-                ),
+                &json!({ "lsp": more }).to_string(),
             );
             write(proj.parent().unwrap(), "outside.toml", "x = 1\n");
         });
@@ -657,7 +648,9 @@ mod tests {
         let root = o.proj();
         let dir = data.path().to_path_buf();
         act(cx, &o, move |shell, window, cx| {
-            if trusted {
+            if on && trusted {
+                shell.trust_with_lsp(&root, cx);
+            } else if trusted {
                 shell.state.set_trusted(&root, true).unwrap();
             }
             shell.set_lsp_installer(
@@ -756,7 +749,7 @@ mod tests {
         assert_eq!(taplo(cx, o), coris_lsp::ServerState::Off, "SC-006");
 
         click(cx, o.window, &format!("{OFFER}-action"));
-        assert_eq!(written_switch(o), Some(true));
+        assert!(is_on(cx, o));
         wait(cx, "running", |cx| taplo(cx, o).is_running());
         assert!(!present(cx, o.window, OFFER));
     }
@@ -908,6 +901,12 @@ mod tests {
         }
         act(cx, o, |s, _, cx| s.refresh_lsp(cx));
         installed_and_listed(cx, o);
+        // A saved switch, for the preview at the end of the page.
+        let root = o.proj();
+        act(cx, o, |s, _, cx| {
+            s.settings.write_lsp_switch(&root, "taplo", true).unwrap();
+            s.apply_settings_change(cx);
+        });
         // Every package installed: the Installed card runs past the window.
         with(cx, o.window, |_, cx| {
             for package in Package::ALL {
@@ -1033,14 +1032,6 @@ mod tests {
             );
             write(proj, "a.ts", "export const n: number = \"text\";\n");
             write(proj, "b.yaml", "name: real\nitems:\n  - one\n");
-            write(
-                &proj.parent().unwrap().join("user"),
-                "settings.json",
-                &with_proj(
-                    &json!({ "lsp": { "folders": { "<proj>": { "enabled": true } } } }).to_string(),
-                    proj,
-                ),
-            );
         });
         let data = tempfile::tempdir().unwrap();
         let copied = std::process::Command::new("cp")
@@ -1054,7 +1045,7 @@ mod tests {
             coris_terminal::login_environment().to_vec();
         let (root, dir) = (o.proj(), data.path().to_path_buf());
         act(cx, &o, move |shell, window, cx| {
-            shell.state.set_trusted(&root, true).unwrap();
+            shell.trust_with_lsp(&root, cx);
             cx.set_global(LspInstalls {
                 installer: Installer::new(dir, env.clone(), InstallSource::Real),
                 closed: BTreeSet::new(),
@@ -1208,7 +1199,7 @@ mod tests {
         click(cx, o.window, &format!("{OFFER}-dismiss"));
         open_menu(cx, o, "taplo");
         click(cx, o.window, "lsp-folder-toggle-proj");
-        assert_eq!(written_switch(o), Some(true));
+        assert!(is_on(cx, o));
         assert!(present(cx, o.window, OFFER), "Start offers it");
     }
 
@@ -1274,18 +1265,10 @@ mod tests {
     fn second_window(cx: &mut TestAppContext) -> Opened {
         let o = open_proj(cx, |proj| {
             write(proj, "c.toml", "c = 1\n");
-            write(
-                &proj.parent().unwrap().join("user"),
-                "settings.json",
-                &with_proj(
-                    &json!({ "lsp": { "folders": { "<proj>": { "enabled": true } } } }).to_string(),
-                    proj,
-                ),
-            );
         });
         let root = o.proj();
         act(cx, &o, move |shell, window, cx| {
-            shell.state.set_trusted(&root, true).unwrap();
+            shell.trust_with_lsp(&root, cx);
             shell.listen_installs(window, cx);
             shell.set_lsp_launcher(
                 coris_lsp::Launcher::FakeInstalled(Arc::new(|_| Script::default())),

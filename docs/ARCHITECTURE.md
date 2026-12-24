@@ -357,12 +357,11 @@ interceptor, one second for a chord's second step) and the page live in
 ### Language servers, per project
 
 ```jsonc
-// ~/.config/coris/settings.json (the folder switches are user only)
+// ~/.config/coris/settings.json (`folders` is user only)
 {
   "lsp": {
     "folders": {
-      "/Users/me/src/api": {                        // master switch for this folder
-        "enabled": true,
+      "/Users/me/src/api": {
         "servers": { "taplo": { "enabled": false } } // switch off one server here
       }
     },
@@ -371,22 +370,23 @@ interceptor, one second for a chord's second step) and the page live in
 }
 ```
 
-A folder's switches live in the user's settings under its full path, never in
-the folder: turning servers on writes nothing into the repository, and a
-repository's own `.coris/settings.json` cannot turn them on (`lsp.folders` is
-user only).
+Turning a folder's servers on is not saved: the switch is a set of folders in
+the window's `LspModel`, so a folder starts off each time it is opened, also
+after a restart or when another workspace brings it back. No setting turns
+servers on. The switch of one server for one folder does last, in the user's
+settings under the folder's path, never in the folder (`lsp.folders` is user
+only).
 
 `coris_lsp` keys servers by `(project root, server name)`. When settings change
 it starts and stops servers immediately. The status bar shows the state and
-offers the switch. The master switch defaults to off, because a language
-server runs code chosen by the repository.
+offers the switch. A folder starts off, because a language server runs code
+chosen by the repository.
 
-Trust works as in Zed: a folder that is not trusted runs no server whatever
-its settings say. Turning servers on for such a folder asks first, and
-"Trust and turn on" trusts the folder in the same SQLite records as tasks and
-agents; there is no separate approval list. The plan of a folder
-(`plan::plan`) is computed from its resolved settings and its trust; the
-registry starts the servers of every language the folder has files of as
+Trust works as in Zed: a folder that is not trusted runs no server. Turning
+servers on for such a folder asks first, and "Trust and turn on" trusts the
+folder in the same SQLite records as tasks and agents; there is no separate
+approval list. The plan of a folder (`plan::plan`) is computed from its switch,
+its resolved settings and its trust; the registry starts the servers of every language the folder has files of as
 soon as the folder is on (its scan), and a server stopped from the menu stays
 stopped for the run.
 

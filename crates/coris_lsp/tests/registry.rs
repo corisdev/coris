@@ -8,7 +8,7 @@ use coris_lsp::calls::{Call, Direction};
 use coris_lsp::plan::plan;
 use coris_lsp::testing::Script;
 use coris_lsp::{Edit, Launcher, LspEvent, Offers, Registry, ServerKey, ServerState, Standing};
-use coris_settings::{LspFolderSettings, LspServerSettings, LspSettings};
+use coris_settings::{LspServerSettings, LspSettings};
 use futures::channel::mpsc::UnboundedReceiver;
 use serde_json::json;
 
@@ -19,17 +19,9 @@ struct Fixture {
     script: Script,
 }
 
-/// Settings with only the declared `fake` server, for `.txt` files, and
-/// `folder` switched on or off.
-fn settings(folder: &Path, enabled: bool) -> LspSettings {
+/// Settings with only the declared `fake` server, for `.txt` files.
+fn settings() -> LspSettings {
     let mut settings = LspSettings::default();
-    settings.folders.insert(
-        coris_settings::folder_key(folder),
-        LspFolderSettings {
-            enabled,
-            ..Default::default()
-        },
-    );
     for builtin in ["rust-analyzer", "taplo"] {
         settings.servers.insert(
             builtin.into(),
@@ -50,16 +42,11 @@ fn settings(folder: &Path, enabled: bool) -> LspSettings {
     settings
 }
 
-fn fixture(script: Script, enabled: bool, trusted: bool) -> Fixture {
-    fixture_at(
-        tempfile::tempdir().expect("temp dir"),
-        script,
-        enabled,
-        trusted,
-    )
+fn fixture(script: Script, on: bool, trusted: bool) -> Fixture {
+    fixture_at(tempfile::tempdir().expect("temp dir"), script, on, trusted)
 }
 
-fn fixture_at(folder: tempfile::TempDir, script: Script, enabled: bool, trusted: bool) -> Fixture {
+fn fixture_at(folder: tempfile::TempDir, script: Script, on: bool, trusted: bool) -> Fixture {
     let given = script.clone();
     let mut registry = Registry::new(
         Vec::new(),
@@ -68,11 +55,7 @@ fn fixture_at(folder: tempfile::TempDir, script: Script, enabled: bool, trusted:
     )
     .with_timeout(Duration::from_millis(300));
     let events = registry.take_events().expect("events");
-    registry.apply(plan(
-        folder.path(),
-        &settings(folder.path(), enabled),
-        trusted,
-    ));
+    registry.apply(plan(folder.path(), &settings(), on, trusted));
     Fixture {
         registry,
         events,
@@ -483,8 +466,7 @@ fn stop_and_untrust_stop_the_server_quickly() {
     f.running();
     let started = Instant::now();
     let folder = f.folder.path().to_path_buf();
-    f.registry
-        .apply(plan(&folder, &settings(&folder, true), false));
+    f.registry.apply(plan(&folder, &settings(), true, false));
     assert_eq!(f.state(), ServerState::Off);
     f.sent("exit", 2);
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -511,7 +493,7 @@ fn nested_folders_use_the_innermost() {
     let f = fixture(Script::default(), true, true);
     let inner: &Path = &f.folder.path().join("inner");
     let mut registry = f.registry;
-    registry.apply(plan(inner, &settings(inner, false), true));
+    registry.apply(plan(inner, &settings(), false, true));
     assert_eq!(
         registry.folder_of(&inner.join("a.txt")),
         Some(inner),
@@ -526,7 +508,7 @@ fn nested_folders_use_the_innermost() {
 #[test]
 fn two_servers_on_one_file_both_get_it_and_their_diagnostics_merge() {
     let folder = tempfile::tempdir().expect("temp dir");
-    let mut settings = settings(folder.path(), true);
+    let mut settings = settings();
     settings.servers.insert(
         "lint".into(),
         LspServerSettings {
@@ -557,7 +539,7 @@ fn two_servers_on_one_file_both_get_it_and_their_diagnostics_merge() {
         })),
     );
     let mut events = registry.take_events().expect("events");
-    registry.apply(plan(folder.path(), &settings, true));
+    registry.apply(plan(folder.path(), &settings, true, true));
     let path = folder.path().join("a.txt");
     registry.open(&path, "x");
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -602,7 +584,7 @@ fn nested_folders_serve_a_file_once() {
     let script = f.script.clone();
     let mut registry = f.registry;
     let mut events = f.events;
-    registry.apply(plan(&inner, &settings(&inner, true), true));
+    registry.apply(plan(&inner, &settings(), true, true));
     registry.open(&inner.join("a.txt"), "x");
     let inner_key = ServerKey {
         project_root: inner.clone(),
@@ -641,8 +623,7 @@ fn two_folders_get_two_servers() {
     let mut f = fixture(Script::default(), true, true);
     let other = tempfile::tempdir().unwrap();
     let other_root = other.path().to_path_buf();
-    f.registry
-        .apply(plan(&other_root, &settings(&other_root, true), true));
+    f.registry.apply(plan(&other_root, &settings(), true, true));
     f.registry.open(&f.file("a.txt"), "x");
     f.registry.open(&other_root.join("b.txt"), "y");
     let other_key = ServerKey {
@@ -718,15 +699,8 @@ fn needing_install(folder: &tempfile::TempDir) -> (Registry, UnboundedReceiver<L
         Launcher::FakeInstalled(Arc::new(move |_| script.clone())),
     );
     let events = registry.take_events().expect("events");
-    let mut settings = LspSettings::default();
-    settings.folders.insert(
-        coris_settings::folder_key(folder.path()),
-        LspFolderSettings {
-            enabled: true,
-            ..Default::default()
-        },
-    );
-    registry.apply(plan(folder.path(), &settings, true));
+    let settings = LspSettings::default();
+    registry.apply(plan(folder.path(), &settings, true, true));
     (registry, events)
 }
 
@@ -815,12 +789,8 @@ fn a_folder_that_is_off_never_waits_for_an_install() {
     use coris_lsp::defs::Package;
     let folder = tempfile::tempdir().unwrap();
     let (mut registry, mut events) = needing_install(&folder);
-    let mut settings = LspSettings::default();
-    settings.folders.insert(
-        coris_settings::folder_key(folder.path()),
-        LspFolderSettings::default(),
-    );
-    registry.apply(plan(folder.path(), &settings, true));
+    let settings = LspSettings::default();
+    registry.apply(plan(folder.path(), &settings, false, true));
     let key = ServerKey {
         project_root: folder.path().to_path_buf(),
         server: "taplo".into(),
@@ -845,15 +815,13 @@ fn a_folder_that_is_on_starts_the_servers_of_its_languages_without_a_file() {
     assert_eq!(f.state(), ServerState::Off, "the folder is off");
 
     // Turned on: it starts with no file open, and opens no document.
-    f.registry
-        .apply(plan(&folder, &settings(&folder, true), true));
+    f.registry.apply(plan(&folder, &settings(), true, true));
     f.running();
     assert!(f.script.recorder.with("textDocument/didOpen").is_empty());
 
     // Stopped for this run, it stays stopped when the plan comes again.
     f.registry.stop(&f.key());
-    f.registry
-        .apply(plan(&folder, &settings(&folder, true), true));
+    f.registry.apply(plan(&folder, &settings(), true, true));
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(f.state(), ServerState::Stopped);
 
@@ -1139,9 +1107,10 @@ fn standing_says_why_no_server_answers() {
     assert_eq!(reason(&f, &path), not_ready);
 
     // Turned off by itself, in a folder that is on.
-    let mut settings = settings(f.folder.path(), true);
+    let mut settings = settings();
     settings.servers.get_mut("fake").unwrap().enabled = false;
-    f.registry.apply(plan(f.folder.path(), &settings, true));
+    f.registry
+        .apply(plan(f.folder.path(), &settings, true, true));
     assert_eq!(f.state(), ServerState::Off);
     assert_eq!(reason(&f, &path), not_ready);
 }
@@ -1196,8 +1165,7 @@ fn a_lent_file_starts_no_server() {
     f.registry.lend(&path, "one");
     // Neither when another file opens or the settings come again.
     f.registry.open(&f.file("b.md"), "two");
-    f.registry
-        .apply(plan(&folder, &settings(&folder, true), true));
+    f.registry.apply(plan(&folder, &settings(), true, true));
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(f.state(), ServerState::Off);
     // A tab on it does.

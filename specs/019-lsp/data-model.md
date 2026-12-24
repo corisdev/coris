@@ -14,12 +14,12 @@ text, the unit the editor component uses.
 - Built-ins: `rust-analyzer` (`rs`, Rust), `taplo` (`toml`, TOML). A settings entry with `command`
   declares a server; one without must name a built-in.
 
-**FolderPlan** — output of `plan(folder, &LspSettings, trusted: bool)` (pure).
+**FolderPlan** — output of `plan(folder, &LspSettings, on: bool, trusted: bool)` (pure).
 - `state: FolderSwitch` — `Off`, `On`, `NotTrusted`
 - `servers: Vec<PlannedServer { def: ServerDef, enabled: bool }>` — every server the folder would
   run (shown in the menu and Settings, and named by the warning dialog with program and arguments)
 - Rules (R6): `NotTrusted` whenever `trusted` is false, whatever the settings; then nothing starts.
-  `On` needs `lsp.folders.<folder>.enabled` in the user layer; servers with `enabled: false` (top level, or under the folder's entry) are listed as off.
+  `On` needs the switch `on`, which the window keeps while the folder is open and saves nowhere; servers with `enabled: false` (top level, or under the folder's entry) are listed as off.
 
 ## Running servers
 

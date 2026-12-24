@@ -359,7 +359,7 @@ pub(crate) mod tests {
     };
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present};
-    use crate::lsp::tests::{open_lsp, received, relaunch, settings_on, wait, with_proj};
+    use crate::lsp::tests::{fake_only, open_lsp, received, relaunch, wait};
     use crate::replacing::tests::{disk, message};
 
     const PREPARE: &str = "textDocument/prepareRename";
@@ -377,7 +377,7 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
         script: impl FnOnce(&Opened) -> Script,
     ) -> (Opened, Script) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         put(
             &o,
             &[
@@ -649,16 +649,10 @@ pub(crate) mod tests {
             for (name, text) in files {
                 write(proj, name, text);
             }
-            let settings = json!({ "lsp": { "folders": { "<proj>": { "enabled": true } } } });
-            write(
-                &proj.parent().unwrap().join("user"),
-                "settings.json",
-                &with_proj(&settings.to_string(), proj),
-            );
         });
         let root = o.proj();
         act(cx, &o, move |shell, _, cx| {
-            shell.state.set_trusted(&root, true).unwrap();
+            shell.trust_with_lsp(&root, cx);
             shell.set_lsp_launcher(coris_lsp::Launcher::Process, cx);
             let env = std::env::vars_os().collect();
             shell.lsp.update(cx, |lsp, _| lsp.set_env(env));

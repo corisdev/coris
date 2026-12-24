@@ -7,9 +7,8 @@ Nearest layer wins per key.
 ```jsonc
 {
   "lsp": {
-    "folders": {                           // user layer only: the folder switches
+    "folders": {                           // user layer only: server switches per folder
       "/Users/me/src/api": {               // a folder's full path, as the trusted folder records
-        "enabled": true,                   // folder switch; default false
         "servers": { "taplo": { "enabled": false } } // lasting Turn off from Settings
       }
     },
@@ -34,7 +33,6 @@ Nearest layer wins per key.
 
 | Key | Type | Written by Coris |
 |---|---|---|
-| `lsp.folders.<path>.enabled` | bool | status bar Start/Stop, PROBLEMS link, palette, Settings switch; user layer only |
 | `lsp.folders.<path>.servers.<n>.enabled` | bool | Settings Turn on / Turn off; user layer only |
 | `lsp.auto_download` | bool | never (hand-edited); user layer only, other layers ignored |
 | `lsp.servers.<n>.enabled` | bool | never (hand-edited); `false` turns the server off in every folder that has no switch of its own for it (`lsp.folders.<path>.servers.<n>.enabled` wins) |
@@ -45,8 +43,9 @@ In a folder that is not trusted none of these starts anything (FR-026, as Zed); 
 folder is trusted.
 
 `lsp.folders` is in `USER_ONLY`: a workspace file or a folder's `.coris/settings.json` that sets it
-is ignored, so a repository cannot turn its own servers on. There is no top-level `lsp.enabled`
-(changed on 2026-12-18; it was written into the folder's file).
+is ignored. No key turns a
+folder's servers on: `lsp.enabled` (until 2026-12-18) and `lsp.folders.<path>.enabled` (until
+2026-12-24) are ignored.
 
 Writes go through `SettingsStore::write_lsp_switch(folder, server, on)`, which writes the whole
 `lsp.folders` object in the user file (a path holds dots, so it cannot be part of a dotted key);

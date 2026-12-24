@@ -1543,7 +1543,7 @@ mod tests {
     use crate::files::tests::{Opened, write};
     use crate::git_panel::tests::{click, label, present, with};
     use crate::lsp::tests::{
-        act, here, keys, open, open_at, open_lsp, place, received, relaunch, settings_on, wait,
+        act, fake_only, here, keys, open, open_at, open_lsp, place, received, relaunch, wait,
     };
 
     const DEFINITION: &str = "textDocument/definition";
@@ -1574,7 +1574,7 @@ mod tests {
         line: u32,
         answers: impl FnOnce(&Opened) -> Vec<Value>,
     ) -> (Opened, Script) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         write(&o.proj(), "a.txt", &caller());
         write(&o.proj(), "b.txt", &declared());
         let mut script = Script::default();
@@ -2102,7 +2102,7 @@ mod tests {
             label(cx, o.window, "code-note")
         };
         let off = Script::default();
-        let o = open_lsp(cx, json!({}), true, &off);
+        let o = crate::lsp::tests::open_off(cx, json!({}), &off);
         open(cx, &o, "a.txt");
         assert_eq!(note(cx, &o), "Language servers are off for proj");
         assert!(off.recorder.messages().is_empty(), "none starts");
@@ -2110,7 +2110,7 @@ mod tests {
             capabilities: Some(json!({ "textDocumentSync": 2 })),
             ..Script::default()
         };
-        let o = open_lsp(cx, settings_on(), true, &hidden);
+        let o = open_lsp(cx, fake_only(), true, &hidden);
         open_at(cx, &o, &hidden, "a.txt", Position::new(0, 1));
         assert_eq!(note(cx, &o), "The language server does not offer this");
     }
@@ -2153,7 +2153,7 @@ mod tests {
         split: bool,
         answers: impl FnOnce(&Opened) -> Script,
     ) -> (Opened, Script) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         changed_repo(&o.proj());
         let script = answers(&o);
         relaunch(cx, &o, &script);
@@ -2543,7 +2543,7 @@ mod tests {
         keys(cx, &o, "alt-f12");
         assert_eq!(note_of(cx, &o), starts);
 
-        let o = open_lsp(cx, json!({}), true, &Script::default());
+        let o = crate::lsp::tests::open_off(cx, json!({}), &Script::default());
         changed_repo(&o.proj());
         click(cx, o.window, "right-tab-Changes");
         act(cx, &o, |s, w, cx| s.sync_git(w, cx));
@@ -2595,7 +2595,7 @@ mod tests {
     /// the second.
     fn open_review(cx: &mut TestAppContext) -> (Opened, Script) {
         use coris_agent::testing::{Script as Agent, Step};
-        let mut settings = settings_on();
+        let mut settings = fake_only();
         let agents = format!("{{ {} }}", agent::FAKE);
         let agents: Value = serde_json::from_str(&agents).unwrap();
         settings["agents"] = agents["agents"].clone();

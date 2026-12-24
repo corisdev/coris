@@ -19,7 +19,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 `018-editor` made the File tab a real editor but left out everything a language server provides: its Deviations table lists the error line, the inline diagnostics, the PROBLEMS panel and the symbol at the end of the path bar. `001-app-shell` showed each folder's "LSP on / LSP off" chip, which `037-workspace-polish` removed from Files so that the status bar manages language servers; nothing runs yet. This feature starts language servers for the folders that opt in and uses them to help the developer read and move through code, the way Zed does: diagnostics in the text and in a list, hover, go to definition, find references, the symbol under the cursor, and completion. Like Zed, Coris fetches the servers it knows when a folder first needs them.
 
 - `coris_lsp`: which servers exist for which files, starting and stopping them per folder as settings say, keeping them in step with open buffers and with files that change on disk, and turning their answers into Coris's own types (constitution V).
-- `coris_settings`: the per-folder switch moves to the user's settings, keyed by the folder's path (`lsp.folders.<path>.enabled` and `.servers.<name>.enabled`, Clarifications 2026-12-18); this feature writes it from the switches and adds per-server keys for a program path, for user-declared servers, and for turning automatic downloads off.
+- `coris_settings`: the switch of one server for one folder is in the user's settings, keyed by the folder's path (`lsp.folders.<path>.servers.<name>.enabled`); the folder's own switch is not saved (Clarifications 2026-12-24); this feature adds per-server keys for a program path, for user-declared servers, and for turning automatic downloads off.
 - `coris_workspace`: only read here for whether a folder is trusted (FR-026); confirming the warning dialog marks the folder trusted through the records it already keeps.
 - `coris_ui`: diagnostics in the editor, the PROBLEMS panel, hover, navigation, the path bar symbol, the real state behind the status bar entry and its panel, the Settings › Language servers page, and the palette's symbols.
 
@@ -58,6 +58,10 @@ Not part of this feature:
 | Fetching servers for user-declared languages, or for TypeScript, Terraform and the other servers the Settings screen lists | Later; this spec ships rust-analyzer and taplo, and any other server can be declared with its own program |
 
 ## Clarifications
+
+### Session 2026-12-24
+
+- Q: Is a folder's switch kept? → A: No. Turning servers on lasts while the folder is open in that window; opened again (another workspace, taken out and put back, or a restart of Coris) the folder starts off and the user turns it on again. Nothing is written, no setting turns servers on, and an `enabled` that an earlier version wrote under `lsp.folders.<path>` has no effect. The trust given stays, so the warning does not come again. The Turn off / Turn on of one server in Settings › Language servers is still kept in the user's settings. This replaces the 2026-12-18 answer for the folder's switch, wherever this spec or `053` says it is kept.
 
 ### Session 2026-12-23
 
@@ -101,8 +105,9 @@ The developer trusts the `api` folder and wants rust-analyzer to help them read 
 **Acceptance Scenarios**:
 
 1. **Given** a folder whose resolved settings turn language servers off (the default), **When** it is opened and files in it are opened, **Then** no server process is started for it.
-1a. **Given** a folder whose own `.coris/settings.json` (or the workspace file) sets a switch for language servers, **When** it is opened, trusted or not, **Then** that value has no effect: only the switch kept in the user's settings for that folder turns its servers on.
-2. **Given** the folder's Start / Stop button in the language servers panel, the "Turn on for api" link in the PROBLEMS panel or the palette command "Language servers: turn on/off for <folder>", **When** the user uses any of them, **Then** that folder's master switch flips and is written in the user's settings file under the folder's path (other content and comments of the file kept; nothing is written inside the folder), and every place that shows the state follows.
+1a. **Given** a folder whose own `.coris/settings.json` (or the workspace file) sets a switch for language servers, **When** it is opened, trusted or not, **Then** that value has no effect: only the user, in the window, turns its servers on.
+2. **Given** the folder's Start / Stop button in the language servers panel, the "Turn on for api" link in the PROBLEMS panel or the palette command "Language servers: turn on/off for <folder>", **When** the user uses any of them, **Then** that folder's switch flips, nothing is written, and every place that shows the state follows.
+2a. **Given** a folder whose servers are on, **When** it is opened again (its workspace opened again, the folder taken out and added back, or Coris restarted), **Then** its servers are off and none starts until the user turns them on; a trusted folder does not ask again.
 3. **Given** a folder that is not trusted, **When** the user turns its servers on, **Then** the warning dialog of `Dialogs.dc.html` asks first ("Turn on language servers for <folder>?", naming the programs that will run, "Only do this for folders you trust."); Cancel leaves everything off and writes nothing; "Trust and turn on" marks the folder trusted, as Settings › Permissions does, then turns its servers on.
 3a. **Given** a folder that is not trusted, **When** it is opened and its files are opened, **Then** no server starts whatever the user settings, the workspace file or its own `.coris/settings.json` say; its row in the language servers panel and its switch in Settings read off with "Not trusted" in `muted`; Start or the switch shows the dialog of scenario 3 (which turns the folder on only if it is not already on).
 3b. **Given** a folder whose servers run, **When** it stops being trusted (Settings › Permissions), **Then** its servers stop within 2 seconds and it reads as in scenario 3a.
@@ -277,17 +282,17 @@ The developer opens Settings › Language servers, sees which folders run server
 
 **Why this priority**: The language servers panel, the PROBLEMS panel and the palette already switch a folder; this page adds the per-server switch that lasts and shows what is written. It needs User Story 1.
 
-**Independent Test**: In a workspace of two folders, turn one on from the page; the language servers panel follows, the user's settings file holds the folder's switch, and no file inside the folder changed. Turn one of its servers off; the server stops and the preview shows the entry that was written.
+**Independent Test**: In a workspace of two folders, turn one on from the page; the language servers panel follows, and no file changed. Turn one of its servers off; the server stops and the preview shows the entry that was written.
 
 **Acceptance Scenarios**:
 
 1. **Given** Settings, **When** it renders, **Then** the navigation lists "Language servers" between "MCP servers" and "Permissions", as in `Settings.dc.html`; "Language Server Settings…" in the language servers panel opens this page.
-2. **Given** the page, **When** it renders, **Then** it shows the title "Language servers" (16, weight 600, `foreground-bright`), the line "Off by default, because a language server runs code from the folder. Turn them on per folder." in `muted`, and a card (`border` outline, radius 8, background `#21252b`, rows divided by `#181a1f`) with one 44-high row per workspace folder: its name (500 weight, 60 wide), its main language in `muted` (90 wide), the servers it would run in mono 12 `muted` joined by " · " ("No language server" when none), "On" or "Off" in `muted` 12, and a 34 × 20 switch (`success` when on, `border` when off, a 16 px knob). The page has no scope chips: every switch is written in the user's settings, under its folder.
+2. **Given** the page, **When** it renders, **Then** it shows the title "Language servers" (16, weight 600, `foreground-bright`), the line "Off by default, because a language server runs code from the folder. Turn them on per folder." in `muted`, and a card (`border` outline, radius 8, background `#21252b`, rows divided by `#181a1f`) with one 44-high row per workspace folder: its name (500 weight, 60 wide), its main language in `muted` (90 wide), the servers it would run in mono 12 `muted` joined by " · " ("No language server" when none), "On" or "Off" in `muted` 12, and a 34 × 20 switch (`success` when on, `border` when off, a 16 px knob). The page has no scope chips: a server's switch is written in the user's settings, under its folder.
 3. **Given** a folder's switch, **When** the user flips it, **Then** it does exactly what Start / Stop in the language servers panel does (User Story 1, scenarios 2 to 3b), including the warning for a folder that is not trusted.
 4. **Given** folders that are on, **When** the page renders, **Then** under the folder card comes one card per folder that is on (margin 10), with one 40-high row per server: its name in mono `foreground-bright`, its state in 12 ("Running · <folder>" in `success`, "Starting… · <folder>" in `warning`, "Failed · <folder>" in `danger`, "Off for <folder>" in `muted`), then Restart and Turn off chips for a server that is running or failed, and a Turn on chip for one that is off.
 5. **Given** Turn off or Turn on on a server row, **When** pressed, **Then** the server's switch is written in the user's settings under that folder (other content kept) and the server stops or starts within 2 seconds; unlike Stop Server in the language servers panel, this lasts across restarts. Restart does what Restart Server does in the panel.
-6. **Given** the page, **When** it renders, **Then** at its end a preview (mono 12, `muted`, background `#1d1f23`, radius 6, padding 10 × 12) shows the entry of one folder in the user's settings file as JSON, headed by a comment with that file's path: the folder last switched on this page, else the first folder. It follows every change.
-7. **Given** a user settings file that cannot be read or holds an invalid value for a folder's switches, **When** the page renders, **Then** the affected rows show the last valid value and the error in `danger` 12 under the name, and their switches write nothing until the file is fixed, as the other Settings pages do.
+6. **Given** the page, **When** it renders, **Then** at its end a preview (mono 12, `muted`, background `#1d1f23`, radius 6, padding 10 × 12) shows the server switches of one folder in the user's settings file as JSON, headed by a comment with that file's path: the folder last switched on this page, else the first folder. It follows every change; a folder with no switch saved shows no preview.
+7. **Given** a user settings file that cannot be read or holds an invalid value for a folder's switches, **When** the page renders, **Then** the affected rows show the last valid value and the error in `danger` 12 under the name, and the servers' switches write nothing until the file is fixed, as the other Settings pages do.
 
 ---
 
@@ -324,8 +329,8 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 
 ### Functional Requirements
 
-- **FR-001**: A language server MUST start only for a folder whose switch in the user's settings turns it on (and the server not disabled) and that is trusted (FR-026); the default is off, and opening a folder, a file, the palette or the PROBLEMS panel MUST NOT start one (constitution III).
-- **FR-002**: The folder's button in the language servers panel, the PROBLEMS panel link, a palette command and the folder's switch in Settings › Language servers MUST each switch a folder's language servers, writing only that folder's switch in the user's settings file and keeping the rest of the file, comments included; Coris MUST NOT write a switch into any file inside a folder.
+- **FR-001**: A language server MUST start only for a folder that the user turned on since it was opened (and the server not disabled) and that is trusted (FR-026); a folder opened again starts off, and opening a folder, a file, the palette or the PROBLEMS panel MUST NOT start one (constitution III).
+- **FR-002**: The folder's button in the language servers panel, the PROBLEMS panel link, a palette command and the folder's switch in Settings › Language servers MUST each switch a folder's language servers without writing it anywhere; Coris MUST NOT write a switch into any file inside a folder.
 - **FR-003**: Turning servers on for a folder that is not trusted MUST show the warning dialog first, naming the programs that will run, and MUST do nothing on Cancel.
 - **FR-004**: Settings changes (from a switch or from the file on disk) MUST start or stop the affected servers within 2 seconds without restarting the app.
 - **FR-005**: There MUST be at most one process per (folder, server); a file MUST be served by the server of the innermost folder that holds it.
@@ -391,7 +396,7 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 - The "Show hover" shortcut is Cmd K Cmd I on macOS and Ctrl K Ctrl I on Linux (Zed's binding); all shortcuts here become rebindable with the keymap (`017-settings-keymap`).
 - Trust comes from the trusted folder records `coris_workspace` already keeps; the page that edits them is `015-settings-permissions`. Trust covers a folder and everything under it (a trusted parent trusts its workspace folders), as it already does for agents, git and tasks.
 - A folder's "main language" in Settings and the menu is the language of the built-in or declared server that serves the most of its files that Coris has listed; with no server it is left empty.
-- Settings files are JSON with comments in the three layers of `docs/ARCHITECTURE.md`; the per-server keys for a program path, declared servers and automatic downloads, and the keys of a folder's switches in the user's settings, are named in the plan.
+- Settings files are JSON with comments in the three layers of `docs/ARCHITECTURE.md`; the per-server keys for a program path, declared servers and automatic downloads, and the key of a folder's server switches in the user's settings, are named in the plan.
 - A folder's switches are keyed by its full path, as the trusted folder records are; a folder that is moved or renamed starts off again.
 - Diagnostics shown are those the server publishes; Coris does not run builds or linters itself.
 - The 150 ms hover delay (the editor's own), 10 second request timeout, 2 second stop time and one-restart-per-minute rule are constants, not settings.
@@ -402,10 +407,10 @@ The developer types `@refund` in the palette to jump to `refund_order` in the op
 | Design | This spec | Why |
 |---|---|---|
 | Green bar of agent-added lines and its legend | Drawn by `012-main-window-controls` (US2) | Not a language server feature; resolved there. |
-| Settings: saved-as preview in TOML (`# api/.coris/settings.toml`, `[lsp]`) | The folder's JSON entry in the user's settings file | Settings are JSON (Clarifications 2026-12-17); switches are kept in the user's settings (Clarifications 2026-12-18). |
+| Settings: saved-as preview in TOML (`# api/.coris/settings.toml`, `[lsp]`) | The folder's JSON entry in the user's settings file | Settings are JSON (Clarifications 2026-12-17); a server's switch is kept in the user's settings (Clarifications 2026-12-18), the folder's is not saved (2026-12-24). |
 | Warning dialog: a "Trust this folder" checkbox beside Cancel and Turn on | No checkbox; the buttons are Cancel and "Trust and turn on" | A folder that is not trusted runs no server (FR-026, as Zed), so turning on always trusts it; the wording follows "Trust and start" of `051-mcp-servers`. |
 | "LSP on / LSP off" chips on Files roots | None; the language servers panel, the PROBLEMS panel, the palette and Settings switch a folder | `037-workspace-polish` removed the chips. |
-| Settings: scope chips above the page | No scope chips | Every switch is kept in the user's settings under its folder (Clarifications 2026-12-18). |
+| Settings: scope chips above the page | No scope chips | A server's switch is kept in the user's settings under its folder (Clarifications 2026-12-18); the folder's is not saved (2026-12-24). |
 | Settings: folder name column 60 px wide | 220 px in every row; a longer name ends in an ellipsis | Real folder names (`api-catalogues-ucommp`) wrapped onto several lines at 60 px; one width keeps the language and server columns aligned. |
 | Settings: one server card, for `api` | One card per folder that is on | The design shows one folder on; the rule generalises it. |
 | Settings: TypeScript and Terraform servers for `web` and `infra` | Built-in rust-analyzer and taplo, others declared by the user | Clarifications 2026-12-12. |

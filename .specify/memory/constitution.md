@@ -25,9 +25,9 @@ the app.
 ### III. Repository code is untrusted until the user says otherwise
 
 Opening a folder MUST NOT execute anything from it. Language servers are off
-by default and start only after the project opts in through settings. Agents
-act through explicit permission decisions; Coris never auto-approves a tool call
-the user has not allowed.
+each time a folder is opened and start only after the user turns them on for
+it; no setting turns them on. Agents act through explicit permission
+decisions; Coris never auto-approves a tool call the user has not allowed.
 
 ### IV. Coris holds no credentials
 
@@ -84,4 +84,7 @@ Amending it requires a change that states the reason and updates any spec or
 document the amendment contradicts. A plan that violates a principle MUST name
 the violation and justify it in its Complexity Tracking section.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-11 | **Last Amended**: 2026-12-17
+**Version**: 1.2.0 | **Ratified**: 2026-12-11 | **Last Amended**: 2026-12-24
+
+1.2.0: a folder's language server switch is no longer kept in settings, so code
+of a repository runs only when the user asks for it in that sitting (III).

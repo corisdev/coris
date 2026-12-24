@@ -61,14 +61,13 @@ impl SettingsStore {
         self.edit(scope, key, None)
     }
 
-    /// Sets one of `root`'s language server switches in the user layer
-    /// (`019`, `contracts/settings.md`): its master switch when `server` is
-    /// `None`, else that server's switch for this folder. `lsp.folders` is
-    /// written whole, because a folder's path cannot be a dotted key.
+    /// Sets the switch of `server` for the folder `root` in the user layer
+    /// (`019`, `contracts/settings.md`). `lsp.folders` is written whole,
+    /// because a folder's path cannot be a dotted key.
     pub fn write_lsp_switch(
         &mut self,
         root: &Path,
-        server: Option<&str>,
+        server: &str,
         on: bool,
     ) -> Result<PathBuf, SettingsError> {
         let mut folders = match self.layer_value(Scope::User, "lsp.folders") {
@@ -81,30 +80,23 @@ impl SettingsStore {
         if !entry.is_object() {
             *entry = serde_json::json!({});
         }
-        let target = match server {
-            None => entry,
-            Some(name) => {
-                let servers = entry
-                    .as_object_mut()
-                    .expect("an object")
-                    .entry("servers")
-                    .or_insert_with(|| serde_json::json!({}));
-                if !servers.is_object() {
-                    *servers = serde_json::json!({});
-                }
-                let one = servers
-                    .as_object_mut()
-                    .expect("an object")
-                    .entry(name)
-                    .or_insert_with(|| serde_json::json!({}));
-                if !one.is_object() {
-                    *one = serde_json::json!({});
-                }
-                one
-            }
-        };
-        target
+        let servers = entry
             .as_object_mut()
+            .expect("an object")
+            .entry("servers")
+            .or_insert_with(|| serde_json::json!({}));
+        if !servers.is_object() {
+            *servers = serde_json::json!({});
+        }
+        let one = servers
+            .as_object_mut()
+            .expect("an object")
+            .entry(server)
+            .or_insert_with(|| serde_json::json!({}));
+        if !one.is_object() {
+            *one = serde_json::json!({});
+        }
+        one.as_object_mut()
             .expect("an object")
             .insert("enabled".into(), on.into());
         self.write(Scope::User, "lsp.folders", folders.into())
@@ -453,15 +445,13 @@ mod tests {
         .unwrap();
         let mut s = store(dir.path());
         s.add_project(&root);
-        assert_eq!(s.write_lsp_switch(&root, None, true).unwrap(), file);
-        s.write_lsp_switch(&other, None, true).unwrap();
-        s.write_lsp_switch(&root, Some("taplo"), false).unwrap();
-        s.write_lsp_switch(&other, None, false).unwrap();
+        assert_eq!(s.write_lsp_switch(&root, "taplo", false).unwrap(), file);
+        s.write_lsp_switch(&other, "taplo", false).unwrap();
+        s.write_lsp_switch(&other, "taplo", true).unwrap();
         let lsp = s.resolve(Some(&root)).lsp;
-        assert!(lsp.is_folder_on(&root));
-        assert!(!lsp.is_folder_on(&other));
-        assert!(!lsp.is_server_enabled(&root, "taplo"));
-        assert!(lsp.is_server_enabled(&root, "rust-analyzer"));
+        assert!(!lsp.server_allowed(&root, "taplo"));
+        assert!(lsp.server_allowed(&other, "taplo"));
+        assert!(lsp.server_allowed(&root, "rust-analyzer"));
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("// mine"), "{text}");
         assert!(s.resolve(None).files.hide_ignored);

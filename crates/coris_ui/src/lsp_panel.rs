@@ -1270,15 +1270,9 @@ pub(crate) mod tests {
     use crate::files::tests::Opened;
     use crate::git_panel::tests::{click, label, present, with};
     use crate::lsp::tests::{
-        PROJ, act, open_lsp, received, settings_on, user_text, wait, written_switch,
+        act, fake_only, is_on, open_lsp, open_off, received, turn_on, user_text, wait,
     };
     use crate::scrollbars::tests::{bounds, drag_scrolls};
-
-    fn settings_off() -> Value {
-        let mut settings = settings_on();
-        settings["lsp"]["folders"][PROJ]["enabled"] = json!(false);
-        settings
-    }
 
     /// Nothing is ever written inside the folder (Clarifications 2026-12-18).
     fn folder_untouched(o: &Opened) {
@@ -1334,7 +1328,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn off_folders_run_nothing_and_start_turns_one_on(cx: &mut TestAppContext) {
         let script = Script::default();
-        let o = open_lsp(cx, settings_off(), true, &script);
+        let o = open_off(cx, fake_only(), &script);
         open_a(cx, &o);
         assert_eq!(label(cx, o.window, "status-lsp-count"), "0");
         assert!(script.recorder.messages().is_empty(), "off: nothing runs");
@@ -1343,7 +1337,7 @@ pub(crate) mod tests {
         assert_eq!(label(cx, o.window, "lsp-folder-summary-proj"), "Stopped");
         click(cx, o.window, "lsp-folder-toggle-proj");
         assert!(present(cx, o.window, "lsp-panel"), "it stays open");
-        assert_eq!(written_switch(&o), Some(true));
+        assert!(is_on(cx, &o));
         folder_untouched(&o);
         wait_state(cx, &o, "running", ServerState::is_running);
         assert_eq!(label(cx, o.window, "status-lsp-count"), "1");
@@ -1352,7 +1346,7 @@ pub(crate) mod tests {
             "1 of 1 running"
         );
         click(cx, o.window, "lsp-folder-toggle-proj");
-        assert_eq!(written_switch(&o), Some(false));
+        assert!(!is_on(cx, &o));
         folder_untouched(&o);
         assert_eq!(state(cx, &o), ServerState::Off);
         received(cx, &script, "exit", 1);
@@ -1362,7 +1356,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn a_folders_own_file_cannot_turn_it_on(cx: &mut TestAppContext) {
         let script = Script::default();
-        let o = open_lsp(cx, settings_off(), true, &script);
+        let o = open_off(cx, fake_only(), &script);
         let dir = o.proj().join(".coris");
         let key = coris_settings::folder_key(&o.proj());
         let own = json!({ "lsp": { "enabled": true, "folders": { key: { "enabled": true } } } });
@@ -1379,8 +1373,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn an_untrusted_folder_asks_first_and_trusting_it_starts(cx: &mut TestAppContext) {
         let script = Script::default();
-        // On in the user settings: not trusted still runs nothing.
-        let o = open_lsp(cx, settings_on(), false, &script);
+        let o = open_lsp(cx, fake_only(), false, &script);
         let before = user_text(&o);
         open_a(cx, &o);
         assert!(script.recorder.messages().is_empty());
@@ -1402,7 +1395,7 @@ pub(crate) mod tests {
         click(cx, o.window, "dialog-confirm");
         let root = o.proj();
         assert!(cx.update(|cx| o.shell.read(cx).state.is_trusted(&root).unwrap()));
-        assert_eq!(user_text(&o), before, "already on: nothing to write");
+        assert_eq!(user_text(&o), before, "the switch is not saved");
         folder_untouched(&o);
         wait_state(cx, &o, "running", ServerState::is_running);
 
@@ -1419,7 +1412,7 @@ pub(crate) mod tests {
             stderr: vec!["boom".into()],
             ..Default::default()
         };
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         let before = user_text(&o);
         open_a(cx, &o);
         wait_state(cx, &o, "running", ServerState::is_running);
@@ -1466,7 +1459,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn a_panel_taller_than_the_window_scrolls_its_folders(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let mut workspace = coris_workspace::Workspace::single(o.proj());
         for i in 0..40 {
             let folder = o.dir.path().join(format!("folder-{i:02}"));
@@ -1494,12 +1487,13 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn the_panel_searches_and_folds_its_folders(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let mut workspace = coris_workspace::Workspace::single(o.proj());
         let web = o.dir.path().join("web");
         std::fs::create_dir_all(&web).unwrap();
         workspace.add_folder(web).unwrap();
         act(cx, &o, |s, w, cx| s.open_workspace(workspace, w, cx));
+        turn_on(cx, &o);
         open_a(cx, &o);
         wait_state(cx, &o, "running", ServerState::is_running);
         let before = with(cx, o.window, |w, cx| w.focused(cx));
@@ -1542,7 +1536,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn start_in_the_panel_runs_the_folders_servers_with_no_file_open(cx: &mut TestAppContext) {
         let script = Script::default();
-        let o = open_lsp(cx, settings_off(), true, &script);
+        let o = open_off(cx, fake_only(), &script);
         open_panel(cx, &o);
         assert_eq!(label(cx, o.window, "lsp-folder-summary-proj"), "Stopped");
         click(cx, o.window, "lsp-folder-toggle-proj");
@@ -1556,7 +1550,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn a_folder_that_is_on_runs_its_servers_before_any_file_opens(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         // `proj` has `a.txt`: the fake starts without a file open.
         wait_state(cx, &o, "running", ServerState::is_running);
         open_panel(cx, &o);
@@ -1577,7 +1571,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn escape_a_click_outside_and_the_item_close_the_panel(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         open_panel(cx, &o);
         click(cx, o.window, "lsp-panel-dismiss");
         assert!(!present(cx, o.window, "lsp-panel"));
@@ -1591,7 +1585,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn view_logs_opens_the_log_in_a_tab(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         open_a(cx, &o);
         wait_state(cx, &o, "running", ServerState::is_running);
         open_panel(cx, &o);
@@ -1613,7 +1607,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn the_palette_turns_folders_on_and_off(cx: &mut TestAppContext) {
         let script = Script::default();
-        let o = open_lsp(cx, settings_off(), true, &script);
+        let o = open_off(cx, fake_only(), &script);
         let commands = cx.update(|cx| o.shell.read(cx).lsp_commands());
         let titles: Vec<&str> = commands.iter().map(|(_, t)| t.as_str()).collect();
         assert_eq!(
@@ -1628,13 +1622,13 @@ pub(crate) mod tests {
         act(cx, &o, move |s, w, cx| {
             assert!(s.run_lsp_command(&on, w, cx))
         });
-        assert_eq!(written_switch(&o), Some(true));
+        assert!(is_on(cx, &o));
         folder_untouched(&o);
         let off = commands[1].0.clone();
         act(cx, &o, move |s, w, cx| {
             assert!(s.run_lsp_command(&off, w, cx))
         });
-        assert_eq!(written_switch(&o), Some(false));
+        assert!(!is_on(cx, &o));
         folder_untouched(&o);
     }
 
@@ -1668,7 +1662,7 @@ pub(crate) mod tests {
 
     /// `proj`, on, with `names` beside it, in a workspace of its own.
     fn with_folders(cx: &mut TestAppContext, names: &[&str], script: &Script) -> Opened {
-        let o = open_lsp(cx, settings_on(), true, script);
+        let o = open_lsp(cx, fake_only(), true, script);
         let mut workspace = coris_workspace::Workspace::single(o.proj());
         for name in names {
             let folder = o.dir.path().join(name);
@@ -1676,6 +1670,7 @@ pub(crate) mod tests {
             workspace.add_folder(folder).unwrap();
         }
         act(cx, &o, |s, w, cx| s.open_workspace(workspace, w, cx));
+        turn_on(cx, &o);
         wait_state(cx, &o, "running", ServerState::is_running);
         o
     }
@@ -1720,7 +1715,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn the_panel_opens_at_the_top_centre(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         open_panel(cx, &o);
         let panel = bounds(cx, o.window, "lsp-panel");
         let window = with(cx, o.window, |w, _| w.viewport_size());
@@ -1739,7 +1734,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn one_dropdown_shows_at_a_time_and_the_focus_goes_back(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         open_a(cx, &o);
         let before = with(cx, o.window, |w, cx| w.focused(cx));
         assert!(before.is_some());
@@ -1984,6 +1979,7 @@ pub(crate) mod tests {
         before["settings"] = json!({ "lsp": { "enabled": true }, "editor": { "word_wrap": true } });
         std::fs::write(&file, before.to_string()).unwrap();
         reopen(cx, &o, &file);
+        turn_on(cx, &o);
         wait_state(cx, &o, "running", ServerState::is_running);
         assert!(collapsed(cx, &o).is_empty(), "folders start expanded");
 
@@ -2038,7 +2034,7 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn without_a_file_folding_lasts_for_the_window(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         wait_state(cx, &o, "running", ServerState::is_running);
         let before = user_text(&o);
         open_panel(cx, &o);

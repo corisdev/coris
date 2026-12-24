@@ -830,7 +830,7 @@ pub(crate) mod tests {
     use crate::edit_commands::tests::{act, open, press, run, select, shown, type_in};
     use crate::files::tests::Opened;
     use crate::git_panel::tests::{click, label, present, with};
-    use crate::lsp::tests::{open_lsp, received, relaunch, settings_on, wait};
+    use crate::lsp::tests::{fake_only, open_lsp, received, relaunch, wait};
     use crate::replacing::tests::message;
 
     pub(crate) const COMPLETE: &str = "textDocument/completion";
@@ -855,7 +855,7 @@ pub(crate) mod tests {
         resolves: bool,
         script: Script,
     ) -> (Opened, Script) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         put(&o, &[("m.txt", text), ("n.txt", "n\n")]);
         let mut caps = script.capabilities.clone().unwrap_or_else(caps);
         caps["completionProvider"] =

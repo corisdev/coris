@@ -319,7 +319,7 @@ mod tests {
     use crate::editing::Save;
     use crate::files::tests::Opened;
     use crate::git_panel::tests::{click, label, present, with};
-    use crate::lsp::tests::{open_lsp, received, relaunch, settings_on, wait};
+    use crate::lsp::tests::{fake_only, open_lsp, received, relaunch, wait};
     use crate::menus::{FormatDocument, FormatSelection, SaveAll, SaveWithoutFormatting};
     use crate::replacing::tests::{disk, message};
 
@@ -333,7 +333,7 @@ mod tests {
 
     /// Settings with Format on save, and servers on.
     fn on_save() -> Value {
-        let mut settings = settings_on();
+        let mut settings = fake_only();
         settings["editor"] = json!({ "format_on_save": true });
         settings
     }
@@ -384,7 +384,7 @@ mod tests {
                                         "end": { "line": 200, "character": 0 } },
                              "newText": new }]);
         let script = Script::default().reply(FORMAT, whole);
-        let (o, script) = open_text(cx, settings_on(), &lines, script);
+        let (o, script) = open_text(cx, fake_only(), &lines, script);
         let at = lines.find("ine 150").unwrap();
         act(cx, &o, |s, w, cx| {
             s.jump_to(s.active_doc().unwrap(), 150, 5, w, cx)
@@ -414,7 +414,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_selection_is_formatted_alone(cx: &mut TestAppContext) {
         let script = Script::default().reply(RANGE, json!([text_edit(1, 0, 2, "")]));
-        let (o, script) = open_text(cx, settings_on(), "  a\n  b\n", script);
+        let (o, script) = open_text(cx, fake_only(), "  a\n  b\n", script);
         assert!(!can(cx, &o, &FormatSelection), "nothing is selected");
         select(cx, &o, &[(4..7, false)]);
         run(cx, &o, FormatSelection);
@@ -446,7 +446,7 @@ mod tests {
     /// FR-002.
     #[gpui_kit::test]
     fn an_answer_for_an_older_text_is_dropped(cx: &mut TestAppContext) {
-        let (o, script) = open_text(cx, settings_on(), "  a\n", hanging());
+        let (o, script) = open_text(cx, fake_only(), "  a\n", hanging());
         press(cx, &o, "alt-shift-f");
         received(cx, &script, FORMAT, 1);
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -508,7 +508,7 @@ mod tests {
     /// US3.4 for Save All, each file by its own folder's settings.
     #[gpui_kit::test]
     fn save_all_formats_the_files_whose_folder_asks_for_it(cx: &mut TestAppContext) {
-        let (o, script) = open_text(cx, settings_on(), "  a\n", dedent());
+        let (o, script) = open_text(cx, fake_only(), "  a\n", dedent());
         let project = json!({ "editor": { "format_on_save": true } });
         let dir = o.proj().join(".coris");
         std::fs::create_dir_all(&dir).unwrap();

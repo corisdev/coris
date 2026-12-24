@@ -1127,7 +1127,7 @@ mod tests {
     };
     use crate::files::tests::Opened;
     use crate::git_panel::tests::{click, label, present, with};
-    use crate::lsp::tests::{open_lsp, received, relaunch, settings_on, wait};
+    use crate::lsp::tests::{fake_only, open_lsp, received, relaunch, wait};
     use crate::replacing::tests::{disk, message};
     use crate::toast;
 
@@ -1156,7 +1156,7 @@ mod tests {
         cx: &mut TestAppContext,
         script: impl FnOnce(&Opened) -> Script,
     ) -> (Opened, Script) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         put(
             &o,
             &[("m.txt", "top\nuse Map here\nlast\n"), ("n.txt", "one\n")],
@@ -1428,7 +1428,7 @@ mod tests {
     /// Beside the code as in VS Code, and off the arrow of a line that folds.
     #[gpui_kit::test]
     fn the_light_bulb_stands_where_there_is_room(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let text = "a {\n    in\n}\nb {\n  in\n\ncc\ndd\nee\n";
         put(&o, &[("m.txt", text)]);
         open(cx, &o, "m.txt");
@@ -1567,7 +1567,7 @@ mod tests {
     /// Edge case: the problem is in a file that no tab shows.
     #[gpui_kit::test]
     fn a_problem_in_a_closed_file_opens_it_first(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         put(&o, &[("m.txt", "top\nuse Map here\n"), ("n.txt", "one\n")]);
         let script = able(Script {
             publish: vec![(uri(&o, "m.txt"), problem(1, 4, 7))],
@@ -1590,7 +1590,7 @@ mod tests {
 
     /// Two servers for `m.txt`; the scripts of `one` and `two`.
     fn open_two(cx: &mut TestAppContext, scripts: [Script; 2]) -> Opened {
-        let mut settings = settings_on();
+        let mut settings = fake_only();
         let servers = settings["lsp"]["servers"].as_object_mut().unwrap();
         let fake = servers.remove("fake").unwrap();
         servers.insert("one".into(), fake.clone());
@@ -1683,7 +1683,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_read_only_file_and_servers_off_offer_nothing(cx: &mut TestAppContext) {
         let script = able(Script::default());
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         open(cx, &o, "a.txt");
         wait(cx, "the server", |cx| can(cx, &o, &QuickFix));
         assert!(can(cx, &o, &Refactor));
@@ -1705,7 +1705,7 @@ mod tests {
             capabilities: Some(some),
             ..Script::default()
         };
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         open(cx, &o, "a.txt");
         received(cx, &script, "textDocument/didOpen", 1);
         assert!(!can(cx, &o, &QuickFix));

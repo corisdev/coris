@@ -511,7 +511,7 @@ pub(crate) mod tests {
     use crate::edit_commands::tests::{act, open, run, select, shown, type_in};
     use crate::files::tests::{Opened, write};
     use crate::git_panel::tests::{click, present, with};
-    use crate::lsp::tests::{open_lsp, received, relaunch, settings_on, wait};
+    use crate::lsp::tests::{fake_only, open_lsp, received, relaunch, wait};
     use crate::replacing::tests::{disk, message};
 
     /// All that a server can offer.
@@ -550,7 +550,7 @@ pub(crate) mod tests {
             shared_reply: Some((method.into(), later.clone())),
             ..script
         });
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         (o, script, later)
     }
 
@@ -835,7 +835,7 @@ pub(crate) mod tests {
     /// SC-004: only a command the user picked lets a server change files.
     #[gpui_kit::test]
     fn a_server_changes_files_only_while_a_command_runs(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         put(&o, &[("a.txt", "old\n"), ("b.txt", "old\n")]);
         let both = |new: &str| edits(&o, &["a.txt", "b.txt"], &[text_edit(0, 0, 3, new)]);
         let script = able(Script {
@@ -896,7 +896,7 @@ pub(crate) mod tests {
     /// R16: shown after a second, cancelled by its button and by the next.
     #[gpui_kit::test]
     fn a_long_wait_shows_with_cancel(cx: &mut TestAppContext) {
-        let o = open_lsp(cx, settings_on(), true, &Script::default());
+        let o = open_lsp(cx, fake_only(), true, &Script::default());
         let ended = Arc::new(Mutex::new(0));
         let start = |cx: &mut TestAppContext, label: &'static str| {
             let ended = ended.clone();

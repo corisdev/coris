@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use coris_lsp::calls::Direction;
 use coris_lsp::plan::plan;
 use coris_lsp::{Launcher, Registry};
-use coris_settings::{LspFolderSettings, LspServerSettings, LspSettings};
+use coris_settings::{LspServerSettings, LspSettings};
 use futures::executor::block_on;
 
 const SHOP: &str = "\
@@ -96,13 +96,6 @@ fn rust_analyzer_lists_the_direct_calls_only() {
 
     let program = std::env::var("CORIS_RUST_ANALYZER").unwrap_or("rust-analyzer".into());
     let mut settings = LspSettings::default();
-    settings.folders.insert(
-        coris_settings::folder_key(&root),
-        LspFolderSettings {
-            enabled: true,
-            ..Default::default()
-        },
-    );
     settings.servers.insert(
         "rust-analyzer".into(),
         LspServerSettings {
@@ -113,7 +106,7 @@ fn rust_analyzer_lists_the_direct_calls_only() {
     let env = std::env::vars_os().collect();
     let mut registry = Registry::new(env, root.join(".data"), Launcher::Process);
     let mut events = registry.take_events().unwrap();
-    registry.apply(plan(&root, &settings, true));
+    registry.apply(plan(&root, &settings, true, true));
     registry.open(&shop, SHOP);
     registry.open(&till, TILL);
 

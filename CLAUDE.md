@@ -27,9 +27,9 @@ Read these before changing code. When they conflict with this file, they win.
 2. **Core behavior ships with tests in the same change.** Interactive UI
    (focus, input, selection) gets GPUI window tests.
 3. **Repository code is untrusted.** Opening a folder executes nothing. LSP is
-   off until the project opts in. Never auto-approve an agent tool call the
-   user has not allowed. Trusted folders live in SQLite, never in a settings
-   layer.
+   off until the user turns it on, each time a folder is opened. Never
+   auto-approve an agent tool call the user has not allowed. Trusted folders
+   live in SQLite, never in a settings layer.
 4. **No credentials.** Never store, log or transmit API keys or tokens. Only
    exception: an MCP server's secrets, in the OS keychain only, never in a
    file, the database, a log or on screen.

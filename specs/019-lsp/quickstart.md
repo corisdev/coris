@@ -26,7 +26,7 @@ Prerequisites: a Rust project (Coris itself works), network for the download che
    Coris. (SC-001)
 2. **Untrusted opt-in from the repository** — in an untrusted copy, write
    `.coris/settings.json` with `{ "lsp": { "enabled": true, "folders": { "<its path>": { "enabled": true } } } }`
-   and reopen: still no process (neither key counts outside the user's settings);
+   and reopen: still no process (neither key counts, also in the user's settings);
    the status bar menu shows the folder as "Not trusted"; Start → "Trust and turn on" trusts it
    (Settings › Permissions lists it) and starts the server. (SC-012, FR-026)
 3. **Turn on** — status bar item › Start for the folder › confirm the warning. With rust-analyzer
@@ -45,7 +45,7 @@ Prerequisites: a Rust project (Coris itself works), network for the download che
 8. **Completion** — type `self.` in a method: menu, docs beside, keep typing (filters at once),
    Enter inserts, one undo removes. (US8)
 9. **Settings** — Settings › Language servers: switch a second folder, Turn off taplo, see the JSON
-   preview, restart Coris and taplo stays off. (US9, SC-013)
+   preview, restart Coris: both folders are off; turned on, taplo stays off. (US9, SC-013)
 10. **Stopping** — Stop in the menu or quit Coris: no server process after 2 s. (SC-002)
 11. **Visual** — `cargo run -p coris_ui --features visual-test --example shot -- <folder> out.png`
     and compare with `Main.dc.html` and `Settings.dc.html` @ `7c0beff`. (SC-008)

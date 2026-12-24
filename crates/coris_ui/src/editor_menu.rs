@@ -313,7 +313,7 @@ mod tests {
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{present, with};
     use crate::keymap_view::CATALOGUE;
-    use crate::lsp::tests::{act, open_lsp, received, settings_on, wait};
+    use crate::lsp::tests::{act, fake_only, open_lsp, received, wait};
 
     /// The labels, "-" before a disabled one.
     fn items(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
@@ -408,7 +408,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_items_follow_what_the_server_offers(cx: &mut TestAppContext) {
         let first = |cx: &mut TestAppContext, script: Script| {
-            let o = open_lsp(cx, settings_on(), true, &script);
+            let o = open_lsp(cx, fake_only(), true, &script);
             open(cx, &o, "a.txt");
             received(cx, &script, "textDocument/didOpen", 1);
             let before = script.recorder.with("textDocument/definition").len();
@@ -450,7 +450,7 @@ mod tests {
             hang: hang.map(|m| format!("textDocument/{m}")).to_vec(),
             ..Script::default()
         };
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         let id = open(cx, &o, "a.txt");
         received(cx, &script, "textDocument/didOpen", 1);
         let start = std::time::Instant::now();

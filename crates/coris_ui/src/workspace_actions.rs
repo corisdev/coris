@@ -266,6 +266,7 @@ impl Shell {
         self.agents.update(cx, |agents, _| agents.forget_sessions());
         let old = std::mem::replace(&mut self.workspace, workspace);
         startup::adopt(&mut self.settings, &self.state, &old, &self.workspace);
+        self.lsp_forget_switches(cx);
         self.lsp_read_collapsed();
         self.general.forget_missing(&self.workspace);
         self.files.update(cx, |files, _| files.clear());

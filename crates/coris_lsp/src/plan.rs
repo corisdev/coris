@@ -1,6 +1,6 @@
 //! What a workspace folder may run (research R6, data-model.md
-//! `FolderPlan`): nothing unless it is trusted and its switch in the
-//! user's settings turns language servers on, as Zed's trusted worktrees.
+//! `FolderPlan`): nothing unless it is trusted and the user turned its
+//! language servers on since it was opened. That switch is saved nowhere.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,7 @@ use crate::defs::{ServerDef, definitions};
 pub enum FolderSwitch {
     Off,
     On,
-    /// Whatever its settings say, nothing runs until the folder is trusted.
+    /// Whatever its switch says, nothing runs until the folder is trusted.
     NotTrusted,
 }
 
@@ -52,11 +52,12 @@ impl FolderPlan {
     }
 }
 
-pub fn plan(folder: &Path, settings: &LspSettings, trusted: bool) -> FolderPlan {
+/// The plan of `folder`; `on` is its switch.
+pub fn plan(folder: &Path, settings: &LspSettings, on: bool, trusted: bool) -> FolderPlan {
     let (defs, unknown) = definitions(settings);
     let state = if !trusted {
         FolderSwitch::NotTrusted
-    } else if settings.is_folder_on(folder) {
+    } else if on {
         FolderSwitch::On
     } else {
         FolderSwitch::Off
@@ -79,47 +80,29 @@ pub fn plan(folder: &Path, settings: &LspSettings, trusted: bool) -> FolderPlan 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coris_settings::{LspFolderServer, LspFolderSettings, LspServerSettings};
-
-    fn on() -> LspSettings {
-        let mut settings = LspSettings::default();
-        settings.folders.insert(
-            "/api".into(),
-            LspFolderSettings {
-                enabled: true,
-                ..Default::default()
-            },
-        );
-        settings
-    }
-
-    #[test]
-    fn only_the_folder_switched_on_is_on() {
-        let p = plan(Path::new("/web"), &on(), true);
-        assert_eq!(p.state, FolderSwitch::Off);
-    }
+    use coris_settings::{LspFolderServer, LspServerSettings};
 
     #[test]
     fn a_server_turned_off_for_the_folder_is_listed_but_not_allowed() {
-        let mut settings = on();
-        let api = settings.folders.get_mut("/api").unwrap();
+        let mut settings = LspSettings::default();
+        let api = settings.folders.entry("/api".into()).or_default();
         api.servers
             .insert("taplo".into(), LspFolderServer { enabled: false });
-        let p = plan(Path::new("/api"), &settings, true);
+        let p = plan(Path::new("/api"), &settings, true, true);
         assert!(!p.allows("taplo"));
         assert!(p.allows("rust-analyzer"));
     }
 
     #[test]
     fn off_by_default() {
-        let p = plan(Path::new("/api"), &LspSettings::default(), true);
+        let p = plan(Path::new("/api"), &LspSettings::default(), false, true);
         assert_eq!(p.state, FolderSwitch::Off);
         assert!(!p.allows("rust-analyzer"));
     }
 
     #[test]
-    fn on_when_trusted_and_enabled() {
-        let p = plan(Path::new("/api"), &on(), true);
+    fn on_when_trusted_and_switched_on() {
+        let p = plan(Path::new("/api"), &LspSettings::default(), true, true);
         assert_eq!(p.state, FolderSwitch::On);
         assert!(p.allows("rust-analyzer"));
         assert!(p.allows("taplo"));
@@ -128,8 +111,8 @@ mod tests {
     }
 
     #[test]
-    fn not_trusted_runs_nothing_whatever_the_settings_say() {
-        let mut settings = on();
+    fn not_trusted_runs_nothing_even_when_switched_on() {
+        let mut settings = LspSettings::default();
         settings.servers.insert(
             "evil".into(),
             LspServerSettings {
@@ -138,7 +121,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let p = plan(Path::new("/api"), &settings, false);
+        let p = plan(Path::new("/api"), &settings, true, false);
         assert_eq!(p.state, FolderSwitch::NotTrusted);
         assert!(!p.allows("evil"));
         assert!(!p.allows("rust-analyzer"));
@@ -148,7 +131,7 @@ mod tests {
 
     #[test]
     fn a_disabled_server_is_listed_but_not_allowed() {
-        let mut settings = on();
+        let mut settings = LspSettings::default();
         settings.servers.insert(
             "taplo".into(),
             LspServerSettings {
@@ -156,7 +139,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let p = plan(Path::new("/api"), &settings, true);
+        let p = plan(Path::new("/api"), &settings, true, true);
         assert!(!p.allows("taplo"));
         assert!(!p.server("taplo").unwrap().enabled);
         assert!(p.allows("rust-analyzer"));

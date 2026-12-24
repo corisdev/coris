@@ -1097,7 +1097,7 @@ mod tests {
     use crate::CenterTab;
     use crate::files::tests::{Opened, write};
     use crate::git_panel::tests::{click, label, present, with};
-    use crate::lsp::tests::{act, open_lsp, settings_on, wait};
+    use crate::lsp::tests::{act, fake_only, open_lsp, wait};
     use crate::task_problems::tests::listed;
 
     fn diagnostic(line: u32, start: u32, severity: u8, message: &str) -> Value {
@@ -1148,7 +1148,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_counts_open_a_list_sorted_errors_first_that_opens_each_problem(cx: &mut TestAppContext) {
         let script = script();
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         open_both(cx, &o);
         assert!(!present(cx, o.window, "problems"));
 
@@ -1198,7 +1198,7 @@ mod tests {
 
     /// The two problems of [`open_both`], with the panel open.
     fn open_panel(cx: &mut TestAppContext, script: &Script) -> Opened {
-        let o = open_lsp(cx, settings_on(), true, script);
+        let o = open_lsp(cx, fake_only(), true, script);
         open_both(cx, &o);
         act(cx, &o, |s, _, cx| s.show_problems(cx));
         o
@@ -1301,10 +1301,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn an_off_folder_says_so_and_turns_on_from_the_panel(cx: &mut TestAppContext) {
-        let mut settings = settings_on();
-        settings["lsp"]["folders"][crate::lsp::tests::PROJ]["enabled"] = json!(false);
         let script = Script::default();
-        let o = open_lsp(cx, settings, true, &script);
+        let o = crate::lsp::tests::open_off(cx, fake_only(), &script);
         open(cx, &o, "a.txt");
         assert!(!present(cx, o.window, "status-problems"), "servers are off");
         act(cx, &o, |s, _, cx| s.show_problems(cx));
@@ -1315,7 +1313,7 @@ mod tests {
         assert_eq!(label(cx, o.window, "problems-heading"), "PROBLEMS \u{b7} 0");
 
         click(cx, o.window, "problems-turn-on");
-        assert_eq!(crate::lsp::tests::written_switch(&o), Some(true));
+        assert!(crate::lsp::tests::is_on(cx, &o));
         assert!(present(cx, o.window, "status-problems"));
         assert_eq!(label(cx, o.window, "problems-none"), "No problems in proj.");
     }
@@ -1323,7 +1321,7 @@ mod tests {
     #[gpui_kit::test]
     fn send_to_agent_without_a_session_fills_the_new_session_draft(cx: &mut TestAppContext) {
         let script = script();
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         open_both(cx, &o);
         act(cx, &o, |s, _, cx| s.show_problems(cx));
         assert!(!present(cx, o.window, "problem-send-1"), "not on every row");
@@ -1341,7 +1339,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_burst_of_publishes_rebuilds_at_most_every_50_ms(cx: &mut TestAppContext) {
         let script = script();
-        let o = open_lsp(cx, settings_on(), true, &script);
+        let o = open_lsp(cx, fake_only(), true, &script);
         open_both(cx, &o);
         let model = cx.update(|cx| o.shell.read(cx).lsp.clone());
         let notified = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -1385,11 +1383,13 @@ mod tests {
 
         #[gpui_kit::test]
         fn send_to_agent_appends_a_line_mention_and_sends_nothing(cx: &mut TestAppContext) {
-            let lsp = format!("\"lsp\": {}", settings_on()["lsp"]);
+            let lsp = format!("\"lsp\": {}", fake_only()["lsp"]);
             let agent_script = AgentScript::new().on_prompt("*", vec![Step::say("", &["ok"])]);
             let o = agent::open_with(cx, agent_script, &lsp, |_| {});
             let given = script();
+            let root = o.proj();
             act(cx, &o, move |shell, _, cx| {
+                shell.trust_with_lsp(&root, cx);
                 shell.set_lsp_launcher(Launcher::Fake(Arc::new(move |_| given.clone())), cx)
             });
             let id = agent::start(cx, &o, "");
