@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use coris_git::{ChangeKind, FileChange, GitRepository, Repository as _, status_letter};
 use coris_project::{
-    FileTree, FsEvent, IgnoreRules, NewEntry, RowKind, TreeRow, Watcher, create_entry, read_dir,
-    rename_entry,
+    Entry, FileTree, FsEvent, IgnoreRules, NewEntry, RowKind, TreeRow, Watcher, create_entry,
+    read_dir, rename_entry,
 };
 use coris_settings::SettingsStore;
 use coris_workspace::{Layout, Project, ProjectId, Workspace};
@@ -100,7 +100,7 @@ impl ProjectView {
             available: project.available,
             tree: FileTree::new(project.root.clone()),
             rules: Arc::new(IgnoreRules::new(&project.root)),
-            hide_ignored: true,
+            hide_ignored: false,
             letters: HashMap::new(),
             dir_changes: HashMap::new(),
             git_dir: None,
@@ -118,6 +118,33 @@ impl ProjectView {
             self.root.join(rel)
         }
     }
+}
+
+/// The entries of `rel`, ignored as git tells it: the rules above the folder
+/// count, and a tracked file never is. `rules` answer outside a repository.
+fn read_entries(
+    root: &Path,
+    rel: &Path,
+    rules: &IgnoreRules,
+) -> Result<Vec<Entry>, coris_project::ProjectError> {
+    let mut entries = read_dir(root, rel, rules)?;
+    let _ = ignore_as_git(&root.join(rel), &mut entries);
+    Ok(entries)
+}
+
+/// `None`, and `entries` as they were, when `dir` is in no repository.
+fn ignore_as_git(dir: &Path, entries: &mut [Entry]) -> Option<()> {
+    let repo = GitRepository::open(dir).ok()?;
+    let root = std::fs::canonicalize(repo.root()).ok()?;
+    let rel = dir.strip_prefix(&root).ok()?;
+    let rules = IgnoreRules::with_exclude(&root, &repo.exclude_file().ok()?);
+    let paths: Vec<PathBuf> = entries.iter().map(|e| rel.join(&e.name)).collect();
+    let paths: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let tracked = repo.tracked(&paths).ok()?;
+    for ((entry, path), tracked) in entries.iter_mut().zip(paths).zip(tracked) {
+        entry.ignored = !tracked && rules.is_ignored(path, entry.is_dir());
+    }
+    Some(())
 }
 
 /// One line of the list: a folder's root row, one of its rows, or the
@@ -327,7 +354,7 @@ impl FilesPanel {
         let task = {
             let rel = rel.clone();
             cx.background_executor()
-                .spawn(async move { read_dir(&root, &rel, &rules) })
+                .spawn(async move { read_entries(&root, &rel, &rules) })
         };
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -341,7 +368,7 @@ impl FilesPanel {
         &mut self,
         id: ProjectId,
         rel: &Path,
-        result: Result<Vec<coris_project::Entry>, coris_project::ProjectError>,
+        result: Result<Vec<Entry>, coris_project::ProjectError>,
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.projects.iter().position(|v| v.id == id) else {
@@ -442,9 +469,19 @@ impl FilesPanel {
                         }
                         continue;
                     };
-                    view.rules.invalidate(&rel);
-                    if let Some(dir) = self.projects[ix].tree.changed(&abs) {
-                        self.read(ix, dir, cx);
+                    // An edited `.gitignore` applies to all that is below.
+                    let dirs: Vec<PathBuf> = if view.rules.invalidate(&rel) {
+                        let open = view.tree.expanded_dirs();
+                        open.filter(|dir| dir.starts_with(&rel))
+                            .map(|dir| view.abs(dir))
+                            .collect()
+                    } else {
+                        vec![abs.clone()]
+                    };
+                    for dir in dirs {
+                        if let Some(dir) = self.projects[ix].tree.changed(&dir) {
+                            self.read(ix, dir, cx);
+                        }
                     }
                     self.refresh_letters(ix, cx);
                 }
@@ -1529,10 +1566,17 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_folder_is_listed_directories_first_and_ignored_entries_are_hidden(
+    fn the_folder_is_listed_directories_first_and_ignored_entries_can_be_hidden(
         cx: &mut TestAppContext,
     ) {
-        let o = open_proj(cx, sample_project);
+        let o = open_proj(cx, |proj| {
+            sample_project(proj);
+            write(
+                proj,
+                ".coris/settings.json",
+                r#"{ "files": { "hide_ignored": true } }"#,
+            );
+        });
         let root = y(cx, o.window, "files-root-proj");
         let src = y(cx, o.window, "files-row-proj-src");
         let gitignore = y(cx, o.window, "files-row-proj-.gitignore");
@@ -1568,18 +1612,60 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn ignored_entries_show_dimmed_when_hide_ignored_is_off(cx: &mut TestAppContext) {
+    fn ignored_entries_are_listed_and_marked(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        assert!(present(cx, o.window, "files-row-proj-target"));
+        assert_eq!(ignored(cx, &o), ["target"]);
+    }
+
+    /// The paths of the rows drawn as ignored.
+    fn ignored(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+        cx.update(|cx| {
+            let files = o.shell.read(cx).files.read(cx);
+            let rows = files.lines.iter().filter_map(|line| match line {
+                Line::Row(_, row) if row.ignored => Some(row.path.display().to_string()),
+                _ => None,
+            });
+            rows.collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_tracked_file_that_matches_a_rule_is_not_ignored(cx: &mut TestAppContext) {
         let o = open_proj(cx, |proj| {
             sample_project(proj);
-            write(
-                proj,
-                ".coris/settings.json",
-                r#"{ "files": { "hide_ignored": false } }"#,
-            );
+            write(proj, ".gitignore", "*.log\n");
+            write(proj, "kept.log", "");
+            write(proj, "other.log", "");
+            for args in [&["init", "-q"][..], &["add", "-f", "kept.log"]] {
+                let mut git = std::process::Command::new("git");
+                assert!(git.args(args).current_dir(proj).status().unwrap().success());
+            }
         });
-        assert!(present(cx, o.window, "files-row-proj-target"));
-        // Not shown for another folder: the layer is the folder's own.
-        assert!(present(cx, o.window, "files-row-proj-src"));
+        assert_eq!(ignored(cx, &o), ["other.log"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_rules_above_the_folder_apply_in_a_repository(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            sample_project(proj);
+            let above = proj.parent().unwrap();
+            write(above, ".gitignore", "Cargo.toml\n");
+            let mut git = std::process::Command::new("git");
+            let init = git.args(["init", "-q"]).current_dir(above).status();
+            assert!(init.unwrap().success());
+        });
+        assert_eq!(ignored(cx, &o), ["target", "Cargo.toml"]);
+    }
+
+    #[gpui_kit::test]
+    fn an_edited_gitignore_applies_to_open_folders_below(cx: &mut TestAppContext) {
+        let o = open_proj(cx, sample_project);
+        click(cx, o.window, "files-row-proj-src");
+        assert_eq!(ignored(cx, &o), ["target"]);
+        write(&o.proj(), ".gitignore", "main.rs\n");
+        crate::tests::deliver(cx, o.window, &o.shell, FsEvent::DirChanged(o.proj()));
+        assert_eq!(ignored(cx, &o), ["src/main.rs"]);
     }
 
     #[gpui_kit::test]

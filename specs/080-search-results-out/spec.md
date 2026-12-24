@@ -103,7 +103,7 @@ The developer works through forty places over an afternoon, and searches for oth
 - **A very long line**: sent and shown cut as in the list, with "…".
 - **Files of several folders**: each path starts with its folder's name.
 - **Files outside the folder the session works in**: sent with their full path.
-- **A result inside a file that holds secrets**: shown in the message box before it goes, like anything the user pastes. Ignored files are in the list only when the user turned "Hide ignored files" off.
+- **A result inside a file that holds secrets**: shown in the message box before it goes, like anything the user pastes. Ignored files are in the list only when the user turned "Use ignore files in search" off.
 - **A running turn**: the text waits in the message box; sending it follows the queue of `028`.
 - **Restart**: results tabs are not opened again; the files may have changed.
 

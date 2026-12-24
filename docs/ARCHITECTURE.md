@@ -171,6 +171,17 @@ The logic is split by layer:
 Symbols come only from running language servers; until `019-lsp` the group
 is empty. Opening the quick pick starts nothing.
 
+### Ignored files
+
+- Files lists ignored entries dimmed, or not at all with `files.hide_ignored`.
+  `coris_project::IgnoreRules` matches the rules. In a repository `coris_ui`
+  asks it from the repository's root, with the exclude file of `coris_git`,
+  and `GitRepository::tracked` takes tracked files out. `git2`'s own matcher
+  is not used: it drops a nested `!` rule over a pattern of a parent folder.
+- Search and Go to File skip ignored files by `search.use_ignore_files`,
+  apart from Files, with the walk of the `ignore` crate. It goes by the
+  patterns below the folder alone, tracked files too, as VS Code's search.
+
 ### Search and replace in files
 
 Specs `010`, `055` and `072`.

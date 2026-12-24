@@ -72,6 +72,17 @@ impl GitRepository {
         &self.root
     }
 
+    /// Whether each of `paths`, relative to the root, is tracked or a folder
+    /// holding a tracked file: git ignores neither, whatever the rules say.
+    pub fn tracked(&self, paths: &[&Path]) -> Result<Vec<bool>, GitError> {
+        status::tracked(&self.repo()?, paths)
+    }
+
+    /// The repository's own ignore rules, shared by its worktrees.
+    pub fn exclude_file(&self) -> Result<PathBuf, GitError> {
+        Ok(self.repo()?.commondir().join("info").join("exclude"))
+    }
+
     fn repo(&self) -> Result<git2::Repository, GitError> {
         git2::Repository::open(&self.root).map_err(git_error)
     }

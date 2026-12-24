@@ -110,7 +110,7 @@ With a word selected in the editor, the developer presses Cmd Shift F (Ctrl Shif
 - A folder renamed or deleted after "Find in Folder…" leaves the field as it is; the search then finds nothing there.
 - A selection longer than 1,000 characters is not used as a seed.
 - With "Search only in Open Editors" on, a file open in two panes is searched once; tabs that are not files (diffs, settings, agent sessions) are ignored.
-- The exclude toggle off with "Hide ignored files" on: the toggle wins for this search; the Files tab keeps hiding ignored files.
+- The exclude toggle off with "Use ignore files in search" on: the toggle wins for this search.
 - Opening or closing tabs while "Search only in Open Editors" is on does not re-run the search; the next search uses the tabs open then.
 
 ## Requirements *(mandatory)*
@@ -122,7 +122,7 @@ With a word selected in the editor, the developer presses Cmd Shift F (Ctrl Shif
 - **FR-003**: "files to include" and "files to exclude" MUST take text and apply comma-separated patterns with the rules of US2-3 to US2-6; changing either MUST re-run the search as the query field does.
 - **FR-004**: A pattern that cannot be parsed MUST show its error on the summary line and run nothing.
 - **FR-005**: "Search only in Open Editors" MUST limit the search to files open in editor tabs.
-- **FR-006**: "Use Exclude Settings and Ignore Files" MUST start on; while on, each folder follows its own "Hide ignored files" (`010` FR-005); while off, ignored files MUST be searched in every folder and the summary MUST NOT say they were skipped. `.git`, binary files and files over 5 MiB stay skipped (`010` FR-005).
+- **FR-006**: "Use Exclude Settings and Ignore Files" MUST start on; while on, each folder follows its own "Use ignore files in search" (`010` FR-005); while off, ignored files MUST be searched in every folder and the summary MUST NOT say they were skipped. `.git`, binary files and files over 5 MiB stay skipped (`010` FR-005).
 - **FR-007**: Excluded files and folders MUST NOT be read; an excluded folder MUST NOT be walked.
 - **FR-008**: "Find in workspace" MUST seed the query from a file editor as in US3 and escape it while "Use Regular Expression" is on.
 - **FR-009**: The scope menu ("All folders ▾") of `010` MUST be removed; `./<FolderName>` in "files to include" takes its place (see Deviations).
@@ -157,4 +157,4 @@ With a word selected in the editor, the developer presses Cmd Shift F (Ctrl Shif
 | Where | Design | Built | Why |
 |---|---|---|---|
 | Folder scope | Not drawn | Removed (it was `010`'s deviation) | `010` kept "All folders ▾" only until "files to include" worked; `./<FolderName>` now does the same, as in VS Code. |
-| Use Exclude Settings and Ignore Files | On | On; "on" means each folder's "Hide ignored files" applies | Coris has no exclude settings; the toggle stands for the ignore files. |
+| Use Exclude Settings and Ignore Files | On | On; "on" means each folder's "Use ignore files in search" applies | Coris has no exclude settings; the toggle stands for the ignore files. |

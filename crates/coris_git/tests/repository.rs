@@ -929,3 +929,33 @@ fn print_status_of_current_dir() {
         }
     }
 }
+
+#[test]
+fn tracked_paths_are_files_in_the_index_and_their_folders() {
+    let fx = Fixture::new();
+    fx.write(".gitignore", "*.log\nout/\n");
+    for file in ["a.log", "a.log.log", "out/tracked", "out/new"] {
+        fx.write(file, "x\n");
+    }
+    fx.git(&["add", "-f", "a.log.log", "out/tracked"]);
+    let paths = ["a.log", "a.log.log", "out", "out/tracked", "out/new", "ou"];
+    assert_eq!(
+        fx.repo.tracked(&paths.map(Path::new)).unwrap(),
+        [false, true, true, true, false, false]
+    );
+}
+
+#[test]
+fn a_worktree_has_the_exclude_file_of_its_repository() {
+    let fx = Fixture::new();
+    fx.write("a", "x\n");
+    fx.commit_all("one");
+    let tree = fx.dir.path().join("tree");
+    fx.git(&["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let file = GitRepository::open(&tree).unwrap().exclude_file().unwrap();
+    let expected = fx.work.join(".git/info/exclude");
+    assert_eq!(
+        std::fs::canonicalize(file).unwrap(),
+        std::fs::canonicalize(expected).unwrap()
+    );
+}

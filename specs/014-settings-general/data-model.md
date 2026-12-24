@@ -10,7 +10,8 @@ The keys the page reads and writes. Existing keys are unchanged; the new ones ar
 | Restore sessions | `startup.restore_sessions` | bool | `true` | user only | **new** |
 | Confirm before quitting | `startup.confirm_quit` | bool | `true` | user only | **new** (`036` FR-007a) |
 | Auto save | `editor.auto_save` | `AutoSave` (`off` \| `after_delay` \| `on_focus_change`) | `off` | layered | exists |
-| Hide ignored files | `files.hide_ignored` | bool | `true` | layered | exists |
+| Hide ignored files | `files.hide_ignored` | bool | `false` | layered | exists |
+| Use ignore files in search | `search.use_ignore_files` | bool | `true` | layered | added 2026-12-24 |
 | Confirm before closing unsaved tabs | `editor.confirm_close_unsaved` | bool | `true` | layered | exists |
 | Play a sound | `notifications.sound` | bool | `false` | user only | **new** |
 | Default agent | `sessions.default_agent` | string (registry id) | `claude-code` | layered | exists |

@@ -104,6 +104,19 @@ fn changes(repo: &git2::Repository) -> Result<Vec<FileChange>, GitError> {
     Ok(out)
 }
 
+/// Which of `paths` (relative to the root) are tracked, or are a folder
+/// holding a tracked file.
+pub(crate) fn tracked(repo: &git2::Repository, paths: &[&Path]) -> Result<Vec<bool>, GitError> {
+    let index = repo.index().map_err(git_error)?;
+    // Entries are sorted, so a file itself is the first with its prefix.
+    let tracked = |path: &Path| {
+        let own = index.find_prefix(path).ok().and_then(|ix| index.get(ix));
+        own.is_some_and(|entry| Some(entry.path.as_slice()) == path.to_str().map(str::as_bytes))
+            || index.find_prefix(path.join("")).is_ok()
+    };
+    Ok(paths.iter().map(|path| tracked(path)).collect())
+}
+
 fn index_kind(status: Status) -> Option<ChangeKind> {
     if status.is_index_new() {
         Some(ChangeKind::Added)

@@ -311,17 +311,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config/coris/settings.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let before = "// my settings\n{\n    \"lsp\": { \"auto_download\": false }, // on\n    \"files\": {\n        // keep\n        \"hide_ignored\": true, // old\n    },\n}\n";
+        let before = "// my settings\n{\n    \"lsp\": { \"auto_download\": false }, // on\n    \"files\": {\n        // keep\n        \"hide_ignored\": false, // old\n    },\n}\n";
         std::fs::write(&file, before).unwrap();
         let mut s = store(dir.path());
-        s.write(Scope::User, "files.hide_ignored", false.into())
+        s.write(Scope::User, "files.hide_ignored", true.into())
             .unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(
             text,
-            before.replace("\"hide_ignored\": true", "\"hide_ignored\": false")
+            before.replace("\"hide_ignored\": false", "\"hide_ignored\": true")
         );
-        assert!(!s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(None).files.hide_ignored);
         assert!(!s.resolve(None).lsp.auto_download);
     }
 
@@ -336,12 +336,12 @@ mod tests {
         )
         .unwrap();
         let mut s = store(dir.path());
-        s.write(Scope::User, "files.hide_ignored", false.into())
+        s.write(Scope::User, "files.hide_ignored", true.into())
             .unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("{\n  // first\n  \"lsp\": { \"auto_download\": false },\n"));
         assert!(s.errors().is_empty());
-        assert!(!s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(None).files.hide_ignored);
         assert!(!s.resolve(None).lsp.auto_download);
     }
 
@@ -353,7 +353,7 @@ mod tests {
         std::fs::write(&file, "{ \"files\": ").unwrap();
         let mut s = store(dir.path());
         let err = s
-            .write(Scope::User, "files.hide_ignored", false.into())
+            .write(Scope::User, "files.hide_ignored", true.into())
             .unwrap_err();
         assert!(matches!(err, SettingsError::Invalid { .. }));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"files\": ");
@@ -368,7 +368,7 @@ mod tests {
         std::fs::write(&file, "{ \"files\": 3 }").unwrap();
         let mut s = store(dir.path());
         let err = s
-            .write(Scope::User, "files.hide_ignored", false.into())
+            .write(Scope::User, "files.hide_ignored", true.into())
             .unwrap_err();
         assert!(matches!(err, SettingsError::Invalid { .. }));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"files\": 3 }");
@@ -385,7 +385,7 @@ mod tests {
         std::fs::set_permissions(&file, permissions).unwrap();
         let mut s = store(dir.path());
         let err = s
-            .write(Scope::User, "files.hide_ignored", false.into())
+            .write(Scope::User, "files.hide_ignored", true.into())
             .unwrap_err();
         assert!(matches!(err, SettingsError::Io { .. }));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
@@ -400,13 +400,13 @@ mod tests {
         let mut s = store(dir.path());
         s.add_project(&root);
         assert!(s.last_written().is_none());
-        s.write(Scope::User, "files.hide_ignored", false.into())
+        s.write(Scope::User, "files.hide_ignored", true.into())
             .unwrap();
         assert_eq!(
             s.last_written(),
             Some(dir.path().join("config/coris/settings.json").as_path())
         );
-        s.write(Scope::Project(&root), "files.hide_ignored", true.into())
+        s.write(Scope::Project(&root), "files.hide_ignored", false.into())
             .unwrap();
         assert_eq!(
             s.last_written(),
@@ -448,7 +448,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(
             &file,
-            "// mine\n{ \"files\": { \"hide_ignored\": false } }\n",
+            "// mine\n{ \"files\": { \"hide_ignored\": true } }\n",
         )
         .unwrap();
         let mut s = store(dir.path());
@@ -464,7 +464,7 @@ mod tests {
         assert!(lsp.is_server_enabled(&root, "rust-analyzer"));
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("// mine"), "{text}");
-        assert!(!s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(None).files.hide_ignored);
         assert!(
             !root.join(".coris").exists(),
             "nothing is written in the folder"
@@ -478,11 +478,11 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut s = store(dir.path());
         s.add_project(&root);
-        s.write(Scope::Project(&root), "files.hide_ignored", false.into())
+        s.write(Scope::Project(&root), "files.hide_ignored", true.into())
             .unwrap();
         assert!(root.join(".coris/settings.json").exists());
-        assert!(!s.resolve(Some(&root)).files.hide_ignored);
-        assert!(s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(Some(&root)).files.hide_ignored);
+        assert!(!s.resolve(None).files.hide_ignored);
     }
 
     #[test]
@@ -496,16 +496,16 @@ mod tests {
         .unwrap();
         let mut s = store(dir.path());
         s.set_workspace(Some(file.clone()), crate::Table::new());
-        s.write(Scope::Workspace, "files.hide_ignored", false.into())
+        s.write(Scope::Workspace, "files.hide_ignored", true.into())
             .unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(json["settings"]["files"]["hide_ignored"], false);
+        assert_eq!(json["settings"]["files"]["hide_ignored"], true);
         assert_eq!(json["folders"][0]["path"], "zeta");
         assert_eq!(json["extra"], 1);
         let keys: Vec<_> = json.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["folders", "extra", "settings"]);
-        assert!(!s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(None).files.hide_ignored);
     }
 
     #[test]
@@ -554,7 +554,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());
         assert!(matches!(
-            s.write(Scope::Workspace, "files.hide_ignored", true.into()),
+            s.write(Scope::Workspace, "files.hide_ignored", false.into()),
             Err(SettingsError::NoWorkspaceFile)
         ));
         assert!(matches!(
@@ -572,10 +572,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config/coris/settings.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let before = "// mine\n{\n  \"files\": {\n    // keep\n    \"hide_ignored\": false,\n  },\n  \"lsp\": { \"auto_download\": false },\n}\n";
+        let before = "// mine\n{\n  \"files\": {\n    // keep\n    \"hide_ignored\": true,\n  },\n  \"lsp\": { \"auto_download\": false },\n}\n";
         std::fs::write(&file, before).unwrap();
         let mut s = store(dir.path());
-        assert!(!s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(None).files.hide_ignored);
         let written = s.remove(Scope::User, "files.hide_ignored").unwrap();
         assert_eq!(written, file);
         let text = std::fs::read_to_string(&file).unwrap();
@@ -585,7 +585,7 @@ mod tests {
             "{text}"
         );
         assert!(s.errors().is_empty());
-        assert!(s.resolve(None).files.hide_ignored);
+        assert!(!s.resolve(None).files.hide_ignored);
         assert!(!s.resolve(None).lsp.auto_download);
         assert_eq!(s.last_written(), Some(file.as_path()));
     }
@@ -596,19 +596,19 @@ mod tests {
         let file = dir.path().join("w.coris-workspace");
         std::fs::write(
             &file,
-            r#"{ "folders": [], "settings": { "files": { "hide_ignored": false }, "lsp": { "enabled": true } } }"#,
+            r#"{ "folders": [], "settings": { "files": { "hide_ignored": true }, "lsp": { "enabled": true } } }"#,
         )
         .unwrap();
         let mut s = store(dir.path());
         s.set_workspace(Some(file.clone()), crate::Table::new());
         s.reload(&file);
-        assert!(!s.resolve(None).files.hide_ignored);
+        assert!(s.resolve(None).files.hide_ignored);
         s.remove(Scope::Workspace, "files.hide_ignored").unwrap();
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert!(json["settings"]["files"].get("hide_ignored").is_none());
         assert_eq!(json["settings"]["lsp"]["enabled"], true);
-        assert!(s.resolve(None).files.hide_ignored);
+        assert!(!s.resolve(None).files.hide_ignored);
     }
 
     #[test]

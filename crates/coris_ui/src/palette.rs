@@ -2635,7 +2635,7 @@ impl Shell {
             .iter()
             .filter(|p| p.available)
             .map(|p| {
-                let hide = self.settings.resolve(Some(&p.root)).files.hide_ignored;
+                let hide = self.settings.resolve(Some(&p.root)).search.use_ignore_files;
                 (p.root.clone(), hide)
             })
             .collect();

@@ -59,6 +59,7 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub lsp: LspSettings,
     pub files: FilesSettings,
+    pub search: SearchSettings,
     pub editor: EditorSettings,
     pub startup: StartupSettings,
     pub terminal: TerminalSettings,
@@ -327,16 +328,26 @@ pub struct AgentSettings {
     pub env: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilesSettings {
-    /// Leave entries matched by ignore rules out of Files and Search.
+    /// Leave ignored entries out of Files instead of dimming them.
     pub hide_ignored: bool,
 }
 
-impl Default for FilesSettings {
+/// Search and the command palette's files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchSettings {
+    /// Skip what ignore rules match.
+    pub use_ignore_files: bool,
+}
+
+impl Default for SearchSettings {
     fn default() -> Self {
-        Self { hide_ignored: true }
+        Self {
+            use_ignore_files: true,
+        }
     }
 }
 
@@ -568,7 +579,8 @@ mod tests {
     #[test]
     fn files_and_startup_have_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
-        assert!(settings.files.hide_ignored);
+        assert!(!settings.files.hide_ignored);
+        assert!(settings.search.use_ignore_files);
         assert_eq!(settings.startup.open, StartupOpen::Welcome);
     }
 

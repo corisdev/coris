@@ -701,9 +701,17 @@ impl Shell {
                 self.switch_row(
                     "ignore",
                     "Hide ignored files",
-                    "Entries matched by .gitignore are left out of Files and Search",
+                    "Entries matched by .gitignore are left out of Files, not dimmed",
                     "files.hide_ignored",
                     s.files.hide_ignored,
+                    cx,
+                ),
+                self.switch_row(
+                    "search-ignore",
+                    "Use ignore files in search",
+                    "Search and Go to File skip entries matched by .gitignore",
+                    "search.use_ignore_files",
+                    s.search.use_ignore_files,
                     cx,
                 ),
                 self.switch_row(
@@ -1972,7 +1980,7 @@ pub(crate) mod tests {
 
         for (id, key) in [
             ("restore", "restore_sessions"),
-            ("ignore", "hide_ignored"),
+            ("search-ignore", "use_ignore_files"),
             ("confirm", "confirm_close_unsaved"),
             ("preview", "markdown_preview"),
         ] {
@@ -2007,7 +2015,10 @@ pub(crate) mod tests {
         assert_eq!(label(cx, o.window, "general-switch-suggest-next"), "Off");
         assert!(read(&user_file(&o)).contains("\"suggest_next\": false"));
         scroll_page(cx, &o, 2000.);
-        // Word wrap starts off.
+        // Ignored files are dimmed at first; word wrap starts off.
+        assert_eq!(label(cx, o.window, "general-switch-ignore"), "Off");
+        click(cx, o.window, "general-switch-ignore");
+        assert!(read(&user_file(&o)).contains("\"hide_ignored\": true"));
         assert_eq!(label(cx, o.window, "general-switch-format"), "Off");
         click(cx, o.window, "general-switch-format");
         assert_eq!(label(cx, o.window, "general-switch-format"), "On");
@@ -2071,10 +2082,9 @@ pub(crate) mod tests {
         );
         assert_eq!(label(cx, o.window, "general-from-ignore"), "From User");
         assert!(!present(cx, o.window, "general-dot-ignore"));
-        assert!(!present(cx, o.window, "files-row-proj-target"));
 
         click(cx, o.window, "general-switch-ignore");
-        assert!(read(&proj_file(&o)).contains("\"hide_ignored\": false"));
+        assert!(read(&proj_file(&o)).contains("\"hide_ignored\": true"));
         assert!(present(cx, o.window, "general-dot-ignore"));
         assert!(present(cx, o.window, "general-reset-ignore"));
         assert!(!present(cx, o.window, "general-from-ignore"));
@@ -2083,13 +2093,13 @@ pub(crate) mod tests {
             format!("Saved to {}", short_path(&proj_file(&o)))
         );
         // Files follows at once, for that folder only.
-        assert_eq!(files_show_target(cx, &o), (true, false));
+        assert_eq!(files_show_target(cx, &o), (false, true));
 
         click(cx, o.window, "general-reset-ignore");
         assert!(!read(&proj_file(&o)).contains("hide_ignored"));
         assert_eq!(label(cx, o.window, "general-from-ignore"), "From User");
         assert!(!present(cx, o.window, "general-dot-ignore"));
-        assert_eq!(files_show_target(cx, &o), (false, false));
+        assert_eq!(files_show_target(cx, &o), (true, true));
     }
 
     #[gpui_kit::test]
@@ -3027,7 +3037,7 @@ pub(crate) mod tests {
             click(cx, o.window, "general-switch-confirm");
             assert!(!cx.update(|cx| o.shell.read(cx).editor_settings().confirm_close_unsaved));
             click(cx, o.window, "general-switch-ignore");
-            assert_eq!(files_show_target(cx, &o), (true, true));
+            assert_eq!(files_show_target(cx, &o), (false, false));
         }
     }
 
@@ -3046,6 +3056,6 @@ pub(crate) mod tests {
         assert_eq!(scope(cx, &o), GeneralScope::Workspace);
         click(cx, o.window, "general-switch-ignore");
         let file = cx.update(|cx| o.shell.read(cx).workspace.file.clone().unwrap());
-        assert!(read(&file).contains("\"hide_ignored\": false"));
+        assert!(read(&file).contains("\"hide_ignored\": true"));
     }
 }

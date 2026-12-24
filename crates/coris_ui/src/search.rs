@@ -1585,13 +1585,13 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn ignored_files_are_searched_when_hide_ignored_is_off(cx: &mut TestAppContext) {
+    fn ignored_files_are_searched_when_use_ignore_files_is_off(cx: &mut TestAppContext) {
         let o = open_proj(cx, |proj| {
             sample(proj);
             write(
                 proj,
                 ".coris/settings.json",
-                r#"{ "files": { "hide_ignored": false } }"#,
+                r#"{ "search": { "use_ignore_files": false } }"#,
             );
         });
         let p = panel(cx, o.window, &o.shell);

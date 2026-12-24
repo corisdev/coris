@@ -168,7 +168,7 @@ The centre of the title bar is a box with the workspace name; clicking it or pre
 **Part B, real data** (depends on `coris_agent`, M6; `coris_project`, M1; `coris_lsp`, M2; keymap, M7)
 
 - **FR-006**: Each source MUST be searched without blocking the interface; results arriving late MUST NOT move the highlight away from the item the user is on.
-- **FR-007**: File search MUST skip ignored files when that folder's "Hide ignored files" is on, as the explorer does, and MUST never enter `.git`.
+- **FR-007**: File search MUST skip ignored files when that folder's "Use ignore files in search" is on, as Search does, and MUST never enter `.git`.
 - **FR-008**: Commands MUST be the same commands the keymap binds, with their current binding shown.
 - **FR-009**: Opening the palette MUST NOT start any language server.
 

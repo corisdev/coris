@@ -149,7 +149,7 @@ Existing `lsp` section, plus:
 
 | Key | Type | Default | Scope |
 |---|---|---|---|
-| `files.hide_ignored` | bool | `true` | any |
+| `files.hide_ignored` | bool | `false` | any |
 | `startup.open` | `"last" \| "welcome"` | `"last"` | user only |
 
 `USER_ONLY: &[&str]` lists dotted keys (and section prefixes) that only the user layer may set;

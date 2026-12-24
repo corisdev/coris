@@ -80,8 +80,8 @@ pub fn init(cx: &mut App) {
 }
 
 impl Shell {
-    /// Hands the search the folders it may cover, with each one's "Hide
-    /// ignored files".
+    /// Hands the search the folders it may cover, with each one's "Use
+    /// ignore files in search".
     pub(crate) fn sync_search(&mut self, cx: &mut Context<Self>) {
         let names = unique_names(self.workspace.projects.iter().map(|p| p.name.as_str()));
         let folders = self
@@ -94,7 +94,7 @@ impl Shell {
                 id: p.id,
                 name,
                 root: p.root.clone(),
-                hide_ignored: self.settings.resolve(Some(&p.root)).files.hide_ignored,
+                hide_ignored: self.settings.resolve(Some(&p.root)).search.use_ignore_files,
             })
             .collect();
         self.search
