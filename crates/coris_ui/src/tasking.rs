@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use coris_agent::{Entry, SessionId, SessionWorkdir, TASK_OUTPUT_LINES};
 use coris_project::tasks::{
-    CachedSource, FolderTasks, NewRun, RunId, RunState, SourceKind, SourceState, TaskDef, TaskKey,
-    ToolError, compose_running, dir_in_worktree, file_mtime, find_task, folder_key, list_folder,
+    CachedSource, FolderTasks, RunId, RunState, SourceKind, SourceState, TASKS_JSON, TaskDef,
+    TaskKey, ToolError, compose_running, file_mtime, find_task, folder_key, list_folder,
     list_with_tool,
 };
 use coris_terminal::{ExitState, TerminalId};
@@ -27,6 +27,8 @@ use crate::{CenterTab, Shell, dialog};
 
 /// How long a changed source file waits before its folder is listed again.
 const RELIST_DELAY: Duration = Duration::from_millis(300);
+/// The directories under a folder that hold files of its sources.
+const TASK_DIRS: [&str; 2] = [".cargo", TASKS_JSON[0]];
 /// How long an interrupted task has to end before it is killed (FR-009).
 const KILL_AFTER: Duration = Duration::from_secs(5);
 
@@ -101,6 +103,7 @@ impl Shell {
                     line: 1,
                     dimmed: false,
                     asks_first: false,
+                    custom: None,
                 });
                 Some(CachedSource {
                     kind,
@@ -306,17 +309,14 @@ impl Shell {
             .folders
             .retain(|f| roots.iter().any(|(root, _)| root == &f.root));
         self.tasks.relist.clear();
-        if let Some(watcher) = &self.watcher {
-            for (root, _) in &roots {
-                // A worktree is outside the folders the Explorer watches.
-                if self.tasks.worktrees.contains_key(root) {
-                    let _ = watcher.borrow_mut().watch_dir(root);
-                }
-                let cargo = root.join(".cargo");
-                if cargo.is_dir() {
-                    let _ = watcher.borrow_mut().watch_dir(&cargo);
-                }
+        for (root, _) in &roots {
+            // A worktree is outside the folders the Explorer watches.
+            if self.tasks.worktrees.contains_key(root)
+                && let Some(watcher) = &self.watcher
+            {
+                let _ = watcher.borrow_mut().watch_dir(root);
             }
+            self.watch_task_dirs(root);
         }
         self.tasks.listing = Some(cx.spawn(async move |this, cx| {
             let listed: Vec<FolderTasks> = cx
@@ -337,6 +337,17 @@ impl Shell {
         cx.notify();
     }
 
+    fn watch_task_dirs(&self, root: &Path) {
+        let Some(watcher) = &self.watcher else {
+            return;
+        };
+        for dir in TASK_DIRS.map(|dir| root.join(dir)) {
+            if dir.is_dir() {
+                let _ = watcher.borrow_mut().watch_dir(&dir);
+            }
+        }
+    }
+
     /// A directory changed on disk: a folder whose source files live there is
     /// listed again, once the changes have settled (FR-005).
     pub(crate) fn tasks_dir_changed(&mut self, dir: &Path, cx: &mut Context<Self>) {
@@ -345,10 +356,12 @@ impl Shell {
             .folders
             .iter()
             .map(|folder| folder.root.clone())
-            .find(|root| dir == root || dir == root.join(".cargo"))
+            .find(|root| dir == root || TASK_DIRS.iter().any(|d| dir == root.join(d)))
         else {
             return;
         };
+        // One may have been made just now.
+        self.watch_task_dirs(&root);
         let job_root = root.clone();
         let cache = self.task_cache(&root);
         let job = cx.spawn(async move |this, cx| {
@@ -399,7 +412,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if find_task(&self.tasks.folders, key).is_none() {
+        let Some((_, def)) = find_task(&self.tasks.folders, key) else {
+            return;
+        };
+        if let Some(why) = def.disabled() {
+            let text = format!("\u{201c}{}\u{201d} cannot run: {why}", def.name);
+            crate::toast::show(crate::toast::Toast::error(text), window, cx);
             return;
         }
         let key = key.clone();
@@ -487,89 +505,14 @@ impl Shell {
         );
     }
 
-    fn start_task(
-        &mut self,
-        key: &TaskKey,
-        run_in: RunIn,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((source, def)) = find_task(&self.tasks.folders, key) else {
-            return;
-        };
-        let (name, command) = (def.name.clone(), def.command.clone());
-        let mut dir = source.dir.clone();
-        let mut place = folder_name(self, &key.folder);
-        let mut send_to = None;
-        match run_in {
-            RunIn::ActiveTerminal => {
-                if let Some(tab) = self.terminals.active_tab() {
-                    let terminal = &tab.pane.read(cx).terminal;
-                    terminal.paste(&command);
-                    terminal.write(b"\r");
-                    self.select_center(CenterTab::Terminal, cx);
-                }
-                return;
-            }
-            RunIn::SendFailures => {
-                let Some((session, workdir)) = self.task_target(&key.folder, cx) else {
-                    return;
-                };
-                if let SessionWorkdir::Worktree {
-                    worktree, branch, ..
-                } = &workdir
-                {
-                    let Some(there) = dir_in_worktree(&key.folder, &dir, worktree) else {
-                        let relative = dir.strip_prefix(&key.folder).unwrap_or(&dir);
-                        let shown = if relative.as_os_str().is_empty() {
-                            place
-                        } else {
-                            relative.display().to_string()
-                        };
-                        crate::toast::show(
-                            crate::toast::Toast::note(format!(
-                                "{shown} is not in the session\u{2019}s worktree"
-                            )),
-                            window,
-                            cx,
-                        );
-                        return;
-                    };
-                    dir = there;
-                    place = branch.clone();
-                }
-                send_to = Some(session.0);
-            }
-            RunIn::NewTerminal => {}
-        }
-        let owner = self.task_owner(&key.folder);
-        let Some(pane) = self.open_task_terminal(&command, &owner, dir.clone(), window, cx) else {
-            return;
-        };
-        let run = self.tasks.runs.start(NewRun {
-            task: key.clone(),
-            name,
-            command,
-            place,
-            dir,
-            terminal: pane.read(cx).terminal.id().0,
-            send_to,
-        });
-        cx.observe(&pane, move |this, pane, cx| {
-            this.task_pane_changed(run, &pane, cx)
-        })
-        .detach();
-        self.start_task_tick(cx);
-        cx.notify();
-    }
-
     /// The task's terminal drew something: when its program has ended, the
     /// run ends, the terminal says how, and a failure goes to the session
     /// the user chose before the run.
-    fn task_pane_changed(
+    pub(crate) fn task_pane_changed(
         &mut self,
         run: RunId,
         pane: &Entity<TerminalPane>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(exit) = pane.read(cx).terminal.exit() else {
@@ -587,6 +530,7 @@ impl Shell {
             pane.task_end = state.end_line();
             cx.notify();
         });
+        self.chain_ended(run, state, window, cx);
         cx.notify();
         let (RunState::Failed { code, .. }, Some(run)) = (state, self.tasks.runs.get(run)) else {
             return;
@@ -624,6 +568,11 @@ impl Shell {
     /// Stop: interrupts the task, and kills it when it has not ended five
     /// seconds later (FR-009).
     pub(crate) fn stop_run(&mut self, id: RunId, cx: &mut Context<Self>) {
+        // It waits for others: those that did not start will not.
+        if (self.tasks.runs.get(id)).is_some_and(|run| run.state == RunState::Waiting) {
+            self.stop_chain(id, cx);
+            return;
+        }
         let Some(pane) = self
             .tasks
             .runs
@@ -712,7 +661,7 @@ impl Shell {
     }
 
     /// Repaints the view once a second while a task runs, for its time.
-    fn start_task_tick(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_task_tick(&mut self, cx: &mut Context<Self>) {
         if self.tasks.tick.is_some() {
             return;
         }
@@ -847,7 +796,8 @@ impl Shell {
         for folder in &self.tasks.folders {
             let name = folder_name(self, &folder.root);
             for source in &folder.sources {
-                for task in &source.tasks {
+                let can_run = |t: &&TaskDef| !t.is_hidden() && t.disabled().is_none();
+                for task in source.tasks.iter().filter(can_run) {
                     let key = TaskKey::of(&folder.root, source, task);
                     commands.push((
                         [

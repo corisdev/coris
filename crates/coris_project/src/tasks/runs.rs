@@ -14,10 +14,21 @@ pub struct RunId(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
+    /// For a task it needs.
+    Waiting,
     Running,
-    Passed { secs: u64 },
-    Failed { code: i32, secs: u64 },
-    Stopped { secs: u64 },
+    Passed {
+        secs: u64,
+    },
+    Failed {
+        code: i32,
+        secs: u64,
+    },
+    Stopped {
+        secs: u64,
+    },
+    /// A task it needs failed; [`TaskRun::note`] says which.
+    NotRun,
 }
 
 /// "8s", "1m 12s", "1h 2m".
@@ -34,6 +45,14 @@ impl RunState {
         self == Self::Running
     }
 
+    /// It ran, and has ended.
+    pub fn ended(self) -> bool {
+        matches!(
+            self,
+            Self::Passed { .. } | Self::Failed { .. } | Self::Stopped { .. }
+        )
+    }
+
     /// The text at the right of the run's row; a running run shows the time
     /// since `started`.
     pub fn text(self, now: Instant, started: Instant) -> String {
@@ -42,13 +61,15 @@ impl RunState {
             Self::Passed { secs } => format!("\u{2713} {}", duration_text(secs)),
             Self::Failed { code, .. } => format!("exit {code}"),
             Self::Stopped { .. } => "stopped".into(),
+            Self::Waiting => "waiting".into(),
+            Self::NotRun => "not run".into(),
         }
     }
 
     /// The last line of the task's terminal once it has ended.
     pub fn end_line(self) -> Option<String> {
         match self {
-            Self::Running => None,
+            Self::Waiting | Self::Running | Self::NotRun => None,
             Self::Passed { secs } => Some(format!("Task finished in {}", duration_text(secs))),
             Self::Failed { code, secs } => Some(format!(
                 "Task failed with exit code {code} after {}",
@@ -69,6 +90,8 @@ pub struct TaskRun {
     /// The folder's name, or the branch of the worktree it ran in.
     pub place: String,
     pub dir: PathBuf,
+    /// The folder or worktree it ran for, whose files its problems are in.
+    pub root: PathBuf,
     /// The terminal it ran in, until that terminal is closed.
     pub terminal: Option<u64>,
     pub started: Instant,
@@ -77,6 +100,8 @@ pub struct TaskRun {
     pub send_to: Option<String>,
     /// The end of the output of a failed run.
     pub output: Option<String>,
+    /// More about its state: "Not run: db failed".
+    pub note: Option<String>,
     stop_requested: bool,
 }
 
@@ -88,7 +113,9 @@ pub struct NewRun {
     pub command: String,
     pub place: String,
     pub dir: PathBuf,
-    pub terminal: u64,
+    pub root: PathBuf,
+    /// `None` for a run that waits for others.
+    pub terminal: Option<u64>,
     pub send_to: Option<String>,
 }
 
@@ -136,15 +163,52 @@ impl RunList {
                 command: run.command,
                 place: run.place,
                 dir: run.dir,
-                terminal: Some(run.terminal),
+                root: run.root,
+                terminal: run.terminal,
                 started: Instant::now(),
-                state: RunState::Running,
+                state: match run.terminal {
+                    Some(_) => RunState::Running,
+                    None => RunState::Waiting,
+                },
                 send_to: run.send_to,
                 output: None,
+                note: None,
                 stop_requested: false,
             },
         );
         id
+    }
+
+    /// A run that waited starts, in `terminal` when it has a command.
+    pub fn started(&mut self, id: RunId, terminal: Option<u64>) {
+        if let Some(run) = self.waiting(id) {
+            run.terminal = terminal;
+            run.started = Instant::now();
+            run.state = RunState::Running;
+        }
+    }
+
+    /// A run that waited will not start: `why`, or the user stopped it.
+    pub fn not_run(&mut self, id: RunId, why: Option<&str>) {
+        if let Some(run) = self.waiting(id) {
+            run.note = why.map(|why| format!("Not run: {why}"));
+            run.state = match why {
+                Some(_) => RunState::NotRun,
+                None => RunState::Stopped { secs: 0 },
+            };
+            self.trim();
+        }
+    }
+
+    /// Something its row should say beside its state.
+    pub fn noted(&mut self, id: RunId, note: &str) {
+        if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+            run.note = Some(note.to_owned());
+        }
+    }
+
+    fn waiting(&mut self, id: RunId) -> Option<&mut TaskRun> {
+        (self.runs.iter_mut()).find(|r| r.id == id && r.state == RunState::Waiting)
     }
 
     /// The user pressed Stop: however the run ends, it was stopped.
@@ -204,7 +268,7 @@ impl RunList {
     fn trim(&mut self) {
         let mut finished = 0;
         self.runs.retain(|run| {
-            if run.state.is_running() {
+            if matches!(run.state, RunState::Running | RunState::Waiting) {
                 return true;
             }
             finished += 1;
@@ -239,7 +303,8 @@ mod tests {
             command: format!("cargo {name}"),
             place: "api".into(),
             dir: "/w/api".into(),
-            terminal,
+            root: "/w/api".into(),
+            terminal: Some(terminal),
             send_to: None,
         }
     }
@@ -322,6 +387,37 @@ mod tests {
             RunState::Stopped { .. }
         ));
         assert!(list.of_terminal(2).is_none());
+    }
+
+    #[test]
+    fn a_run_that_waits_starts_later_or_says_why_not() {
+        let mut list = RunList::default();
+        let wait = |list: &mut RunList, name: &str| {
+            let mut run = new_run(name, 0);
+            run.terminal = None;
+            list.start(run)
+        };
+        let (a, b, c) = (
+            wait(&mut list, "a"),
+            wait(&mut list, "b"),
+            wait(&mut list, "c"),
+        );
+        assert_eq!(list.running().count(), 0);
+        // Not ended by an exit that is not its own.
+        assert_eq!(list.finish(a, Some(0), None), None);
+        list.started(a, Some(4));
+        assert_eq!(list.of_terminal(4).unwrap().id, a);
+        assert!(list.finish(a, Some(1), None).is_some());
+        list.not_run(b, Some("a failed"));
+        assert_eq!(list.get(b).unwrap().state, RunState::NotRun);
+        assert_eq!(
+            list.get(b).unwrap().note.as_deref(),
+            Some("Not run: a failed")
+        );
+        list.not_run(c, None);
+        assert_eq!(list.get(c).unwrap().state, RunState::Stopped { secs: 0 });
+        list.started(c, Some(5));
+        assert!(list.of_terminal(5).is_none());
     }
 
     #[test]

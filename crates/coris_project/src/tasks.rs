@@ -5,17 +5,22 @@
 //! task are tracked in [`runs`].
 
 mod cargo;
+mod chain;
+mod fill;
 mod just;
 mod make;
 mod more;
 mod npm;
 pub mod runs;
 mod tool;
+mod vscode;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub use cargo::cargo_tasks;
+pub use chain::{Chain, Ended, Next, Step};
+pub use fill::{Environment, Launch, OpenFile, Values};
 pub use just::just_tasks;
 pub use make::make_tasks;
 pub use more::{
@@ -27,12 +32,15 @@ pub use runs::{NewRun, RunId, RunList, RunState, TaskRun, dir_in_worktree};
 pub use tool::{
     TOOL_LIMIT, ToolError, compose_running, gradle_output, list_with_tool, mix_output, rake_output,
 };
+pub use vscode::{Custom, Input, InputKind, TASKS_JSON, vscode_tasks};
 
 /// Separates a folder root from a source file in a collapsed-row key.
 pub const KEY_SEPARATOR: char = '\u{1f}';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceKind {
+    /// `.vscode/tasks.json`.
+    Vscode,
     Cargo,
     Npm,
     Just,
@@ -53,6 +61,7 @@ impl SourceKind {
     /// The name on the source's row.
     pub fn label(self) -> &'static str {
         match self {
+            Self::Vscode => "Tasks",
             Self::Cargo => "Cargo",
             Self::Npm => "npm scripts",
             Self::Just => "justfile",
@@ -78,6 +87,7 @@ impl SourceKind {
     /// The program that runs the source's tasks.
     pub fn tool(self) -> &'static str {
         match self {
+            Self::Vscode => "code",
             Self::Cargo => "cargo",
             Self::Npm => "npm",
             Self::Just => "just",
@@ -110,6 +120,8 @@ pub struct TaskDef {
     pub dimmed: bool,
     /// Confirmed in a dialog before it runs.
     pub asks_first: bool,
+    /// What `tasks.json` says beyond this; `None` for the other sources.
+    pub custom: Option<Box<Custom>>,
 }
 
 impl TaskDef {
@@ -122,6 +134,7 @@ impl TaskDef {
             line: 1,
             dimmed: false,
             asks_first: false,
+            custom: None,
         }
     }
 }
@@ -293,6 +306,16 @@ pub fn list_folder(root: &Path, cached: &[CachedSource]) -> FolderTasks {
         language.get_or_insert(lang);
     };
 
+    let file: PathBuf = [root]
+        .into_iter()
+        .chain(TASKS_JSON.map(Path::new))
+        .collect();
+    if file.is_file() {
+        let tasks = read(&file).and_then(|text| vscode_tasks(&text, root));
+        let mut listed = source(SourceKind::Vscode, file, root, tasks);
+        listed.detail = TASKS_JSON.join("/");
+        sources.push(listed);
+    }
     if let Some(file) = first_file(root, &["Cargo.toml"]) {
         let config = first_file(&root.join(".cargo"), &["config.toml", "config"])
             .and_then(|p| std::fs::read_to_string(p).ok());
@@ -468,9 +491,10 @@ pub fn tree_rows(
     let needle = filter.trim().to_lowercase();
     let filtering = !needle.is_empty();
     let keeps = |task: &TaskDef| {
-        !filtering
-            || task.name.to_lowercase().contains(&needle)
-            || task.shown.to_lowercase().contains(&needle)
+        !task.is_hidden()
+            && (!filtering
+                || task.name.to_lowercase().contains(&needle)
+                || task.shown.to_lowercase().contains(&needle))
     };
     let mut rows = Vec::new();
     for (f, folder) in folders.iter().enumerate() {
@@ -597,6 +621,36 @@ pub(crate) mod tests {
         assert!(!SourceKind::Cargo.tool_listed());
         assert!(SourceKind::Gradle.tool_listed());
         assert_eq!(SourceKind::Maven.tool(), "mvn");
+    }
+
+    #[test]
+    fn tasks_json_comes_first_and_its_hidden_tasks_have_no_row() {
+        let dir = tempfile::tempdir().unwrap();
+        rust_folder(dir.path());
+        write(
+            dir.path(),
+            ".vscode/tasks.json",
+            r#"{ "tasks": [{ "label": "a", "command": "x", "hide": true }, { "label": "b", "command": "y" }] }"#,
+        );
+        let folders = [list_folder(dir.path(), &[])];
+        let own = &folders[0].sources[0];
+        assert_eq!(
+            (own.label.as_str(), own.detail.as_str()),
+            ("Tasks", ".vscode/tasks.json")
+        );
+        assert_eq!(names(own), ["a", "b"]);
+        assert_eq!(folders[0].language, Some("Rust"));
+        let shown = |filter: &str| {
+            let rows = tree_rows(&folders, &BTreeSet::new(), filter);
+            (rows.iter())
+                .filter(|r| matches!(r, TaskRow::Task { source: 0, .. }))
+                .count()
+        };
+        assert_eq!((shown(""), shown("a")), (1, 0));
+
+        write(dir.path(), ".vscode/tasks.json", "{ \"tasks\": [");
+        let broken = &list_folder(dir.path(), &[]).sources[0];
+        assert!(matches!(broken.state, SourceState::Unreadable { .. }));
     }
 
     #[test]
@@ -805,7 +859,8 @@ pub(crate) mod tests {
             command: "cargo test".into(),
             place: "api".into(),
             dir: folders[0].root.clone(),
-            terminal: 1,
+            root: folders[0].root.clone(),
+            terminal: Some(1),
             send_to: None,
         });
         let rows = recent_rows(&runs, &[test, build.clone(), gone], &folders);

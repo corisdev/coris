@@ -23,7 +23,7 @@ fn write(root: &Path, rel: &str, text: &str) {
 fn listing_every_source_runs_nothing() {
     if let Some(folder) = std::env::var_os(CHILD) {
         let listed = list_folder(Path::new(&folder), &[]);
-        assert_eq!(listed.sources.len(), 14);
+        assert_eq!(listed.sources.len(), 15);
         for source in &listed.sources {
             // A source only its tool can list waits for Refresh.
             if source.kind.tool_listed() {
@@ -74,6 +74,12 @@ fn listing_every_source_runs_nothing() {
         &folder,
         "Cargo.toml",
         "[package]\nname = \"api\"\n\n[[bin]]\nname = \"seed\"\n",
+    );
+    write(
+        &folder,
+        ".vscode/tasks.json",
+        r#"{ "tasks": [{ "label": "up", "type": "shell", "command": "touch ran",
+            "runOptions": { "runOn": "folderOpen" } }] }"#,
     );
     write(&folder, "build.rs", "fn main() { panic!() }\n");
     write(&folder, "src/main.rs", "fn main() {}\n");

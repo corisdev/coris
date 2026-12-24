@@ -1,0 +1,10 @@
+[0m[0m
+[0m[4m/work/es/a.mjs[24m[0m
+[0m  [2m1:7[22m  [31merror[39m    'a' is assigned a value but never used  [2mno-unused-vars[22m[0m
+[0m  [2m2:1[22m  [33mwarning[39m  'foo' is not defined                    [2mno-undef[22m[0m
+[0m[0m
+[0m[4m/work/es/b.mjs[24m[0m
+[0m  [2m1:5[22m  [31merror[39m  'b' is defined but never used  [2mno-unused-vars[22m[0m
+[0m[0m
+[0m[31m[1m✖ 3 problems (2 errors, 1 warning)[22m[39m[0m
+[0m[31m[1m[22m[39m[0m

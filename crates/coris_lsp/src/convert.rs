@@ -102,7 +102,7 @@ pub(crate) fn diagnostic(
             NumberOrString::Number(n) => n.to_string(),
             NumberOrString::String(s) => s,
         }),
-        server: server.clone(),
+        server: Some(server.clone()),
         raw,
     }
 }

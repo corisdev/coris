@@ -95,7 +95,10 @@ mod subagents;
 mod syntax;
 mod syntax_tokens;
 mod tab_menu;
+mod task_launch;
 mod task_output;
+mod task_problems;
+mod task_prompt;
 mod tasking;
 mod tasks_panel;
 mod terminal_commands;
@@ -676,6 +679,8 @@ pub struct Shell {
     /// draws the windows with another one while open.
     appearance: coris_settings::AppearanceSettings,
     theme_picker: Option<Entity<theme_picker::ThemePicker>>,
+    /// What a task asks before it runs (`076`), while open.
+    task_prompt: Option<Entity<task_prompt::TaskPrompt>>,
     /// The PROBLEMS panel is open under the editor (`019` US3).
     problems: Option<problems::Problems>,
     /// The welcome screen's state (`009`).
@@ -952,6 +957,7 @@ impl Shell {
             lsp: Self::init_lsp(cx),
             appearance: Default::default(),
             theme_picker: None,
+            task_prompt: None,
             lsp_panel: None,
             lsp_collapsed: Default::default(),
             problems: None,
@@ -1661,6 +1667,7 @@ impl Render for Shell {
             }))
             .children(self.picker_overlay(cx))
             .children(self.theme_picker_overlay(cx))
+            .children(self.task_prompt_overlay(cx))
             .children(self.palette_overlay(cx))
             .children(self.lsp_panel_overlay(window, cx))
             .child(self.toast_layer(window, cx))

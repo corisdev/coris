@@ -12,6 +12,7 @@ mod links;
 mod process;
 mod screen;
 mod shell;
+mod tap;
 mod text;
 
 use std::collections::BTreeMap;
@@ -43,6 +44,7 @@ pub use screen::{
 pub use shell::{
     ShellProbe, is_executable, login_environment, login_path, resolve_shell, terminal_env,
 };
+pub use tap::{Output, OutputReader, OutputTap, output_tap};
 pub use text::{Span, plain_tail};
 
 use process::{Listener, Notify};
@@ -95,6 +97,8 @@ pub struct SpawnCommand {
     /// A shell the user types in, not a program or a task: commands may be
     /// typed at its prompt ([`Terminal::at_prompt`]).
     pub shell: bool,
+    /// Gets a copy of all the program prints ([`output_tap`], `076`).
+    pub tap: Option<OutputTap>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,7 +269,8 @@ impl Terminal {
             let term = term.clone();
             let notify = notify.clone();
             let held = held.clone();
-            std::thread::spawn(move || process::reader(reader, term, held, notify, reading));
+            let tap = cmd.tap;
+            std::thread::spawn(move || process::reader(reader, term, held, tap, notify, reading));
         }
         std::thread::spawn(move || process::writer(sink, rx));
         {

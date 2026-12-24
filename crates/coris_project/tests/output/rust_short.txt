@@ -1,0 +1,4 @@
+   Compiling demo v0.1.0 (/work/rs)
+src/main.rs:3:9: warning: unused variable: `unused`: help: if this is intentional, prefix it with an underscore: `_unused`
+warning: `demo` (bin "demo") generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.31s

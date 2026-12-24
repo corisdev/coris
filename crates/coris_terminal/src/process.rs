@@ -13,7 +13,7 @@ use alacritty_terminal::vte::ansi::{Processor, Rgb as VteRgb};
 use portable_pty::Child;
 
 use crate::screen::Palette;
-use crate::{ExitState, TerminalSize, find};
+use crate::{ExitState, OutputTap, TerminalSize, find};
 
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
 
@@ -69,12 +69,13 @@ impl EventListener for Listener {
     }
 }
 
-/// Reads the PTY, feeds the emulator, and tells the view. `_reading` closes
-/// when all output is read.
+/// Reads the PTY, copies it to `tap`, feeds the emulator, and tells the view.
+/// `_reading` closes when all output is read.
 pub(crate) fn reader(
     mut source: Box<dyn Read + Send>,
     term: Arc<FairMutex<Term<Listener>>>,
     held: Arc<AtomicBool>,
+    tap: Option<OutputTap>,
     notify: Notify,
     _reading: Sender<()>,
 ) {
@@ -84,6 +85,9 @@ pub(crate) fn reader(
         match source.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                if let Some(tap) = &tap {
+                    tap.push(&buf[..n]);
+                }
                 {
                     let mut term = term.lock();
                     let held = held.load(Ordering::Relaxed);
@@ -95,6 +99,7 @@ pub(crate) fn reader(
             }
         }
     }
+    drop(tap);
     notify();
 }
 

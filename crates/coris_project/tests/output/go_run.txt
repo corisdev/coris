@@ -1,0 +1,2 @@
+main.go:7: hello
+%!d(string=a)

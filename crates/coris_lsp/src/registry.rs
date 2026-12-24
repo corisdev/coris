@@ -23,7 +23,7 @@ use crate::change::{ApplyReply, Change, ChangeError, Raw, Refused, Snapshot};
 use crate::completion::{CompletionItem, CompletionList, Resolved};
 use crate::convert::{self, path_to_uri};
 use crate::defs::{Package, Program, ServerDef, servers_for};
-use crate::diagnostics::{Diagnostic, Store};
+use crate::diagnostics::{Diagnostic, Reported, Store};
 use crate::document::{Document, Edit, diff, reduce};
 use crate::install;
 use crate::plan::FolderPlan;
@@ -689,6 +689,7 @@ impl Registry {
             );
             doc
         };
+        self.store.opened(path, text);
         for slot in self.serving(path) {
             if let Some(server) = &slot.server {
                 server.open(path, doc.clone(), &slot.def.language_id_for(path));
@@ -811,6 +812,54 @@ impl Registry {
 
     pub fn counts(&self, folder: &Path) -> (usize, usize) {
         self.store.counts(folder)
+    }
+
+    // --- Problems of tasks (`076`) -------------------------------------
+
+    /// A run of `task` starts in `root`, a folder or a worktree of `folder`;
+    /// `name` is shown as the source of its problems.
+    pub fn begin_run(&mut self, id: u64, task: &str, name: &str, folder: &Path, root: &Path) {
+        self.store.begin_run(id, task, name, folder, root);
+    }
+
+    /// Run `id` reported `found`; with `replace` that is all of it.
+    pub fn report(&mut self, id: u64, found: &[Reported], replace: bool) {
+        let docs = self.docs.lock().expect("docs lock");
+        let text = |path: &Path| {
+            let doc = docs.get(path)?.doc.lock().expect("document lock");
+            Some(doc.text().to_owned())
+        };
+        self.store.report(id, found, replace, text);
+    }
+
+    pub fn report_more(&mut self, id: u64) {
+        self.store.report_more(id);
+    }
+
+    pub fn has_more(&self, root: &Path) -> bool {
+        self.store.has_more(root)
+    }
+
+    pub fn run_count(&self, id: u64) -> usize {
+        self.store.run_count(id)
+    }
+
+    pub fn task_count(&self, root: &Path) -> usize {
+        self.store.task_count(root)
+    }
+
+    pub fn clear_reported(&mut self, root: &Path) {
+        self.store.clear_reported(root);
+    }
+
+    /// Forgets the runs of folders `keep` does not name.
+    pub fn keep_folders(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.store.keep_folders(keep);
+    }
+
+    /// The folder or worktree of a run that `path` belongs to.
+    pub fn run_root_of(&self, path: &Path) -> Option<&Path> {
+        self.store.root_of(path)
     }
 
     // --- Requests ------------------------------------------------------
@@ -1118,7 +1167,10 @@ impl Registry {
             {
                 continue;
             }
-            let theirs: Vec<&Diagnostic> = problems.iter().filter(|d| d.server == key).collect();
+            let theirs: Vec<&Diagnostic> = problems
+                .iter()
+                .filter(|d| d.server.as_ref() == Some(&key))
+                .collect();
             let touches = |d: &&&Diagnostic, r: &Range<usize>| {
                 d.range.start <= r.end && r.start <= d.range.end
             };

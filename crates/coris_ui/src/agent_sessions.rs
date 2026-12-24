@@ -5158,6 +5158,7 @@ impl crate::Shell {
             // own variables go on top (FR-003).
             env: definition.env.clone(),
             shell: false,
+            tap: None,
         };
         let (command, resume) = match launch {
             coris_agent::CliLaunch::Unchanged => return false,
@@ -5274,6 +5275,7 @@ impl crate::Shell {
             cwd: Some(session.info.workdir.dir().to_path_buf()),
             env,
             shell: false,
+            tap: None,
         };
         let id = id.clone();
         if let Some(pane) = self.open_terminal_with(command, window, cx)
@@ -5325,6 +5327,7 @@ impl crate::Shell {
             cwd: Some(session.info.workdir.dir().to_path_buf()),
             env,
             shell: false,
+            tap: None,
         };
         self.open_terminal_with(command, window, cx);
     }

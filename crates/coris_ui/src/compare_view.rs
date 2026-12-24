@@ -146,7 +146,7 @@ impl Shell {
             .runs
             .runs()
             .iter()
-            .filter(|r| r.dir.starts_with(worktree) && !r.state.is_running())
+            .filter(|r| r.dir.starts_with(worktree) && r.state.ended())
             .filter(|r| attempts::is_test_command(&r.command) || r.name.contains("test"))
             .map(|r| {
                 let ago = instant_now.saturating_duration_since(r.started).as_millis() as u64;
@@ -154,7 +154,9 @@ impl Shell {
                     coris_project::tasks::RunState::Passed { secs }
                     | coris_project::tasks::RunState::Failed { secs, .. }
                     | coris_project::tasks::RunState::Stopped { secs } => secs,
-                    coris_project::tasks::RunState::Running => 0,
+                    coris_project::tasks::RunState::Running
+                    | coris_project::tasks::RunState::Waiting
+                    | coris_project::tasks::RunState::NotRun => 0,
                 };
                 let passed = matches!(r.state, coris_project::tasks::RunState::Passed { .. });
                 let result = r

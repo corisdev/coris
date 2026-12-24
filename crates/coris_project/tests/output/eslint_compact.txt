@@ -1,0 +1,5 @@
+/work/es/a.mjs: line 1, col 7, Error - 'a' is assigned a value but never used. (no-unused-vars)
+/work/es/a.mjs: line 2, col 1, Warning - 'foo' is not defined. (no-undef)
+/work/es/b.mjs: line 1, col 5, Error - 'b' is defined but never used. (no-unused-vars)
+
+3 problems

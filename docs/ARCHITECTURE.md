@@ -31,10 +31,10 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`) and the items of the editor's context menu (`editor_menu`, `084`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the list of what a search found (`results`) and replacing it in files, with its Undo (`replace`, `072`); writing a change over several files, all or none (`change`), and the indentation a file uses (`indent`, `075`); the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, and the runs of a task (`tasks`, `033`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
-| `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics, requests (hover, definition, references, completion, symbols, rename, formatting, parameter hints), a server's quick fixes (`actions`), its changes to files in Coris's own terms (`change`), the text and places of a completion (`snippet`) and a call's signatures (`signature`, `075`), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the list of what a search found (`results`) and replacing it in files, with its Undo (`replace`, `072`); writing a change over several files, all or none (`change`), and the indentation a file uses (`indent`, `075`); the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, `.vscode/tasks.json` among them with its variables, inputs and dependent tasks, and the runs of a task (`tasks`, `033`, `076`); the problems in a task's output (`problems`, `076`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
+| `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics and beside them the problems tasks reported (`076`), requests (hover, definition, references, completion, symbols, rename, formatting, parameter hints), a server's quick fixes (`actions`), its changes to files in Coris's own terms (`change`), the text and places of a completion (`snippet`) and a call's signatures (`signature`, `075`), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
-| `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`); a screen without a program, for the output of background tasks (`Terminal::output`, `073`). | no |
+| `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`); a screen without a program, for the output of background tasks (`Terminal::output`, `073`); a copy of a program's output for whoever reads it beside the screen (`tap`, `076`). | no |
 | `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), background tasks with their output and what a question names of them (`tasks`, `073`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`), the agent's plans: which choice is the most careful, their parts, what changed between two and the comments on them (`plan`, `069`). | no |
 
 ## Dependencies
@@ -46,7 +46,7 @@ added by the milestone that first uses it.
 | Area | Crate | Status |
 |---|---|---|
 | UI | `gpui-kit` 0.13 (pins and re-exports GPUI, `gpui-base`, `gpui-component`) | in use |
-| Settings, files | `serde`, `serde_json` (with `preserve_order`); `jsonc-parser` 0.34 with `cst` and `serde`, only inside `coris_settings` (reads settings files with comments and trailing commas, and changes one key keeping the rest of the file) and `coris_project::tasks` (reads `package.json`, `composer.json`, `deno.json(c)`) | in use |
+| Settings, files | `serde`, `serde_json` (with `preserve_order`); `jsonc-parser` 0.34 with `cst` and `serde`, only inside `coris_settings` (reads settings files with comments and trailing commas, and changes one key keeping the rest of the file) and `coris_project::tasks` (reads `package.json`, `composer.json`, `deno.json(c)`, `tasks.json`) | in use |
 | Task sources | `toml` 1 with `preserve_order` (`Cargo.toml`, `.cargo/config.toml`, `pyproject.toml`; already built through GPUI) and `saphyr` 0.4 (`Taskfile.yml`, Compose files), only inside `coris_project::tasks`. `justfile` and `Makefile` are scanned line by line; nothing is evaluated | in use |
 | UI tests | `gpui-kit` feature `test-support`, development only: headless windows for layout and interaction tests in `coris_ui` | in use |
 | File tree | `notify` 9 (non-recursive watches on the directories shown), `ignore` 0.4 (gitignore matching) | in use |
@@ -369,6 +369,13 @@ stopped for the run.
   UTF-8 ranges and moved with edits until the server publishes again.
   Definitions outside every folder open read only and are given to the folder
   whose server answered (`Registry::adopt`).
+- **Problems of tasks (`076`).** The same store keeps what the runs of tasks
+  reported (`Registry::begin_run`, `report`), so PROBLEMS, the marks in the
+  code, F8 and the counts show both kinds, with servers on or off. A run's
+  problems belong to the folder or worktree it ran in and go with the next run
+  of its task, on "Clear Task Problems" or with the folder. One that a server
+  tells too shows once, as the server's. Its range is found when its file
+  opens, and moves with edits from then on.
 - **Changes to files (`075`).** `coris_lsp::change` turns a server's edit into
   byte ranges per file, with the version or disk time they were made for, and
   refuses what creates, moves or deletes files. `coris_project::change` checks
@@ -905,7 +912,8 @@ folder already defines and runs it on the user's click.
   `composer.json`, and finds Terraform directories (up to three levels deep,
   ignored paths skipped). It starts no program: a test lists a folder with
   stub tools on the `PATH` and checks none ran. Source files at a folder's
-  root are listed again 300 ms after the watcher reports a change.
+  root are listed again 300 ms after the watcher reports a change, and so are those in
+  `.cargo` and `.vscode`.
 - **Worktrees.** The linked worktrees the git panel lists after a folder
   follow it in the Tasks view too, each read from its own files and run in
   place, under the trust and the shell setting of the folder.
@@ -923,6 +931,27 @@ folder already defines and runs it on the user's click.
   (`coris_terminal::Terminal::interrupt`, `kill`). The first run in a folder
   that is not trusted asks; a task marked "asks first" (Terraform `apply`)
   is confirmed with its command and directory.
+- **`tasks.json` (`076`).** `tasks::vscode_tasks` reads `.vscode/tasks.json`,
+  the first source of a folder. What Coris cannot do disables a task with the
+  reason; `runOn` is not looked at. `tasks::Values` fills in variables: a
+  value that is not made of plain characters goes to the command in a variable
+  of its environment (`CORIS_TASK_n`), never as text a shell reads, and is
+  refused where the command hands its text to another interpreter (`sh -c`,
+  `ssh`). Rows and messages show the command as the file has it.
+  `coris_ui::task_prompt` asks for inputs; the answers live until the run
+  starts.
+- **Tasks that need others (`076`).** `tasks::Chain` is planned before
+  anything runs, which finds circles and missing tasks, and says after each
+  end what may start and what will not. `coris_ui::task_launch` does so; a
+  terminal that starts later does not take the focus.
+- **Problems (`076`).** Each run's terminal hands a copy of its bytes to a
+  thread (`coris_terminal::output_tap`: 8 MB may wait, more is left out and
+  the run's row says so), where `problems::Reader` reads lines with the
+  task's matcher or, for a task that names none, the strict built-in forms
+  of Rust, TypeScript, ESLint, GCC and Clang, and Go. Matchers have VS Code's
+  format; a pattern the `regex` crate cannot run, which is linear in the
+  text, is refused with the reason on the task's row. Updates reach the
+  window through a channel of 16; the terminal waits for neither.
 - **A failure reaches an agent only on the user's action.** "Run and send
   failures" sends `coris_agent::task_failure_message` (command, exit code,
   place, at most the last 200 lines and 16 KB) to the target session

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use coris_terminal::{
-    ExitState, Group, MIN_COLUMNS, ShellProbe, SpawnCommand, TerminalGroups, TerminalId, folder_of,
-    resolve_shell,
+    ExitState, Group, MIN_COLUMNS, OutputTap, ShellProbe, SpawnCommand, TerminalGroups, TerminalId,
+    folder_of, resolve_shell,
 };
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::resizable::resize_handle;
@@ -228,6 +228,28 @@ pub fn start_folder(roots: &[PathBuf], active_file: Option<&Path>) -> Option<Pat
 
 /// `coris` in the terminal reaches this Coris and `window`, with nothing
 /// installed (`058` research R10).
+/// What a task's terminal runs.
+pub(crate) struct TaskTerminal {
+    pub command: String,
+    pub dir: PathBuf,
+    /// Over the environment of the user's terminals.
+    pub env: Vec<(String, String)>,
+    /// Gets a copy of the output (`076`).
+    pub tap: Option<OutputTap>,
+    /// Opened without showing it.
+    pub behind: bool,
+}
+
+/// What a new terminal tab is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    /// Closes when its shell ends well.
+    Shell,
+    Task,
+    /// A task's that is not shown.
+    Behind,
+}
+
 fn add_command_environment(command: &mut SpawnCommand, window: &Window) {
     let path = command.env.get("PATH").map(Into::into);
     let vars = coris_workspace::command::environment(
@@ -484,24 +506,26 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalPane>> {
-        self.open_terminal_tab(command, false, window, cx)
+        self.open_terminal_tab(command, Tab::Shell, window, cx)
     }
 
-    /// A terminal for a task (`033` FR-008): `command` run by the shell the
-    /// folder's settings name, in `dir`. Its tab stays open when it ends.
+    /// A terminal for a task (`033` FR-008): its command run by the shell the
+    /// folder's settings name, in its directory. Its tab stays open when it ends.
     pub(crate) fn open_task_terminal(
         &mut self,
-        command: &str,
+        task: TaskTerminal,
         folder: &Path,
-        dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalPane>> {
         let settings = self.settings.resolve(Some(folder)).terminal;
         let mut spawn = spawn_command(&settings, &[], None);
-        spawn.args.extend(["-c".to_string(), command.to_string()]);
-        spawn.cwd = Some(dir);
-        self.open_terminal_tab(spawn, true, window, cx)
+        spawn.args.extend(["-c".to_string(), task.command]);
+        spawn.cwd = Some(task.dir);
+        spawn.env.extend(task.env);
+        spawn.tap = task.tap;
+        let kind = if task.behind { Tab::Behind } else { Tab::Task };
+        self.open_terminal_tab(spawn, kind, window, cx)
     }
 
     /// A `[run]` command of a worktree config (`065` US2.3): a task
@@ -520,7 +544,7 @@ impl Shell {
         spawn.args.extend(["-c".to_string(), command.to_string()]);
         spawn.cwd = Some(dir);
         spawn.env.extend(env.iter().cloned());
-        let pane = self.open_terminal_tab(spawn, true, window, cx)?;
+        let pane = self.open_terminal_tab(spawn, Tab::Task, window, cx)?;
         let id = pane.read(cx).terminal.id();
         if let Some(tab) = self.terminals.tabs.iter_mut().find(|t| t.id == id) {
             tab.label = "Run".into();
@@ -532,11 +556,15 @@ impl Shell {
     fn open_terminal_tab(
         &mut self,
         command: SpawnCommand,
-        task: bool,
+        kind: Tab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalPane>> {
-        self.select_center(CenterTab::Terminal, cx);
+        // Nothing moves under the user for a task that starts by itself.
+        let show = kind != Tab::Behind;
+        if show {
+            self.select_center(CenterTab::Terminal, cx);
+        }
         self.terminals.started_once = true;
         let mut command = command;
         add_command_environment(&mut command, window);
@@ -555,7 +583,7 @@ impl Shell {
             let p = pane.read(cx);
             (p.terminal.id(), p.terminal.foreground().name)
         };
-        if !task {
+        if kind == Tab::Shell {
             cx.observe(&pane, move |this, pane, cx| {
                 // A shell that ended cleanly closes its terminal.
                 if pane.read(cx).terminal.exit() == Some(ExitState::Code(0)) {
@@ -569,7 +597,9 @@ impl Shell {
             PaneEvent::Split => this.split_terminal(window, cx),
         })
         .detach();
-        TerminalPane::focus_pane(&pane, window, cx);
+        if show {
+            TerminalPane::focus_pane(&pane, window, cx);
+        }
         self.terminals.tabs.push(TerminalTab {
             pane: pane.clone(),
             id,
@@ -583,8 +613,10 @@ impl Shell {
         });
         self.terminals.groups.open(id);
         self.terminals.notice = None;
-        self.terminals.activate(id);
-        self.terminals.show_chip(id);
+        if show || self.terminals.active.is_none() {
+            self.terminals.activate(id);
+            self.terminals.show_chip(id);
+        }
         self.start_polling(window, cx);
         cx.notify();
         Some(pane)
@@ -647,7 +679,7 @@ impl Shell {
         {
             self.agents.update(cx, |a, cx| a.release_cli(&session, cx));
         }
-        self.tasks.runs.terminal_closed(id.0);
+        self.task_terminal_closed(id.0, cx);
         let grouped = self.terminals.groups.neighbour(id, true).is_some();
         let next = self.terminals.groups.close(id);
         if self.terminals.active == Some(id) {
@@ -1875,7 +1907,14 @@ pub(crate) mod tests {
         let o = start(cx);
         let proj = o.proj();
         act(cx, &o, |s, window, cx| {
-            s.open_task_terminal("cat", &proj, proj.clone(), window, cx);
+            let task = TaskTerminal {
+                command: "cat".into(),
+                dir: proj.clone(),
+                env: Vec::new(),
+                tap: None,
+                behind: false,
+            };
+            s.open_task_terminal(task, &proj, window, cx);
         });
         let layout = |cx: &mut TestAppContext| {
             cx.update(|cx| {

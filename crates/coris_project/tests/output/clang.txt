@@ -1,0 +1,12 @@
+[1ma.c:4:3: [0m[0;1;31merror: [0m[1muse of undeclared identifier 'y'[0m
+    4 |   y = [0;32m1[0m;[0m
+      | [0;1;32m  ^
+[0m[1ma.c:5:18: [0m[0;1;35mwarning: [0m[1mformat specifies type 'char *' but the argument has type 'int' [-Wformat][0m
+    5 |   printf([0;32m"%s\n"[0m, [0;32m1[0m);[0m
+      | [0;1;32m          ~~     ^
+[0m      | [0;32m          %d
+[0m1 warning and 1 error generated.
+[1mb.c:1:10: [0m[0;1;31mfatal error: [0m[1m'nope.h' file not found[0m
+    1 | #include [0;32m"nope.h"[0m
+      | [0;1;32m         ^~~~~~~~
+[0m1 error generated.

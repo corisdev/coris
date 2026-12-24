@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use coris_terminal::{
     ExitState, Mods, Palette, Point, Rgb, Screen, SelectKind, SpawnCommand, Terminal,
-    TerminalError, TerminalSize, folder_of,
+    TerminalError, TerminalSize, folder_of, output_tap,
 };
 
 fn palette() -> Palette {
@@ -727,4 +727,36 @@ fn a_new_palette_recolours_the_screen_and_the_answers() {
     assert_eq!(t.screen().rows[0][0].fg, Rgb::new(1, 2, 3));
     t.write(b"x");
     wait_text(&t, "rgb:1111/2222/3333");
+}
+
+#[test]
+fn a_tap_gets_every_byte_whatever_the_screen_keeps() {
+    let (tap, reader) = output_tap();
+    let mut command = cmd(
+        "/bin/sh",
+        &[
+            "-c",
+            "i=0; while [ $i -lt 12000 ]; do echo line $i; i=$((i+1)); done",
+        ],
+    );
+    command.tap = Some(tap);
+    let t = spawn(command);
+    let mut bytes = Vec::new();
+    while let Some(output) = reader.read() {
+        assert!(!output.gap);
+        bytes.extend(output.bytes);
+    }
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(text.lines().count(), 12_000, "more than the history holds");
+    assert!(text.starts_with("line 0\r\n") && text.ends_with("line 11999\r\n"));
+    drop(t);
+}
+
+#[test]
+fn a_tap_ends_when_the_program_does_not_start() {
+    let (tap, reader) = output_tap();
+    let mut command = cmd("/nowhere/program", &[]);
+    command.tap = Some(tap);
+    assert!(Terminal::spawn(command, TerminalSize::default(), palette(), Arc::new(|| {})).is_err());
+    assert_eq!(reader.read(), None);
 }

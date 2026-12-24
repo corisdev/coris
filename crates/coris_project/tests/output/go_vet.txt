@@ -1,0 +1,1 @@
+main.go:8:14: fmt.Printf format %d has arg "a" of wrong type string

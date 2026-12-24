@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use coris_project::tasks::{
-    FolderTasks, RecentRow, RunList, RunState, SourceState, TOOL_LIMIT, TaskDef, TaskKey, TaskRow,
-    TaskRun, TaskSource, find_task, folder_key, recent_rows, source_key, tree_rows,
+    FolderTasks, RecentRow, RunId, RunList, RunState, SourceState, TOOL_LIMIT, TaskDef, TaskKey,
+    TaskRow, TaskRun, TaskSource, find_task, folder_key, recent_rows, source_key, tree_rows,
 };
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -28,6 +28,7 @@ use gpui_kit::{
 
 use crate::graph_view::menu_item;
 use crate::icons::{Codicon, codicon};
+use crate::task_launch::RunningChain;
 use crate::tasking::RunIn;
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, spinning};
@@ -43,6 +44,8 @@ pub struct Tasks {
     /// One entry per available workspace folder, in the workspace's order.
     pub(crate) folders: Vec<FolderTasks>,
     pub(crate) runs: RunList,
+    /// The runs that wait for others (`076` US3).
+    pub(crate) chains: Vec<RunningChain>,
     /// Folder and source rows the user collapsed.
     pub(crate) collapsed: BTreeSet<String>,
     pub(crate) pins: Vec<TaskKey>,
@@ -82,6 +85,7 @@ impl Tasks {
         Self {
             folders: Vec::new(),
             runs: RunList::default(),
+            chains: Vec::new(),
             collapsed: BTreeSet::new(),
             pins: Vec::new(),
             filter: None,
@@ -235,7 +239,14 @@ fn source_note(tasks: &Tasks, source: &TaskSource) -> Option<(String, Option<Str
             Some((format!("{up} of {} up", source.tasks.len()), None))
         }
         SourceState::Unreadable { reason } => Some((
-            format!("Could not read {}", source.detail),
+            format!(
+                "Could not read {}",
+                source
+                    .file
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            ),
             Some(reason.clone()),
         )),
         SourceState::NeedsRefresh => Some(("Press Refresh to list".into(), None)),
@@ -250,13 +261,19 @@ fn source_note(tasks: &Tasks, source: &TaskSource) -> Option<(String, Option<Str
 fn task_actions(
     shell: &Shell,
     key: &TaskKey,
+    def: &TaskDef,
     base: &str,
     shown: bool,
     cx: &mut Context<Shell>,
 ) -> Div {
     let folder = folder_name(shell, &key.folder);
     let target = shell.task_target(&key.folder, cx).is_some();
-    let send_tip = if target {
+    let off = def.disabled();
+    let run_tip = off.unwrap_or("Run in terminal (Enter)").to_string();
+    let target = target && off.is_none();
+    let send_tip = if let Some(off) = off {
+        off.to_string()
+    } else if target {
         "Run, and send failures to the session\u{2019}s agent. The output of a failed run is sent without review."
             .to_string()
     } else {
@@ -285,16 +302,18 @@ fn task_actions(
             icon_button(
                 format!("task-run-{base}"),
                 "Run in terminal",
-                "Run in terminal (Enter)",
+                run_tip,
                 Codicon::Play,
                 13.,
                 theme::MUTED,
-                true,
+                off.is_none(),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.run_task(&run_key, RunIn::NewTerminal, window, cx);
-            }))
+            .when(off.is_none(), |this| {
+                this.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.run_task(&run_key, RunIn::NewTerminal, window, cx);
+                }))
+            })
             .test_support(),
         )
         .child(
@@ -345,8 +364,17 @@ fn task_row(
 ) -> AnyElement {
     let base = task_id(shell, &key);
     let selected = shell.tasks.selected.as_ref() == Some(&key);
-    let actions = task_actions(shell, &key, &format!("{prefix}{base}"), selected, cx);
-    let (select_key, label) = (key.clone(), format!("{} {}", def.name, def.shown));
+    let actions = task_actions(shell, &key, def, &format!("{prefix}{base}"), selected, cx);
+    // Why it cannot run stands where its command would.
+    let (text, tip) = match (def.disabled(), def.note()) {
+        (Some(why), _) => (why.to_string(), Some(why.to_string())),
+        (None, Some(note)) => (
+            format!("{} \u{b7} {note}", def.shown),
+            Some(note.to_string()),
+        ),
+        (None, None) => (def.shown.clone(), None),
+    };
+    let (select_key, label) = (key.clone(), format!("{} {text}", def.name));
     row(inset)
         .id(id(format!("task-{prefix}{base}")))
         .group(ROW)
@@ -354,7 +382,9 @@ fn task_row(
         .role(Role::TreeItem)
         .aria_label(label)
         .aria_selected(selected)
-        .when(def.dimmed, |this| this.opacity(0.6))
+        .when(def.dimmed || def.disabled().is_some(), |this| {
+            this.opacity(0.6)
+        })
         .map(|this| {
             if selected {
                 this.bg(color(theme::SELECTED))
@@ -369,7 +399,10 @@ fn task_row(
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child(def.name.clone()),
         )
-        .child(command_text(def.shown.clone(), cx))
+        .child(command_text(text, cx))
+        .when_some(tip, |this, tip| {
+            this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        })
         .child(div().flex_1())
         .child(actions)
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -381,12 +414,66 @@ fn task_row(
         .into_any_element()
 }
 
+fn stop_button(run: RunId, cx: &mut Context<Shell>) -> impl gpui_kit::IntoElement {
+    icon_button(
+        format!("run-stop-{}", run.0),
+        "Stop",
+        "Stop",
+        Codicon::DebugStop,
+        11.,
+        theme::DANGER,
+        true,
+    )
+    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.stop_run(run, cx);
+    }))
+    .test_support()
+}
+
+/// What a run that ran says beside its state.
+fn output_gap(run: &TaskRun) -> Option<SharedString> {
+    let note = run.note.clone().filter(|_| run.state != RunState::NotRun)?;
+    Some(note.into())
+}
+
+/// How many problems the run's output has; a click lists them (`076` US1.6).
+fn problem_number(run: &TaskRun, count: usize, cx: &mut Context<Shell>) -> AnyElement {
+    let text = if count == 1 {
+        "1 problem".to_string()
+    } else {
+        format!("{count} problems")
+    };
+    let root = run.root.clone();
+    div()
+        .id(id(format!("run-problems-{}", run.id.0)))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(text.clone())
+        .text_size(size(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .hover(|style| style.text_color(color(theme::FOREGROUND_BRIGHT)))
+        .child(text)
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.show_run_problems(root.clone(), cx);
+        }))
+        .test_support()
+        .into_any_element()
+}
+
 /// A run under RUNNING AND RECENT.
 fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement {
     let run_id = run.id;
     let n = run.id.0;
-    let state = run.state.text(Instant::now(), run.started);
+    let state = match (&run.note, run.state) {
+        (Some(note), RunState::NotRun) => note.clone(),
+        _ => run.state.text(Instant::now(), run.started),
+    };
     let label = format!("{} {} {state}", run.name, run.place);
+    let count = shell.lsp.read(cx).registry.run_count(n);
+    let mut problems = (count > 0).then(|| problem_number(run, count, cx));
     let status: AnyElement = match run.state {
         RunState::Running => div()
             .flex()
@@ -403,22 +490,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
                     .text_color(color(theme::MUTED))
                     .child(state),
             )
-            .child(
-                icon_button(
-                    format!("run-stop-{n}"),
-                    "Stop",
-                    "Stop",
-                    Codicon::DebugStop,
-                    11.,
-                    theme::DANGER,
-                    true,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.stop_run(run_id, cx);
-                }))
-                .test_support(),
-            )
+            .child(stop_button(run_id, cx))
             .into_any_element(),
         RunState::Failed { .. } => {
             let target = shell.task_target(&run.task.folder, cx).is_some();
@@ -438,6 +510,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
                         .text_color(color(theme::DANGER))
                         .child(state),
                 )
+                .children(problems.take())
                 .child(
                     div()
                         .id(id(format!("run-send-{n}")))
@@ -477,7 +550,16 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
             .text_color(color(theme::SUCCESS))
             .child(state)
             .into_any_element(),
-        RunState::Stopped { .. } => div()
+        // Only the task the user started stops the others.
+        RunState::Waiting if shell.starts_others(run_id) => div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(size(theme::SPACE_5))
+            .child(muted(state))
+            .child(stop_button(run_id, cx))
+            .into_any_element(),
+        RunState::Stopped { .. } | RunState::Waiting | RunState::NotRun => div()
             .flex_shrink_0()
             .text_size(size(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
@@ -485,23 +567,24 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
             .into_any_element(),
     };
     // A run whose terminal was closed can only run again.
-    let again = (run.terminal.is_none() && !run.state.is_running()).then(|| {
-        let key = run.task.clone();
-        icon_button(
-            format!("run-again-{n}"),
-            "Run again",
-            "Run again",
-            Codicon::Play,
-            13.,
-            theme::MUTED,
-            true,
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            this.run_task(&key, RunIn::NewTerminal, window, cx);
-        }))
-        .test_support()
-    });
+    let again = (run.terminal.is_none() && (run.state.ended() || run.state == RunState::NotRun))
+        .then(|| {
+            let key = run.task.clone();
+            icon_button(
+                format!("run-again-{n}"),
+                "Run again",
+                "Run again",
+                Codicon::Play,
+                13.,
+                theme::MUTED,
+                true,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.run_task(&key, RunIn::NewTerminal, window, cx);
+            }))
+            .test_support()
+        });
     row(theme::SPACE_12)
         .id(id(format!("run-{n}")))
         .cursor_pointer()
@@ -520,6 +603,17 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
             cx,
         ))
         .child(div().flex_1())
+        .when_some(output_gap(run), |this, note| {
+            this.child(
+                div()
+                    .id(id(format!("run-note-{n}")))
+                    .aria_label(note.clone())
+                    .child(codicon(Codicon::Warning, 13., theme::WARNING))
+                    .tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx))
+                    .test_support(),
+            )
+        })
+        .children(problems)
         .child(status)
         .children(again)
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -667,13 +761,19 @@ fn tree(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
 pub(crate) fn render_menu(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let (key, at) = shell.tasks.menu.clone()?;
     let pinned = shell.tasks.pins.contains(&key);
-    let has_terminal = shell.terminals.active_tab().is_some();
+    // A command of `tasks.json` may hold variables, and its environment is
+    // not the terminal's.
+    let def = find_task(&shell.tasks.folders, &key).map(|(_, def)| def);
+    let can_run = def.is_some_and(|d| d.disabled().is_none());
+    let has_command = def.is_some_and(|d| !d.command.is_empty());
+    let has_terminal =
+        shell.terminals.active_tab().is_some() && def.is_some_and(|d| d.custom.is_none());
     let items: [(&str, &str, MenuItem, bool); 5] = [
         (
             "task-menu-new-terminal",
             "Run in New Terminal",
             MenuItem::NewTerminal,
-            true,
+            can_run,
         ),
         (
             "task-menu-active-terminal",
@@ -681,7 +781,12 @@ pub(crate) fn render_menu(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyE
             MenuItem::ActiveTerminal,
             has_terminal,
         ),
-        ("task-menu-copy", "Copy command", MenuItem::Copy, true),
+        (
+            "task-menu-copy",
+            "Copy command",
+            MenuItem::Copy,
+            has_command,
+        ),
         (
             "task-menu-definition",
             "Open definition",
@@ -1865,7 +1970,7 @@ pub(crate) mod tests {
 
     /// A repository with a linked worktree beside it, whose justfile has a
     /// recipe the folder's does not.
-    fn project_with_worktree(proj: &Path) {
+    pub(crate) fn project_with_worktree(proj: &Path) {
         use crate::agent_sessions::window_tests::git;
         rust_project(proj);
         git(proj, &["init", "-q", "-b", "main"]);

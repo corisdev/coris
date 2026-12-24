@@ -136,6 +136,7 @@ impl LspModel {
         for folder in gone {
             self.registry.remove_folder(&folder);
         }
+        self.registry.keep_folders(|f| roots.contains(f));
         if !self.ready {
             self.waiting = plans;
             return;
@@ -1061,14 +1062,25 @@ impl Shell {
     }
 
     /// The folder the problems are counted and listed for: the active
-    /// file's, else the first (US2.5, US3).
+    /// file's, or the worktree of a task that reported some of it, else the
+    /// first folder (US2.5, US3, `076`). A click on a run's number shows
+    /// those of the run until another file is active.
     pub(crate) fn problems_folder(&self, cx: &App) -> Option<PathBuf> {
-        let active = self
-            .active_doc()
-            .and_then(|id| self.editors.read(cx).doc(id).map(|d| d.path.clone()));
-        let lsp = self.lsp.read(cx);
+        let doc = self.active_doc();
+        if let Some((root, _)) = (self.problems.as_ref())
+            .and_then(|p| p.of_run.as_ref())
+            .filter(|(_, at)| *at == doc)
+        {
+            return Some(root.clone());
+        }
+        let active = doc.and_then(|id| self.editors.read(cx).doc(id).map(|d| d.path.clone()));
+        let registry = &self.lsp.read(cx).registry;
         active
-            .and_then(|p| lsp.registry.folder_of(&p).map(Path::to_path_buf))
+            .and_then(|p| {
+                let (folder, run) = (registry.folder_of(&p), registry.run_root_of(&p));
+                let run = run.filter(|run| folder.is_none_or(|f| run.starts_with(f)));
+                run.or(folder).map(Path::to_path_buf)
+            })
             .or_else(|| {
                 self.workspace
                     .projects
@@ -1079,10 +1091,10 @@ impl Shell {
     }
 
     /// Errors and warnings in [`Self::problems_folder`], while its language
-    /// servers are on (`067`).
+    /// servers are on (`067`) or a task reported some (`076`).
     pub(crate) fn lsp_problem_counts(&self, cx: &App) -> Option<(usize, usize)> {
         self.problems_folder(cx)
-            .filter(|f| self.lsp_folder_on(f, cx))
+            .filter(|f| self.lsp_folder_on(f, cx) || self.lsp.read(cx).registry.task_count(f) > 0)
             .map(|f| self.lsp.read(cx).registry.counts(&f))
     }
 

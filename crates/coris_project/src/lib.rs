@@ -19,6 +19,7 @@ pub mod files;
 mod ignore_rules;
 pub mod indent;
 pub mod media;
+pub mod problems;
 mod read;
 pub mod references;
 pub mod replace;

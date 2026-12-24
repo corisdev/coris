@@ -16,6 +16,7 @@ use gpui_kit::{
 
 use crate::Shell;
 use crate::code_actions::any_fix;
+use crate::editor::DocId;
 use crate::tasks_panel::folder_name;
 use crate::theme::{self, color, size};
 use crate::widgets::chip;
@@ -29,6 +30,9 @@ pub(crate) struct Problems {
     hovered: Option<usize>,
     /// Whether the rows asked about have a fix; `None` until a server says.
     fixes: BTreeMap<FixKey, Option<bool>>,
+    /// Where a run was whose number was clicked, and the file that was
+    /// active then (`076`).
+    pub(crate) of_run: Option<(PathBuf, Option<DocId>)>,
 }
 
 /// A problem in an open file: its place, and the file's diagnostics it is of.
@@ -44,6 +48,7 @@ impl Shell {
                 pick: 0,
                 hovered: None,
                 fixes: BTreeMap::new(),
+                of_run: None,
             }),
         };
         cx.notify();
@@ -55,6 +60,17 @@ impl Shell {
             self.toggle_problems(cx);
         }
         self.ask_selected_fix(cx);
+    }
+
+    /// The number on a run's row: the problems of where it ran.
+    pub(crate) fn show_run_problems(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.show_problems(cx);
+        let doc = self.active_doc();
+        if let Some(panel) = &mut self.problems {
+            panel.pick = 0;
+            panel.of_run = Some((root, doc));
+        }
+        cx.notify();
     }
 
     fn problem_rows(&self, cx: &App) -> Vec<(PathBuf, Diagnostic)> {
@@ -88,6 +104,14 @@ impl Shell {
             state.set_cursor_position(at, window, cx);
             state.focus(window, cx);
         });
+        // The code of a dependency, which a task named.
+        let registry = &self.lsp.read(cx).registry;
+        let inside = (self.workspace.projects.iter()).any(|p| path.starts_with(&p.root))
+            || (registry.run_root_of(&path)).is_none_or(|root| path.starts_with(root));
+        if !inside && let Some(id) = self.active_doc() {
+            self.editors
+                .update(cx, |editors, cx| editors.set_read_only(id, cx));
+        }
         self.record_place(cx);
     }
 
@@ -95,6 +119,10 @@ impl Shell {
     /// open, whose server cannot be asked, else once one has a fix (`075`
     /// US1.5).
     fn has_fix(&self, path: &Path, problem: &Diagnostic, cx: &App) -> bool {
+        // Only a server knows fixes.
+        if problem.server.is_none() {
+            return false;
+        }
         let registry = &self.lsp.read(cx).registry;
         if self.editors.read(cx).find(path).is_none() {
             return registry.offers(path).code_action;
@@ -116,6 +144,9 @@ impl Shell {
         let Some((path, problem)) = self.problem_rows(cx).into_iter().nth(ix) else {
             return;
         };
+        if problem.server.is_none() {
+            return;
+        }
         let registry = &self.lsp.read(cx).registry;
         let key = fix_key(registry, &path, &problem);
         let editors = self.editors.read(cx);
@@ -254,14 +285,30 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
         .flex_col()
         .max_h(size(theme::PROBLEMS_MAX_HEIGHT))
         .overflow_y_scroll();
+    // A worktree has no switch of its own.
+    let is_folder = |root: &PathBuf| shell.workspace.projects.iter().any(|p| p.root == *root);
+    let mut off = None;
+    let (tasks, more) = match &folder {
+        Some(root) => {
+            let registry = &shell.lsp.read(cx).registry;
+            (registry.task_count(root) > 0, registry.has_more(root))
+        }
+        None => (false, false),
+    };
+    let clear = folder.clone().filter(|_| tasks);
     match folder {
         Some(root)
-            if !shell.lsp_folder_on(&root, cx)
-                || !shell.state.is_trusted(&root).unwrap_or(false) =>
+            if is_folder(&root)
+                && (!shell.lsp_folder_on(&root, cx)
+                    || !shell.state.is_trusted(&root).unwrap_or(false)) =>
         {
             let name = folder_name(shell, &root);
-            let text = format!("Language servers are off for {name}, so there are no diagnostics.");
-            body = body.child(
+            let text = if rows.is_empty() {
+                format!("Language servers are off for {name}, so there are no diagnostics.")
+            } else {
+                format!("Language servers are off for {name}.")
+            };
+            off = Some(
                 div()
                     .h(size(theme::PROBLEMS_OFF_HEIGHT))
                     .flex()
@@ -313,14 +360,13 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
                     .test_support(),
             );
         }
-        _ => {
-            for (ix, (path, d)) in rows.into_iter().enumerate() {
-                let near = ix == panel.pick || Some(ix) == panel.hovered;
-                let fix = near && shell.has_fix(&path, &d, cx);
-                let picked = ix == panel.pick;
-                body = body.child(row(ix, (picked, fix), path, d, active.as_deref(), cx));
-            }
-        }
+        _ => {}
+    }
+    for (ix, (path, d)) in rows.into_iter().enumerate() {
+        let near = ix == panel.pick || Some(ix) == panel.hovered;
+        let fix = near && shell.has_fix(&path, &d, cx);
+        let picked = ix == panel.pick;
+        body = body.child(row(ix, (picked, fix), path, d, active.as_deref(), cx));
     }
     Some(
         div()
@@ -347,12 +393,52 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
                     .text_color(color(theme::MUTED))
                     .aria_label(heading.clone())
                     .child(heading)
-                    .test_support(),
+                    .test_support()
+                    .map(|heading| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(size(theme::SPACE_12))
+                            .child(heading)
+                            .when(more, |this| this.child(first_shown()))
+                            .child(div().flex_1())
+                            .children(clear.map(|root| clear_button(root, cx)))
+                    }),
             )
             .child(body)
+            .children(off)
             .test_support()
             .into_any_element(),
     )
+}
+
+/// A run reported more than is kept.
+fn first_shown() -> impl gpui_kit::IntoElement {
+    let text = "First 1,000 shown";
+    div()
+        .id("problems-more")
+        .text_size(size(theme::TEXT_XS))
+        .text_color(color(theme::MUTED))
+        .aria_label(text)
+        .child(text)
+        .test_support()
+}
+
+fn clear_button(root: PathBuf, cx: &mut Context<Shell>) -> impl gpui_kit::IntoElement {
+    chip()
+        .id("problems-clear")
+        .role(Role::Button)
+        .aria_label("Clear Task Problems")
+        .cursor_pointer()
+        .hover(|s| s.bg(color(theme::SELECTED)))
+        .child("Clear Task Problems")
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.lsp.update(cx, |lsp, cx| {
+                lsp.registry.clear_reported(&root);
+                cx.notify();
+            });
+        }))
+        .test_support()
 }
 
 /// One problem: mark, message, "<file> <line>:<column> · <source>" (the
