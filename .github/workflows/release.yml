@@ -44,15 +44,16 @@ jobs:
           if [[ $version == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi >> "$GITHUB_OUTPUT"
 
   build:
+    name: build (${{ matrix.name }})
     needs: [version]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          # One job for both: GitHub is often short of macOS runners.
+          - { os: macos-latest, name: apple-darwin, targets: aarch64-apple-darwin x86_64-apple-darwin }
           # Pinned: the binary needs the build machine's glibc or newer (046 R3).
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04, name: x86_64-unknown-linux-gnu, targets: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -70,14 +71,17 @@ jobs:
       - name: Install macOS tools
         if: runner.os == 'macOS'
         run: brew install librsvg
-      - run: rustup show && rustup target add ${{ matrix.target }}
+      - run: rustup show && rustup target add ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.target }}
+          shared-key: release-${{ matrix.name }}
           # Tags only read the cache that cache-release.yml saves from main.
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p coris
+      - run: |
+          for target in ${{ matrix.targets }}; do
+            cargo build --release --locked --target "$target" -p coris
+          done
       # The self-signed certificate gives every release the same identity, so
       # macOS keeps its permissions across updates (045 research R15).
       - name: Import the signing certificate (macOS)
@@ -115,23 +119,24 @@ jobs:
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
-          scripts/package-macos.sh ${{ matrix.target }} "$VERSION" dist
-          check=$(mktemp -d)
-          ditto -x -k dist/coris-"$VERSION"-macos-*.zip "$check"
-          requirement=$(codesign -d -r- "$check/Coris.app" 2>&1)
-          echo "$requirement"
-          if ! grep -q 'certificate leaf' <<< "$requirement" || grep -q cdhash <<< "$requirement"; then
-            echo "::error::Coris.app is not signed with the Coris certificate"
-            exit 1
-          fi
+          for target in ${{ matrix.targets }}; do
+            scripts/package-macos.sh "$target" "$VERSION" dist
+            check=$(mktemp -d)
+            ditto -x -k "dist/coris-$VERSION-macos-${target%%-*}.zip" "$check"
+            requirement=$(codesign -d -r- "$check/Coris.app" 2>&1)
+            echo "$requirement"
+            if ! grep -q 'certificate leaf' <<< "$requirement" || grep -q cdhash <<< "$requirement"; then
+              echo "::error::Coris.app ($target) is not signed with the Coris certificate"
+              exit 1
+            fi
+          done
       # install.sh puts this zip in /Applications on the runner (056 FR-011).
-      # The runner is Apple silicon, so the script picks the aarch64 build;
-      # the x86_64 job cannot run it.
+      # The runner is Apple silicon, so only the aarch64 build is checked.
       - name: Check the install script (macOS)
-        if: matrix.target == 'aarch64-apple-darwin'
+        if: runner.os == 'macOS'
         run: |
           check=$(mktemp -d)
-          cp dist/coris-"$VERSION"-macos-*.zip "$check/"
+          cp "dist/coris-$VERSION-macos-aarch64.zip" "$check/"
           (cd "$check" && shasum -a 256 -- *.zip > SHA256SUMS.txt)
           CORIS_BUNDLE=$(ls "$check"/*.zip) sh assets/site/install.sh
           [ "$(/Applications/Coris.app/Contents/MacOS/coris --version)" = "coris $VERSION" ]
@@ -146,7 +151,7 @@ jobs:
           # One coris.app folder, as install.sh and the updater expect
           # (056 contracts/release-assets.md).
           app="dist/linux/coris.app"
-          install -Dm755 target/${{ matrix.target }}/release/coris "$app/bin/coris"
+          install -Dm755 target/x86_64-unknown-linux-gnu/release/coris "$app/bin/coris"
           install -Dm644 assets/linux/dev.shoal.Coris.desktop "$app/share/applications/dev.shoal.Coris.desktop"
           install -Dm644 assets/brand/coris-app-icon.svg "$app/share/icons/hicolor/scalable/apps/dev.shoal.Coris.svg"
           install -m644 LICENSE README.md "$app/"
@@ -162,7 +167,7 @@ jobs:
           scripts/check-install.sh "$VERSION" "$check"
       - uses: actions/upload-artifact@v4
         with:
-          name: coris-${{ matrix.target }}
+          name: coris-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
 
@@ -255,22 +260,35 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # CI runs beside this workflow. If it did not pass, the release stays a
-      # draft: re-run CI, then re-run this job.
+      # CI runs beside this workflow. Jobs that never got a runner (GitHub
+      # cancels them after 15 minutes) are re-run until the time is up. If CI
+      # did not pass, the release stays a draft: re-run CI, then this job.
       - name: Wait for CI on the tagged commit
         timeout-minutes: 120
         run: |
           sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
           while true; do
-            state=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$sha" --jq '
+            run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$sha" --jq '
               [.workflow_runs[] | select(.event != "pull_request")]
               | if any(.conclusion == "success") then "passed"
                 elif any(.status != "completed") then "running"
                 elif length == 0 then "missing"
-                else "failed" end') || state=unknown
+                else "\(.[0].conclusion) \(.[0].id)" end') || run=unknown
+            read -r state id <<< "$run"
+            # A run whose jobs got no runner ends as "failure"; one stopped by
+            # hand ends as "cancelled" and is left alone.
+            if [ "$state" = failure ]; then
+              state=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?per_page=100" --jq '
+                [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+                | if length > 0 and all(.conclusion == "cancelled" and .runner_id == 0)
+                  then "no-runner" else "failed" end') || state=unknown
+            elif [ -n "$id" ]; then
+              state=failed
+            fi
             echo "CI on $sha: $state"
             case "$state" in
               passed) exit 0 ;;
+              no-runner) gh run rerun "$id" --failed || true ;;
               missing | failed)
                 echo "::error::CI has not passed on $sha ($state); $TAG stays a draft"
                 exit 1 ;;

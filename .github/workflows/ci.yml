@@ -13,8 +13,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A release commit has its own group: its release waits for this run, so a later
+# push must not cancel it, nor its re-run cancel the CI of a later push.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ startsWith(github.event.head_commit.message, 'chore(release)') && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:

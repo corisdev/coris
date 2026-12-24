@@ -19,6 +19,7 @@ env:
 
 jobs:
   build:
+    name: build (${{ matrix.name }})
     # A version bump changes Cargo.lock too, at the moment the tag build needs
     # the macOS runners; the tag build still restores the last cache of main.
     if: ${{ !startsWith(github.event.head_commit.message, 'chore(release)') }}
@@ -26,10 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          # One job for both: GitHub is often short of macOS runners.
+          - { os: macos-latest, name: apple-darwin, targets: aarch64-apple-darwin x86_64-apple-darwin }
           # Pinned: the binary needs the build machine's glibc or newer (046 R3).
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04, name: x86_64-unknown-linux-gnu, targets: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -40,9 +41,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
             libasound2-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libssl-dev cmake clang
-      - run: rustup show && rustup target add ${{ matrix.target }}
+      - run: rustup show && rustup target add ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.target }}
+          shared-key: release-${{ matrix.name }}
           cache-on-failure: true
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p coris
+      - run: |
+          for target in ${{ matrix.targets }}; do
+            cargo build --release --locked --target "$target" -p coris
+          done
