@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 # Off-screen screenshots of the real window (`src/visual.rs`, `examples/shot.rs`).
-visual-test = ["gpui-kit/test-support", "dep:image", "coris_lsp/test-support"]
+visual-test = ["gpui-kit/test-support", "coris_lsp/test-support"]
 
 [dependencies]
 coris_agent.workspace = true
@@ -24,7 +24,7 @@ jiff.workspace = true
 lsp-types.workspace = true
 notify-rust.workspace = true
 rfd.workspace = true
-image = { workspace = true, optional = true }
+image.workspace = true
 serde_json.workspace = true
 
 [lints]

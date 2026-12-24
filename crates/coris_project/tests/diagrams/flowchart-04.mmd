@@ -1,0 +1,17 @@
+flowchart TB
+  c1-->a2
+  subgraph one
+    a1-->a2
+  end
+  subgraph two
+    b1-->b2
+  end
+  subgraph three
+    c1-->c2
+  end
+  one --> two
+  two --> c2
+%%= from: Mermaid documentation, Flowcharts: subgraphs
+%%= labels: one|two|three|a1|a2|b1|b2|c1|c2
+%%= boxes: 6
+%%= lines: 6

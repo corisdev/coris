@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use coris_project::NewEntry;
+use coris_project::diagram::is_diagram_file;
 use coris_project::media::MediaKind;
 use coris_settings::{AutoSave, EditorSettings};
 use coris_workspace::command::FileTarget;
@@ -242,6 +243,14 @@ impl Shell {
             .unwrap_or(id)
     }
 
+    /// Whether a file opens rendered: a Markdown file as
+    /// `editor.markdown_preview` says, an SVG always, and a Mermaid file never
+    /// (`079` US2.3).
+    fn opens_drawn(&self, path: &Path) -> bool {
+        MediaKind::of(path) == Some(MediaKind::Svg)
+            || self.editor_settings().markdown_preview && !is_diagram_file(path)
+    }
+
     /// Opens `path`; a Markdown file shows rendered when
     /// `editor.markdown_preview` is on, an SVG always (from the Explorer,
     /// Open file in Changes and links in a preview).
@@ -251,7 +260,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let svg = MediaKind::of(&path) == Some(MediaKind::Svg);
+        let shown = self.opens_drawn(&path);
         let file = FileTarget {
             path,
             line: None,
@@ -262,12 +271,12 @@ impl Shell {
         };
         // Opened to stay, unlike a search result (`010` US2).
         self.editors.update(cx, |e, cx| e.keep_open(id, cx));
-        if svg || self.editor_settings().markdown_preview {
+        if shown {
             self.editors.update(cx, |e, cx| e.set_preview(id, true, cx));
         }
     }
 
-    /// Ctrl Shift V: the active Markdown or SVG file between rendered and
+    /// Ctrl Shift V: the active Markdown, SVG or Mermaid file between rendered and
     /// text.
     pub(crate) fn toggle_markdown_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_doc() else { return };
@@ -821,9 +830,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let mut ids = Vec::new();
-        let preview = self.editor_settings().markdown_preview;
         for tab in &layout.open_tabs {
             let path = Path::new(&tab.root).join(&tab.path);
+            let shown = self.opens_drawn(&path);
             let id = self.editors.update(cx, |editors, cx| {
                 let mut id = editors.open(&path, window, cx).ok()?;
                 // Shown in two groups: the second tab is a twin.
@@ -831,8 +840,7 @@ impl Shell {
                     id = editors.open_twin(id, window, cx)?;
                 }
                 editors.set_pending_line(id, tab.line);
-                let svg = MediaKind::of(&path) == Some(MediaKind::Svg);
-                editors.set_preview(id, preview || svg, cx);
+                editors.set_preview(id, shown, cx);
                 if tab.pinned {
                     editors.set_pinned(id, true, cx);
                 }

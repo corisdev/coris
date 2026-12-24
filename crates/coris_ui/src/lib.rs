@@ -27,6 +27,8 @@ mod compare_view;
 mod completion_menu;
 mod composer;
 mod context_panel;
+mod diagram_tab;
+mod diagrams;
 mod dialog;
 mod diff_comments;
 mod diff_toolbar;
@@ -183,6 +185,8 @@ pub enum CenterTab {
     Compare,
     /// An agent's plan (`069`).
     Plan(plan_tab::PlanTabId),
+    /// A diagram alone (`079` US3).
+    Diagram(diagram_tab::DiagramTabId),
     /// The output of a background task (`073` US4).
     TaskOutput(task_output::OutputId),
 }
@@ -543,6 +547,8 @@ pub struct Shell {
     /// The open plans (`069`), and the next tab's id.
     plan_tabs: Vec<plan_tab::PlanTab>,
     next_plan_tab: usize,
+    diagram_tabs: Vec<diagram_tab::DiagramTab>,
+    next_diagram_tab: usize,
     /// Attempts that did not start, with why (`066` US1.6).
     failed_attempts: Vec<compare_view::FailedAttempt>,
     /// The open branch picker, over the window.
@@ -736,6 +742,11 @@ impl Shell {
             cx.observe(&adapters, |_, _, cx| cx.notify()).detach();
         }
         Self::init_agents(&agents, window, cx);
+        let diagrams = diagrams::Diagrams::global(cx);
+        cx.subscribe(&diagrams, |this, _, settled, cx| {
+            this.diagram_settled(settled, cx)
+        })
+        .detach();
         cx.observe(&agents, |this, _, cx| {
             this.agent_lines_follow(cx);
             this.task_outputs_follow(cx);
@@ -912,6 +923,8 @@ impl Shell {
             compare: None,
             plan_tabs: Vec::new(),
             next_plan_tab: 0,
+            diagram_tabs: Vec::new(),
+            next_diagram_tab: 0,
             failed_attempts: Vec::new(),
             picker: None,
             terminals: terminals::TerminalList::new(),
@@ -1298,6 +1311,7 @@ impl Shell {
             CenterTab::Diff(_)
                 | CenterTab::Merge(_)
                 | CenterTab::Plan(_)
+                | CenterTab::Diagram(_)
                 | CenterTab::TaskOutput(_)
         ) {
             self.scroll_to_tab(tab, cx);
@@ -1380,6 +1394,7 @@ impl Render for Shell {
                     | CenterTab::Settings
                     | CenterTab::Compare
                     | CenterTab::Plan(_)
+                    | CenterTab::Diagram(_)
                     | CenterTab::TaskOutput(_)
             );
         let merge_active = matches!(self.center, CenterTab::Merge(_));
@@ -1587,6 +1602,9 @@ impl Render for Shell {
                         this.focus_center(window, cx);
                     } else if let CenterTab::Plan(id) = this.center {
                         this.close_plan_tab(id, cx);
+                        this.focus_center(window, cx);
+                    } else if let CenterTab::Diagram(id) = this.center {
+                        this.close_diagram_tab(id, cx);
                         this.focus_center(window, cx);
                     } else if this.center == CenterTab::Compare {
                         this.close_compare(cx);
@@ -1803,6 +1821,7 @@ impl Shell {
             agent,
             crumbs: editor::breadcrumb(&roots, &doc.path),
             preview: editor::has_preview(&doc.path).then_some(doc.preview),
+            diagram: coris_project::diagram::is_diagram_file(&doc.path),
             picture: doc.picture.clone(),
             name: doc
                 .path
@@ -1810,6 +1829,7 @@ impl Shell {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             dir: doc.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            preview_scroll: doc.preview_scroll.clone(),
             state: doc.state.clone(),
             find: doc.find.clone(),
             notice: doc.notice,

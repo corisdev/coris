@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use coris_project::change;
+use coris_project::diagram::is_diagram_file;
 use coris_project::doc::{
     self, DiskState, DiskVersion, OpenError, SavedMark, TextFormat, check_disk, language_for,
     read_text, write_text,
@@ -35,14 +36,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity,
     EntityInputHandler as _, EventEmitter, Focusable as _, HighlightStyle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, Keystroke, MouseMoveEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
-    div, relative,
+    IntoElement, KeyDownEvent, Keystroke, MouseMoveEvent, ParentElement as _, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, div, relative,
 };
 
 use crate::find_bar::FindBar;
 use crate::icons::Codicon;
-use crate::image_view::{Picture, Zoom};
+use crate::image_view::{Picture, PictureId, Zoom};
 use crate::theme::{self, color, size};
 use crate::widgets::{Fonts, chip};
 use crate::{CenterTab, Shell};
@@ -97,6 +98,8 @@ pub struct OpenDoc {
     /// A Markdown or SVG file shown rendered instead of as text (Ctrl Shift
     /// V).
     pub preview: bool,
+    /// Where the preview of a Markdown file is scrolled to.
+    pub(crate) preview_scroll: ScrollHandle,
     /// An image (`050`): a raster file has no text and is always a picture;
     /// an SVG is one while `preview` is on.
     pub picture: Option<Picture>,
@@ -507,7 +510,7 @@ impl Editors {
         self.doc(id).map(|d| d.whitespace)
     }
 
-    /// Shows a Markdown or SVG file rendered or as text; other files stay
+    /// Shows a Markdown, SVG or Mermaid file rendered or as text; other files stay
     /// as they are. Returns whether it is rendered now.
     pub fn set_preview(&mut self, id: DocId, preview: bool, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.doc_mut(id) else {
@@ -818,9 +821,8 @@ impl Editors {
             wrap: self.word_wrap,
             whitespace: false,
             preview: false,
-            picture: MediaKind::of(path)
-                .filter(|k| *k == MediaKind::Svg)
-                .map(|k| Picture::new(k, text_len)),
+            preview_scroll: ScrollHandle::new(),
+            picture: is_drawing(path).then(|| Picture::new(MediaKind::Svg, text_len)),
             pinned: false,
             preview_tab: false,
             read_only: false,
@@ -1625,9 +1627,7 @@ impl Editors {
         doc.read_only = false;
         doc.preview_tab = false;
         doc.preview &= has_preview(to);
-        let picture = MediaKind::of(to)
-            .filter(|k| *k == MediaKind::Svg)
-            .map(|k| Picture::new(k, text.len() as u64));
+        let picture = is_drawing(to).then(|| Picture::new(MediaKind::Svg, text.len() as u64));
         let old = std::mem::replace(&mut doc.picture, picture);
         doc.problem_rows.borrow_mut().clear();
         doc.state.clone().update(cx, |state, cx| {
@@ -2082,9 +2082,15 @@ pub fn is_markdown(path: &Path) -> bool {
     language_for(path) == "markdown"
 }
 
-/// Whether `path` can be shown rendered or as text: Markdown and SVG.
+/// Whether `path` can be shown rendered or as text: Markdown, SVG and
+/// Mermaid.
 pub fn has_preview(path: &Path) -> bool {
-    is_markdown(path) || MediaKind::of(path) == Some(MediaKind::Svg)
+    is_markdown(path) || is_drawing(path)
+}
+
+/// Whether `path` is text that draws one picture: an SVG or a diagram.
+fn is_drawing(path: &Path) -> bool {
+    MediaKind::of(path) == Some(MediaKind::Svg) || is_diagram_file(path)
 }
 
 /// Whether the tab shows a raster image, which has no text.
@@ -2104,14 +2110,17 @@ pub struct FileView {
     pub counter: Option<(&'static str, usize, usize)>,
     /// "Agent change K of N", while agents have pending hunks in the file.
     pub agent: Option<(usize, usize)>,
-    /// For a Markdown or SVG file: whether it is shown rendered.
+    /// For a Markdown, SVG or Mermaid file: whether it is shown rendered.
     pub preview: Option<bool>,
+    /// A Mermaid file.
+    pub diagram: bool,
     /// For an image (raster, or SVG): its picture.
     pub picture: Option<Picture>,
     /// The file's name, for the image view's messages.
     pub name: String,
     /// The file's folder, which relative image paths start from.
     pub dir: PathBuf,
+    pub(crate) preview_scroll: ScrollHandle,
     /// Git blame of the file (US8).
     pub blame: crate::blame_view::BlameView,
     /// The marks of its tests, in a file that has any (`077`).
@@ -2147,6 +2156,7 @@ pub fn center_tab_id(tab: CenterTab) -> String {
         CenterTab::Settings => "center-tab-Settings".into(),
         CenterTab::Compare => "center-tab-Compare".into(),
         CenterTab::Plan(id) => format!("center-tab-plan-{}", id.0),
+        CenterTab::Diagram(id) => format!("center-tab-diagram-{}", id.0),
         CenterTab::File(id) => format!("center-tab-file-{}", id.0),
         CenterTab::Diff(id) => format!("center-tab-diff-{}", id.0),
         CenterTab::Merge(id) => format!("center-tab-merge-{}", id.0),
@@ -2419,14 +2429,31 @@ pub fn file_view(view: &FileView, peek: Option<AnyElement>, cx: &mut Context<She
                     (_, Some(picture)) if raster => {
                         let focus = view.state.read(cx).focus_handle(cx);
                         this.child(crate::image_view::render(
-                            id, picture, None, &view.name, &focus, cx,
+                            PictureId::File(id),
+                            picture,
+                            None,
+                            &view.name,
+                            &focus,
+                            cx,
                         ))
                     }
                     (Some(true), Some(picture)) => {
                         let focus = view.state.read(cx).focus_handle(cx);
                         let text = view.state.read(cx).value().to_string();
+                        if view.diagram {
+                            let place = crate::diagrams::Place::File(id);
+                            return this.child(crate::diagrams::alone(
+                                PictureId::File(id),
+                                place,
+                                picture,
+                                text.into(),
+                                false,
+                                &focus,
+                                cx,
+                            ));
+                        }
                         this.child(crate::image_view::render(
-                            id,
+                            PictureId::File(id),
                             picture,
                             Some(&text),
                             &view.name,
@@ -2661,11 +2688,24 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
     // Save) still reach it while the text is hidden.
     let focus = view.state.read(cx).focus_handle(cx);
     let mono = cx.global::<Fonts>().mono.clone();
+    let code_mono = mono.clone();
+    let extensions = crate::diagrams::extend(
+        Default::default(),
+        crate::diagrams::Place::File(view.id),
+        std::sync::Arc::new(move |id, text| {
+            gpui_kit::base::text::TextView::markdown(id, text)
+                .style(preview_style(code_mono.clone()))
+                .selectable(true)
+                .into_any_element()
+        }),
+        &shell,
+    );
     div()
         .id("markdown-preview")
         .track_focus(&focus)
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&view.preview_scroll)
         .font_family(cx.global::<Fonts>().ui.clone())
         .text_size(size(theme::TEXT_MESSAGE))
         .line_height(size(theme::LINE_HEIGHT_MESSAGE))
@@ -2683,6 +2723,7 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                         text,
                     )
                     .style(preview_style(mono))
+                    .markdown_extensions(extensions)
                     .selectable(true)
                     .on_link_click(
                         move |url, _, window, cx| match preview_link(&link_dir, url) {

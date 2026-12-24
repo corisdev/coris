@@ -1,0 +1,16 @@
+sequenceDiagram
+    Alice->>Bob: Hello Bob, how are you ?
+    Bob->>Alice: Fine, thank you. And you?
+    create participant Carl
+    Alice->>Carl: Hi Carl!
+    create actor D as Donald
+    Carl->>D: Hi!
+    destroy Carl
+    Alice-xCarl: We are too many
+    destroy Bob
+    Bob->>Alice: I agree
+    Alice->>D: Fix it!
+%%= from: Mermaid documentation, Sequence diagrams: creation and destruction
+%%= labels: Alice|Bob|Carl|Donald|Fix it!
+%%= boxes: 4
+%%= lines: 7

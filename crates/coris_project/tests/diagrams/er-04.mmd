@@ -1,0 +1,13 @@
+erDiagram
+    p[Person] {
+        string firstName
+        string lastName
+    }
+    a["Customer Account"] {
+        string email
+    }
+    p ||--o| a : has
+%%= from: Mermaid documentation, Entity relationship diagrams: entity names with an alias
+%%= labels: Person|Customer Account|firstName|email|has
+%%= boxes: 2
+%%= lines: 1

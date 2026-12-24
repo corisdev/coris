@@ -1,0 +1,18 @@
+flowchart LR
+  U[Browser] -->|HTTPS| G[API gateway]
+  subgraph be [Backend]
+    direction TB
+    G -->|gRPC| AU[Auth]
+    G -->|gRPC| O[Orders]
+    subgraph st [Storage]
+      PG[(Postgres)]
+      R[(Redis)]
+    end
+    O --> PG
+    O --> R
+    AU --> R
+  end
+%%= from: as agents write, an architecture with groups in groups
+%%= labels: Browser|API gateway|Auth|Orders|Postgres|Redis|Backend|Storage|HTTPS|gRPC
+%%= boxes: 6
+%%= lines: 6

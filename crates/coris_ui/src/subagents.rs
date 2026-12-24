@@ -8,15 +8,18 @@ use coris_agent::{
     Conversation, PermissionKind, PermissionRequest, SessionId, SubagentState, ToolCall, ToolKind,
     ToolStatus,
 };
+use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, div, rgba,
+    AnyElement, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
+    div, rgba,
 };
 
 use crate::Shell;
 use crate::chat::{act, agent_markdown, chevron, eid};
+use crate::diagrams::Place;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::{dot, spinning};
@@ -639,10 +642,11 @@ pub(crate) fn block(
                 .flex_col()
                 .gap(size(theme::SPACE_4))
                 .child("Returned:")
-                .child(agent_markdown(
+                .child(answer(
                     eid("subagent-returned-text", ix),
                     text.trim().to_owned(),
-                    mono,
+                    Some(ix),
+                    (shell, sid, mono),
                 ))
                 .test_support();
         }
@@ -670,6 +674,23 @@ pub(crate) fn block(
         .aria_label(agent.line())
         .test_support()
         .into_any_element()
+}
+
+/// What a sub-agent said, with its diagrams, in `row` of the chat or in its
+/// pane.
+fn answer(
+    id: ElementId,
+    text: String,
+    row: Option<usize>,
+    (shell, sid, mono): (&WeakEntity<Shell>, &SessionId, &SharedString),
+) -> TextView {
+    let place = Place::Fixed {
+        session: sid.clone(),
+        row,
+        name: id.clone(),
+    };
+    let base = MarkdownExtensions::default();
+    crate::diagrams::drawn(agent_markdown(id, text, mono), base, place, mono, shell)
 }
 
 /// The sub-agent's transcript beside the chat (US4): read only, with Stop
@@ -760,10 +781,11 @@ pub(crate) fn pane(
                     .min_w_0()
                     .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .child(agent_markdown(
-                        eid("subagent-pane-text", n),
+                    .child(answer(
+                        ElementId::Name(format!("subagent-pane-{}-{n}", agent.id).into()),
                         text.clone(),
-                        mono,
+                        None,
+                        (shell, sid, mono),
                     )),
             )
             .test_support()

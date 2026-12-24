@@ -293,6 +293,7 @@ pub fn language_for(path: &Path) -> &'static str {
         "rs" => "rust",
         "toml" => "toml",
         "md" | "markdown" => "markdown",
+        "mmd" | "mermaid" => "mermaid",
         "json" | "jsonc" => "json",
         "yml" | "yaml" => "yaml",
         "sh" | "bash" | "zsh" => "bash",
@@ -518,6 +519,8 @@ mod tests {
         assert_eq!(l("Cargo.toml"), "toml");
         assert_eq!(l("Cargo.lock"), "toml");
         assert_eq!(l("README.MD"), "markdown");
+        assert_eq!(l("flow.mmd"), "mermaid");
+        assert_eq!(l("flow.mermaid"), "mermaid");
         assert_eq!(l("a.yml"), "yaml");
         assert_eq!(l("a.unknown"), "text");
         assert_eq!(l("noext"), "text");

@@ -12,6 +12,7 @@
 
 pub mod change;
 mod create;
+pub mod diagram;
 pub mod doc;
 pub mod edit;
 mod entries;

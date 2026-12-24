@@ -1,0 +1,21 @@
+erDiagram
+  users ||--o{ sessions : "has many"
+  sessions ||--o{ messages : "has many"
+  users {
+    uuid id PK
+    text email UK
+    timestamptz created_at
+  }
+  sessions {
+    uuid id PK
+    uuid user_id FK
+  }
+  messages {
+    bigint id PK
+    uuid session_id FK
+    jsonb body "ACP content"
+  }
+%%= from: as agents write, a schema
+%%= labels: users|sessions|messages|uuid|email|created_at|has many
+%%= boxes: 3
+%%= lines: 2

@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> First
+    state First {
+        [*] --> second
+        second --> [*]
+    }
+    First --> third
+%%= from: Mermaid documentation, State diagrams: composite states
+%%= labels: First|second|third
+%%= boxes: 5
+%%= lines: 4

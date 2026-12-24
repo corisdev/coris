@@ -25,6 +25,7 @@ use gpui_kit::{
 use crate::Shell;
 use crate::agent_sessions::SessionView;
 use crate::chat::{act, agent_markdown, eid, link, turn_time};
+use crate::diagrams;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 
@@ -60,7 +61,7 @@ impl ReadPlan {
         }
     }
 
-    fn body(&self) -> &str {
+    pub fn body(&self) -> &str {
         &self.text[self.body..]
     }
 
@@ -158,22 +159,31 @@ pub(crate) fn comments_text(n: usize) -> String {
 
 /// A plan's Markdown: as an agent's message, but nothing in it is loaded and
 /// HTML is plain text (FR-014).
-pub(crate) fn plan_markdown(id: ElementId, text: String, mono: &SharedString) -> TextView {
-    safe(agent_markdown(id, text, mono))
+fn plan_markdown(id: ElementId, text: String, part: usize, at: &Place) -> TextView {
+    let place = diagrams::Place::Plan {
+        session: at.sid.clone(),
+        row: at.ix,
+        part,
+    };
+    safe(agent_markdown(id, text, at.mono), place, at.mono, at.shell)
 }
 
 /// One value for every view: each new one makes the component parse again.
 static EXTENSIONS: LazyLock<MarkdownExtensions> =
     LazyLock::new(|| MarkdownExtensions::default().raw_html(false));
 
-pub(crate) fn safe(view: TextView) -> TextView {
-    view.markdown_extensions(EXTENSIONS.clone())
-        .image_source(|_| {
-            // A picture that fails to load shows its alt text.
-            ImageSource::Custom(Arc::new(|_, _| {
-                Some(Err(ImageCacheError::Asset("not loaded".into())))
-            }))
-        })
+pub(crate) fn safe(
+    view: TextView,
+    place: diagrams::Place,
+    mono: &SharedString,
+    shell: &WeakEntity<Shell>,
+) -> TextView {
+    diagrams::drawn(view, EXTENSIONS.clone(), place, mono, shell).image_source(|_| {
+        // A picture that fails to load shows its alt text.
+        ImageSource::Custom(Arc::new(|_, _| {
+            Some(Err(ImageCacheError::Asset("not loaded".into())))
+        }))
+    })
 }
 
 /// A part with its list marker in a column of its own.
@@ -229,7 +239,7 @@ pub(crate) fn card(
         (_, false, true) if read.is_long() => {
             let head = read.body()[..read.head].to_owned();
             Some((
-                plan_markdown(eid("plan-head", ix), head, at.mono).into_any_element(),
+                plan_markdown(eid("plan-head", ix), head, 0, at).into_any_element(),
                 true,
             ))
         }
@@ -284,7 +294,7 @@ pub(crate) fn card(
 
 fn whole(at: &Place, read: &ReadPlan) -> AnyElement {
     let text = read.body().to_owned();
-    plan_markdown(eid("plan-text", at.ix), text, at.mono).into_any_element()
+    plan_markdown(eid("plan-text", at.ix), text, 0, at).into_any_element()
 }
 
 fn text_box(at: &Place, text: AnyElement, cut: bool) -> AnyElement {
@@ -470,15 +480,15 @@ fn changes_view(at: &Place, old: &ReadPlan, new: &ReadPlan, marks: &[Mark]) -> A
     let mut n = 0;
     while n < marks.len() {
         let id = |name: &str| ElementId::Name(format!("plan-{name}-{ix}-{n}").into());
-        let one = |part: &Part, id: ElementId| {
-            let text = plan_markdown(id, part.source.clone(), at.mono);
+        let one = |part: &Part, i: usize, id: ElementId| {
+            let text = plan_markdown(id, part.source.clone(), i, at);
             part_row(part, text.into_any_element())
         };
         match marks[n] {
             // A nested item alone: a text that starts inside a list would
             // lose its place.
             Mark::Same(i) if new.parts[i].depth > 1 => {
-                rows = rows.child(one(&new.parts[i], id("same")));
+                rows = rows.child(one(&new.parts[i], i, id("same")));
             }
             Mark::Same(first) => {
                 let mut last = first;
@@ -491,7 +501,7 @@ fn changes_view(at: &Place, old: &ReadPlan, new: &ReadPlan, marks: &[Mark]) -> A
                 let line = new.body()[..start].rfind('\n').map_or(0, |i| i + 1);
                 let text = new.body()[line..new.parts[last].range.end].to_owned();
                 let id = ElementId::Name(format!("plan-same-{ix}-{first}").into());
-                rows = rows.child(plan_markdown(id, text, at.mono));
+                rows = rows.child(plan_markdown(id, text, first, at));
             }
             Mark::Changed { new: i, .. } | Mark::Added(i) => {
                 rows = rows.child(
@@ -502,7 +512,7 @@ fn changes_view(at: &Place, old: &ReadPlan, new: &ReadPlan, marks: &[Mark]) -> A
                         .pl(size(theme::SPACE_8))
                         .border_l(size(theme::PLAN_CHANGE_BAR))
                         .border_color(color(theme::WARNING))
-                        .child(one(&new.parts[i], id("new")))
+                        .child(one(&new.parts[i], i, id("new")))
                         .test_support(),
                 );
             }
@@ -513,7 +523,7 @@ fn changes_view(at: &Place, old: &ReadPlan, new: &ReadPlan, marks: &[Mark]) -> A
                         .text_color(color(theme::DANGER))
                         .line_through()
                         .opacity(theme::PLAN_REMOVED_OPACITY)
-                        .child(one(&old.parts[i], id("old")))
+                        .child(one(&old.parts[i], new.parts.len() + i, id("old")))
                         .test_support(),
                 );
             }

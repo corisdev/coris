@@ -1,0 +1,25 @@
+classDiagram
+    Animal <|-- Duck
+    Animal <|-- Fish
+    Animal <|-- Zebra
+    Animal : +int age
+    Animal : +String gender
+    Animal: +isMammal()
+    Animal: +mate()
+    class Duck{
+        +String beakColor
+        +swim()
+        +quack()
+    }
+    class Fish{
+        -int sizeInFeet
+        -canEat()
+    }
+    class Zebra{
+        +bool is_wild
+        +run()
+    }
+%%= from: Mermaid documentation, Class diagrams: the first example
+%%= labels: Animal|Duck|Fish|Zebra|+int age|+String gender|+isMammal()|+String beakColor|+quack()|-int sizeInFeet|-canEat()|+bool is_wild|+run()
+%%= boxes: 4
+%%= lines: 3

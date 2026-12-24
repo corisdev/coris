@@ -1,0 +1,14 @@
+---
+title: Dữ liệu đơn hàng
+---
+erDiagram
+  KH["Khách hàng"]
+  KH ||--o{ DH : "đặt"
+  DH["Đơn hàng"] {
+    int id PK
+    string note "ghi chú"
+  }
+%%= from: as agents write, in Vietnamese with a title
+%%= labels: Khách hàng|Đơn hàng|đặt|ghi chú
+%%= boxes: 2
+%%= lines: 1

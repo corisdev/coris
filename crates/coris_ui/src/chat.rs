@@ -9,7 +9,7 @@ use coris_agent::{
 use coris_git::LineKind;
 use gpui_kit::component::input::{self, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::agent_sessions::AgentSessions;
+use crate::diagrams;
 use crate::diff_view::DiffTabInfo;
 use crate::editor::{self, TabInfo};
 use crate::icons::{Codicon, codicon};
@@ -41,6 +42,7 @@ pub struct GroupBar<'a> {
     pub diff_tabs: &'a [DiffTabInfo],
     pub merge_tabs: &'a [crate::merge_view::MergeTabInfo],
     pub plan_tabs: &'a [crate::plan_tab::PlanTabInfo],
+    pub diagram_tabs: &'a [crate::diagram_tab::DiagramTabInfo],
     pub output_tabs: &'a [crate::task_output::OutputTabInfo],
     /// The active merge or diff tab's title toolbar (`032`, `041`).
     pub title_toolbar: Option<AnyElement>,
@@ -114,6 +116,7 @@ fn tab_bar(
         diff_tabs,
         merge_tabs,
         plan_tabs,
+        diagram_tabs,
         output_tabs,
         title_toolbar,
         draft,
@@ -146,6 +149,10 @@ fn tab_bar(
     for tab in plan_tabs {
         let base = center_tab(CenterTab::Plan(tab.id), active, focused, cx);
         files = files.child(crate::plan_tab::tab(tab, base, cx));
+    }
+    for tab in diagram_tabs {
+        let base = center_tab(CenterTab::Diagram(tab.id), active, focused, cx);
+        files = files.child(crate::diagram_tab::tab(tab, base, cx));
     }
     for tab in output_tabs {
         files = files.child(output_tab(tab, active, focused, cx));
@@ -2674,7 +2681,16 @@ fn entry_element(
                 )
                 .text_size(size(font))
                 .line_height(size(line_height))
-                .child(agent_markdown(eid("agent-text", ix), text.clone(), mono))
+                .child(diagrams::drawn(
+                    agent_markdown(eid("agent-text", ix), text.clone(), mono),
+                    MarkdownExtensions::default(),
+                    diagrams::Place::Message {
+                        session: sid.clone(),
+                        row: ix,
+                    },
+                    mono,
+                    shell,
+                ))
                 .when(item.streaming, |this| {
                     this.child(
                         div()
@@ -3667,7 +3683,19 @@ fn restore_element(
                 .gap(size(theme::SPACE_6))
                 .children(restore.dropped.iter().enumerate().filter_map(|(i, e)| {
                     let text = coris_agent::entry_markdown(e)?;
-                    Some(agent_markdown(eid(&format!("attempt-{ix}"), i), text, mono))
+                    let id = eid(&format!("attempt-{ix}"), i);
+                    let view = agent_markdown(id.clone(), text, mono);
+                    // The user's own words stay as they were written.
+                    if matches!(e, Entry::User { .. }) {
+                        return Some(view);
+                    }
+                    let place = diagrams::Place::Fixed {
+                        session: sid.clone(),
+                        row: Some(ix),
+                        name: id,
+                    };
+                    let base = MarkdownExtensions::default();
+                    Some(diagrams::drawn(view, base, place, mono, shell))
                 }))
                 .test_support()
         });

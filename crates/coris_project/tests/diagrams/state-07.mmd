@@ -1,0 +1,16 @@
+stateDiagram-v2
+    [*] --> Active
+
+    state Active {
+        [*] --> NumLockOff
+        NumLockOff --> NumLockOn : EvNumLockPressed
+        NumLockOn --> NumLockOff : EvNumLockPressed
+        --
+        [*] --> CapsLockOff
+        CapsLockOff --> CapsLockOn : EvCapsLockPressed
+        CapsLockOn --> CapsLockOff : EvCapsLockPressed
+    }
+%%= from: Mermaid documentation, State diagrams: concurrency
+%%= labels: Active|NumLockOff|NumLockOn|EvNumLockPressed|CapsLockOff|CapsLockOn
+%%= boxes: 7
+%%= lines: 7

@@ -31,7 +31,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_ui` | App shell, dock, and every panel. Split per panel once it grows. | yes |
 | `coris_settings` | Settings schema and the three layers: user, workspace, project; the user keymap file and its rows, conflicts and filters (`keymap`). | no |
 | `coris_workspace` | Multi-folder workspace, the `.coris-workspace` file, session state, writing agent sessions beside the interface (`session_writer`, `070`), the command palette's matching, recents and Back/Forward history (`nav`), the application menus' table (`menu`) and the items of the editor's context menu (`editor_menu`, `084`), reading GitHub's release list, the install kind, and fetching, verifying and applying updates (`updates`, `045`); the cache of tool-listed tasks (`task_cache`, `033`); local history, the user's saves in a SQLite file of their own (`local_history`), and the Timeline view's merge of a file's commits, agent edits and saves (`timeline`, `034`); the `coris` command: its arguments, the socket to the running Coris, which window a request goes to, and the link that installs it (`command`, `058`). | no |
-| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the list of what a search found (`results`) and replacing it in files, with its Undo (`replace`, `072`); writing a change over several files, all or none (`change`), and the indentation a file uses (`indent`, `075`); the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, `.vscode/tasks.json` among them with its variables, inputs and dependent tasks, and the runs of a task (`tasks`, `033`, `076`); the tests a folder has, the commands that run them and their results, read from the output (`testing`, `077`); the problems in a task's output and the filter field of PROBLEMS (`problems`, `076`, `019`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`). | no |
+| `coris_project` | One folder: file tree, file watching, ignore rules, file contents, file listing and search; the list of what a search found (`results`) and replacing it in files, with its Undo (`replace`, `072`); writing a change over several files, all or none (`change`), and the indentation a file uses (`indent`, `075`); the line and selection edits the editor component lacks (`edit`, `018`, `068`); which files are pictures and the image view's zoom steps, Fit and placement (`media`, `050`); the tasks a folder defines, read from its files, `.vscode/tasks.json` among them with its variables, inputs and dependent tasks, and the runs of a task (`tasks`, `033`, `076`); the tests a folder has, the commands that run them and their results, read from the output (`testing`, `077`); the problems in a task's output and the filter field of PROBLEMS (`problems`, `076`, `019`); a folder's `.coris/worktree.toml`, the setup of a new worktree and the ports of run commands (`worktree_config`, `worktree_setup`, `065`); the Mermaid diagrams of a Markdown text, drawn as SVG (`diagram`, `079`). | no |
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics and beside them the problems tasks reported (`076`), the rows of PROBLEMS (`problem_list`), requests (hover, definition, references, completion, symbols, rename, formatting, parameter hints), a server's quick fixes (`actions`), its changes to files in Coris's own terms (`change`), the text and places of a completion (`snippet`) and a call's signatures (`signature`, `075`), the tree of a function's callers (`calls`, `078`), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
 | `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`); a screen without a program, for the output of background tasks (`Terminal::output`, `073`); a copy of a program's output for whoever reads it beside the screen (`tap`, `076`). | no |
@@ -61,7 +61,8 @@ added by the milestone that first uses it.
 | Git tests | `tempfile` 3, development only: temporary repositories for `coris_git`'s integration tests | in use |
 | Agents | `agent-client-protocol` 5.9 with `unstable_protocol_v2` (version 2 of the protocol, for Claude Code, `073`), `unstable_session_fork` and `unstable_session_cursors` (fork a conversation at a message, `028`), `unstable_session_rewind` (cut a conversation before a message, `064`), `unstable_end_turn_token_usage` (the session's tokens in each prompt response, kept with the session's usage) and `unstable_quota` (the plan limits an agent reports, for the agents' usage in the sidebar), only inside `coris_agent::acp` (and its test fake); no async runtime: the driver thread uses `futures::executor` | in use |
 | Attachments | `base64` 0.22, only inside `coris_agent`: images in prompts are sent as base64 | in use |
-| Plans | `markdown` 1.0, only inside `coris_agent::plan`: splits an agent's plan into headings, paragraphs, steps and code blocks, with the parser and options of the text component, so nothing new is compiled (`069`); also the plain words of a sub-agent's folded answer (`049`) | in use |
+| Diagrams | `merman`, pinned to `=0.13.1`, no default features, only inside `coris_project::diagram`: turns Mermaid text into SVG with no browser or script. Never `layout-elk`, which is EPL-2.0. A new version must pass `tests/diagram_hostile.rs` first (`079`). `markdown` 1.0 finds the diagrams of a text (`diagram::blocks`) | in use |
+| Plans | `markdown` 1.0, here only inside `coris_agent::plan`: splits an agent's plan into headings, paragraphs, steps and code blocks, with the parser and options of the text component, so nothing new is compiled (`069`); also the plain words of a sub-agent's folded answer (`049`) | in use |
 | Local time | `jiff` 1.1: the system's time zone, for when a chat turn ended (`coris_ui`) | in use |
 | Notifications | `notify-rust` 4.19 with its default features (pure-Rust D-Bus on Linux, the notification center on macOS), only in `coris_ui`: system notifications when a session asks for permission, finishes a turn or fails, each by its setting (Always, in the background, Never), with "Allow once" and "Open" where the system reports buttons (Linux) (`014`) | in use |
 | Folder dialog | `rfd` 0.18 with its default features (NSOpenPanel on macOS, the desktop portal on Linux), only in `coris_ui::folder_dialog`: Open Folder and Add Folder to Workspace start beside the folder picked last (`067`); GPUI's own prompt, used for the other dialogs, takes no starting folder | in use |
@@ -136,6 +137,27 @@ bytes are read and decoded off the UI thread into a GPUI `RenderImage`
 parsed with GPUI's SVG renderer and drawn at the zoom. A Markdown file preview
 uses the base `TextView` with Coris's own style (VS Code's preview in One
 Dark Pro); the chat keeps the component's.
+
+Diagrams (`079-markdown-diagrams`): a `mermaid` block in an agent's message, a
+plan or a preview is drawn once it is closed, and so is a `.mmd` file.
+
+- `coris_project::diagram::draw` checks the limits (50,000 bytes, 500 lines
+  between boxes, 2 s), draws in the theme's colours and gives a safe SVG or a
+  `Refusal` with the reason in words. `coris_ui` passes in the function that
+  measures text. The SVG names no file and no address: GPUI's parser would
+  open them.
+- `coris_ui::diagrams` holds the app's one queue: two drawings at a time, each
+  on a thread of its own, the 64 used last kept by text and look, so a new
+  theme draws again. The source shows until the picture is ready; the lists
+  then keep what the user reads in place.
+- `coris_ui::diagram_tab` shows one diagram with the zoom of `image_view`,
+  saves it as SVG and copies it as an image. It follows its text and keeps the
+  last diagram when that is gone.
+- Diagrams are never saved. Nothing is sent to an agent: "Ask the agent to fix
+  it" fills the message box.
+
+The release profile strips symbols and builds the `merman` crates for size, so
+that the download grows by less than 5 MB.
 
 ### Command palette
 

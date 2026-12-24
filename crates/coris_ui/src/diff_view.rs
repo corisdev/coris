@@ -1399,6 +1399,7 @@ impl Shell {
             CenterTab::Rebase => self.rebase.is_some(),
             CenterTab::Compare => self.compare.is_some(),
             CenterTab::Plan(id) => self.has_plan_tab(id),
+            CenterTab::Diagram(id) => self.diagram_tab(id).is_some(),
             _ => true,
         };
         if open(tab) {

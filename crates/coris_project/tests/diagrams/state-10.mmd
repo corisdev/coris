@@ -1,0 +1,10 @@
+stateDiagram-v2
+    classDef badBadEvent fill:#f00,color:white,font-weight:bold,stroke-width:2px,stroke:yellow
+    [*] --> Still
+    Still --> Moving
+    Moving --> Crash
+    class Crash badBadEvent
+%%= from: Mermaid documentation, State diagrams: classDef
+%%= labels: Still|Moving|Crash
+%%= boxes: 4
+%%= lines: 3

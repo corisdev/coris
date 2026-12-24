@@ -135,4 +135,4 @@ A user clicks `logo.png` in the Explorer and sees the picture instead of "logo.p
 
 ## Out of scope
 
-Audio and video; avif and other formats the renderer cannot decode; Markdown preview beside the source with scroll sync and double-click to source (VS Code's Ctrl K V); math and diagrams in Markdown; an image diff in Changes; editing images; pixel-sharp drawing when zoomed (Clarifications).
+Audio and video; avif and other formats the renderer cannot decode; Markdown preview beside the source with scroll sync and double-click to source (VS Code's Ctrl K V); math in Markdown (diagrams are drawn since `079-markdown-diagrams`); an image diff in Changes; editing images; pixel-sharp drawing when zoomed (Clarifications).

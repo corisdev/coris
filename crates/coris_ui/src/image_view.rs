@@ -1,6 +1,6 @@
 //! A file shown as a picture (`specs/050-media-preview`): a raster image,
 //! decoded off the UI thread, or an SVG drawn from its buffer at the zoom so
-//! it stays sharp. Zoom steps, Fit and placement come from
+//! it stays sharp, or a diagram (`079`). Zoom steps, Fit and placement come from
 //! `coris_project::media`; this module only draws and forwards input.
 
 use std::cell::RefCell;
@@ -20,6 +20,8 @@ use gpui_kit::{
 };
 
 use crate::Shell;
+use crate::diagram_tab::DiagramTabId;
+use crate::diagrams::Diagrams;
 use crate::editor::DocId;
 use crate::theme::{self, color, size};
 use crate::widgets::chip;
@@ -50,6 +52,22 @@ impl Zoom {
             Zoom::Scale(scale) => format!("{}%", (scale * 100.).round()),
         }
     }
+
+    /// The scale of a picture in `view`.
+    fn scale(self, natural: (f32, f32), view: Bounds<Pixels>) -> f32 {
+        let view = (f32::from(view.size.width), f32::from(view.size.height));
+        match self {
+            Zoom::Fit => media::fit_scale(natural, view, MARGIN),
+            Zoom::Scale(scale) => scale,
+        }
+    }
+}
+
+/// What holds a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureId {
+    File(DocId),
+    Diagram(DiagramTabId),
 }
 
 /// What the view of one tab has decoded, parsed and laid out.
@@ -62,9 +80,11 @@ pub struct Drawn {
     /// The file is not an image the renderer can decode.
     failed: bool,
     /// The hash of the SVG text last parsed, and what it parsed to.
-    svg: Option<(u64, Option<ParsedSvg>)>,
+    svg: Option<(u64, Option<Arc<ParsedSvg>>)>,
     /// The pixel size the SVG was last drawn at.
     svg_size: (i32, i32),
+    /// The SVG being parsed or drawn off the UI thread.
+    drawing: Option<Task<()>>,
     /// The view's bounds as last laid out, for Fit and zoom at the pointer.
     view: Bounds<Pixels>,
     /// The scale last drawn (Fit resolved), where zoom steps start.
@@ -112,6 +132,13 @@ impl Picture {
             .borrow()
             .natural
             .map(|(w, h)| (w.round() as u32, h.round() as u32))
+    }
+
+    /// The pixels an SVG was last drawn with.
+    #[cfg(test)]
+    pub fn pixels(&self) -> Option<(i32, i32)> {
+        let drawn = self.drawn.borrow();
+        drawn.image.as_ref().map(|_| drawn.svg_size)
     }
 
     /// Whether the file could not be decoded.
@@ -174,49 +201,82 @@ impl Picture {
         Some(point(px(-x), px(-y)))
     }
 
-    /// Parses the SVG `text` when it changed, and draws it at `scale`.
-    fn draw_svg(&self, text: &str, scale: Option<f32>, cx: &mut App) {
+    /// Parses the SVG `text` when it changed, and draws it at the zoom, off
+    /// the UI thread. The last picture shows meanwhile, scaled.
+    fn draw_svg(&self, text: &str, cx: &mut Context<Shell>) {
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         let hash = hasher.finish();
         let mut drawn = self.drawn.borrow_mut();
+        if drawn.drawing.is_some() {
+            return;
+        }
+        let parsed = drawn.svg.clone().filter(|(h, _)| *h == hash);
+        let known = parsed.as_ref().and(drawn.natural);
+        let (zoom, view) = (self.zoom, drawn.view);
+        let size = move |natural| svg_size(natural, zoom.scale(natural, view));
+        match &parsed {
+            Some((_, None)) => return,
+            Some(_) if known.map(size) == Some(drawn.svg_size) => return,
+            _ => {}
+        }
         let renderer = cx.svg_renderer();
-        if drawn.svg.as_ref().map(|(h, _)| *h) != Some(hash) {
-            let parsed = renderer.parse_svg(text.as_bytes()).ok();
-            drawn.natural = parsed
-                .as_ref()
-                .and_then(|svg| renderer.render_parsed(svg, 1.).ok())
-                .map(|one| {
-                    let size = one.size(0);
+        let text = parsed.is_none().then(|| text.to_owned());
+        let job = cx.background_spawn(async move {
+            let svg = match (parsed, text) {
+                (Some((_, svg)), _) => svg?,
+                (None, text) => Arc::new(renderer.parse_svg(text?.as_bytes()).ok()?),
+            };
+            let natural = match known {
+                Some(natural) => natural,
+                None => {
+                    let one = renderer.render_parsed(&svg, 1.).ok()?.size(0);
                     let density = gpui_kit::SMOOTH_SVG_SCALE_FACTOR;
-                    (
-                        size.width.0 as f32 / density,
-                        size.height.0 as f32 / density,
-                    )
-                });
-            drawn.failed = drawn.natural.is_none();
-            drawn.svg = Some((hash, parsed.filter(|_| !drawn.failed)));
-            drawn.svg_size = (0, 0);
-        }
-        let (Some(scale), Some((w, h))) = (scale, drawn.natural) else {
-            return;
-        };
-        let cap = (SVG_MAX / (w.max(h) * scale * SVG_DENSITY)).min(1.);
-        let px_size = |v: f32| ((v * scale * SVG_DENSITY * cap).round() as i32).max(1);
-        let wanted = (px_size(w), px_size(h));
-        if drawn.svg_size == wanted {
-            return;
-        }
-        let Some((_, Some(svg))) = drawn.svg.as_ref() else {
-            return;
-        };
-        let size = gpui_kit::size(DevicePixels(wanted.0), DevicePixels(wanted.1));
-        let image = renderer.render_parsed(svg, SvgSize::ExactSize(size)).ok();
-        drawn.svg_size = wanted;
-        let old = std::mem::replace(&mut drawn.image, image);
-        drop(drawn);
-        release(old, cx);
+                    (one.width.0 as f32 / density, one.height.0 as f32 / density)
+                }
+            };
+            let (w, h) = size(natural);
+            let exact = SvgSize::ExactSize(gpui_kit::size(DevicePixels(w), DevicePixels(h)));
+            let image = renderer.render_parsed(&svg, exact).ok()?;
+            Some((svg, natural, (w, h), image))
+        });
+        let drawn_later = Rc::downgrade(&self.drawn);
+        drawn.drawing = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |_, cx| {
+                let Some(drawn) = drawn_later.upgrade() else {
+                    return;
+                };
+                let mut drawn = drawn.borrow_mut();
+                drawn.drawing = None;
+                drawn.failed = result.is_none();
+                let old = match result {
+                    Some((svg, natural, size, image)) => {
+                        drawn.svg = Some((hash, Some(svg)));
+                        drawn.natural = Some(natural);
+                        drawn.svg_size = size;
+                        drawn.image.replace(image)
+                    }
+                    None => {
+                        drawn.svg = Some((hash, None));
+                        drawn.natural = None;
+                        drawn.image.take()
+                    }
+                };
+                drop(drawn);
+                release(old, cx);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
+}
+
+/// The pixels an SVG is drawn with at `scale`.
+fn svg_size((w, h): (f32, f32), scale: f32) -> (i32, i32) {
+    let cap = (SVG_MAX / (w.max(h) * scale * SVG_DENSITY)).min(1.);
+    let side = |v: f32| ((v * scale * SVG_DENSITY * cap).round() as i32).max(1);
+    (side(w), side(h))
 }
 
 /// Takes a drawn image off the GPU when no other tab shows it.
@@ -250,7 +310,9 @@ pub fn load(path: PathBuf, kind: MediaKind, cx: &mut App) -> Task<Option<Arc<Ren
 /// The status bar's part for an image tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageStatus {
-    pub doc: DocId,
+    pub id: PictureId,
+    /// The kind of a diagram, which has no size worth a word.
+    pub kind: Option<&'static str>,
     pub natural: Option<(u32, u32)>,
     pub bytes: u64,
     pub zoom: Zoom,
@@ -261,7 +323,7 @@ pub struct ImageStatus {
 /// "1280 × 720", "48.2 KiB" and the zoom, which opens a menu of Fit and
 /// the steps.
 pub fn status(status: &ImageStatus, cx: &mut Context<Shell>) -> impl IntoElement {
-    let id = status.doc;
+    let id = status.id;
     let menu = status.menu.then(|| {
         let item = |zoom: Zoom| {
             let current = zoom == status.zoom;
@@ -312,7 +374,11 @@ pub fn status(status: &ImageStatus, cx: &mut Context<Shell>) -> impl IntoElement
                 .test_support(),
         )
     });
-    let size_text = status.natural.map(|(w, h)| format!("{w} \u{d7} {h}"));
+    let facts = status.kind.is_none();
+    let size_text = status
+        .natural
+        .filter(|_| facts)
+        .map(|(w, h)| format!("{w} \u{d7} {h}"));
     div()
         .flex()
         .items_center()
@@ -324,12 +390,21 @@ pub fn status(status: &ImageStatus, cx: &mut Context<Shell>) -> impl IntoElement
                 .child(text)
                 .test_support()
         }))
-        .child(
+        .when(facts, |bar| {
+            bar.child(
+                div()
+                    .id("image-bytes")
+                    .child(coris_project::doc::human_size(status.bytes))
+                    .test_support(),
+            )
+        })
+        .children(status.kind.map(|kind| {
             div()
-                .id("image-bytes")
-                .child(coris_project::doc::human_size(status.bytes))
-                .test_support(),
-        )
+                .id("diagram-kind")
+                .aria_label(kind)
+                .child(kind)
+                .test_support()
+        }))
         .child(
             div()
                 .relative()
@@ -351,7 +426,7 @@ pub fn status(status: &ImageStatus, cx: &mut Context<Shell>) -> impl IntoElement
 
 /// The view of a picture: `svg` is the buffer's text for an SVG.
 pub fn render(
-    id: DocId,
+    id: PictureId,
     picture: &Picture,
     svg: Option<&str>,
     name: &str,
@@ -359,20 +434,14 @@ pub fn render(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     if let Some(text) = svg {
-        picture.draw_svg(text, None, cx);
+        picture.draw_svg(text, cx);
     }
     let (natural, view) = {
         let drawn = picture.drawn.borrow();
         (drawn.natural, drawn.view)
     };
     let view_size = (f32::from(view.size.width), f32::from(view.size.height));
-    let scale = natural.map(|n| match picture.zoom {
-        Zoom::Fit => media::fit_scale(n, view_size, MARGIN),
-        Zoom::Scale(scale) => scale,
-    });
-    if let Some(text) = svg {
-        picture.draw_svg(text, scale, cx);
-    }
+    let scale = natural.map(|n| picture.zoom.scale(n, view));
     let drawn = picture.drawn.clone();
     let measure = canvas(
         move |bounds, window, _| {
@@ -412,7 +481,9 @@ pub fn render(
                     .cursor_pointer()
                     .child("Open as Text")
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_image_as_text(id, window, cx)
+                        if let PictureId::File(id) = id {
+                            this.open_image_as_text(id, window, cx)
+                        }
                     }))
                     .test_support(),
             )
@@ -467,7 +538,11 @@ pub fn render(
         .overflow_hidden()
         .font_family(cx.global::<crate::widgets::Fonts>().ui.clone())
         .text_size(size(theme::TEXT_BASE))
-        .bg(color(theme::BACKGROUND))
+        .bg(color(match id {
+            PictureId::File(_) => theme::BACKGROUND,
+            // The background a diagram is drawn on, so it has no edge.
+            PictureId::Diagram(_) => theme::SUNKEN,
+        }))
         .child(measure)
         .child(body)
         .test_support()
@@ -515,7 +590,7 @@ impl Shell {
     /// pointer; the zoom menu passes no pointer and zooms around the middle.
     pub(crate) fn step_image_zoom(
         &mut self,
-        id: DocId,
+        id: PictureId,
         out: bool,
         at: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
@@ -527,7 +602,13 @@ impl Shell {
     }
 
     /// Wheel and pinch zoom: the scale drawn times `factor`.
-    fn zoom_image_by(&mut self, id: DocId, factor: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn zoom_image_by(
+        &mut self,
+        id: PictureId,
+        factor: f32,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(scale) = self.picture(id, cx).map(|p| p.scale()) else {
             return;
         };
@@ -538,7 +619,7 @@ impl Shell {
     /// Sets the zoom of the image tab `id`, keeping the point under `at`.
     pub(crate) fn set_image_zoom(
         &mut self,
-        id: DocId,
+        id: PictureId,
         zoom: Zoom,
         at: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
@@ -550,7 +631,10 @@ impl Shell {
             Zoom::Scale(to) => picture.scroll_for(to, at),
             Zoom::Fit => Some(Point::default()),
         };
-        self.editors.update(cx, |e, cx| e.set_zoom(id, zoom, cx));
+        match id {
+            PictureId::File(id) => self.editors.update(cx, |e, cx| e.set_zoom(id, zoom, cx)),
+            PictureId::Diagram(id) => self.set_diagram_zoom(id, zoom),
+        }
         if let Some(offset) = scroll {
             picture.scroll.set_offset(offset);
         }
@@ -574,6 +658,17 @@ impl Shell {
 
     /// The status bar's part while the active tab shows a picture.
     pub(crate) fn image_status(&self, cx: &App) -> Option<ImageStatus> {
+        if let crate::CenterTab::Diagram(id) = self.center {
+            let tab = self.diagram_tab(id)?;
+            return Some(ImageStatus {
+                id: PictureId::Diagram(id),
+                kind: Some(Diagrams::kind_of(&tab.source, cx)?),
+                natural: None,
+                bytes: 0,
+                zoom: tab.picture.zoom,
+                menu: self.zoom_menu,
+            });
+        }
         let id = self.active_doc()?;
         let doc = self.editors.read(cx).doc(id)?;
         let picture = doc.picture.as_ref()?;
@@ -584,8 +679,15 @@ impl Shell {
         } else {
             return None;
         };
+        let kind = if coris_project::diagram::is_diagram_file(&doc.path) {
+            let source = doc.state.read(cx).value();
+            Some(Diagrams::kind_of(&source, cx)?)
+        } else {
+            None
+        };
         Some(ImageStatus {
-            doc: id,
+            id: PictureId::File(id),
+            kind,
             natural: picture.natural(),
             bytes,
             zoom: picture.zoom,
@@ -593,8 +695,11 @@ impl Shell {
         })
     }
 
-    fn picture(&self, id: DocId, cx: &App) -> Option<Picture> {
-        self.editors.read(cx).doc(id)?.picture.clone()
+    fn picture(&self, id: PictureId, cx: &App) -> Option<Picture> {
+        match id {
+            PictureId::File(id) => self.editors.read(cx).doc(id)?.picture.clone(),
+            PictureId::Diagram(id) => Some(self.diagram_tab(id)?.picture.clone()),
+        }
     }
 }
 

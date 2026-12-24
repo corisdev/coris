@@ -1,0 +1,8 @@
+graph TD
+  A["POST /refunds (v2)"] --> B["RefundService.create()<br/>src/refunds.rs"]
+  B --> C[("payments<br/>refunds table")]
+  B -->|"Result&lt;Id&gt;"| D["200 OK"]
+%%= from: as agents write, with quotes, brackets and line breaks
+%%= labels: POST /refunds (v2)|RefundService.create()|payments|refunds table|Result<Id>
+%%= boxes: 4
+%%= lines: 3

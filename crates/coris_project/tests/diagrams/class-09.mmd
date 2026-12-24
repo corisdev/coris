@@ -1,0 +1,15 @@
+classDiagram
+  class Logger {
+    -Logger instance$
+    +log(msg)*
+    #level() int
+    ~reset() void
+  }
+  class FileLogger {
+    +open(path) File
+  }
+  Logger <|-- FileLogger
+%%= from: as agents write, abstract and static members
+%%= labels: Logger|instance|+log(msg)|FileLogger|+open(path) : File
+%%= boxes: 2
+%%= lines: 1

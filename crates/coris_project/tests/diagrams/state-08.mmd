@@ -1,0 +1,14 @@
+stateDiagram-v2
+  direction LR
+  [*] --> Idle
+  Idle --> Running : prompt sent
+  Running --> Waiting : asks permission
+  Waiting --> Running : allowed
+  Waiting --> Idle : cancelled
+  Running --> Idle : turn ends
+  Running --> Failed : error
+  Failed --> [*]
+%%= from: as agents write, an agent session
+%%= labels: Idle|Running|Waiting|Failed|prompt sent|asks permission|allowed|error
+%%= boxes: 6
+%%= lines: 8

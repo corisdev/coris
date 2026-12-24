@@ -1,0 +1,24 @@
+classDiagram
+  direction LR
+  class OrderService {
+    -repo: Arc~Repository~
+    +create(order: NewOrder) Result~Order~
+  }
+  class Repository {
+    <<trait>>
+    +insert(order: Order)
+  }
+  class PgRepository {
+    -pool: PgPool
+  }
+  class Order {
+    +id: Uuid
+    +total: Decimal
+  }
+  OrderService --> Repository : uses
+  Repository <|.. PgRepository
+  Repository ..> Order
+%%= from: as agents write, Rust types
+%%= labels: OrderService|Repository|PgRepository|Order|+create(order: NewOrder) : Result<Order>|-repo: Arc|trait|uses
+%%= boxes: 4
+%%= lines: 3

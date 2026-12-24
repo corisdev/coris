@@ -205,7 +205,7 @@ fn px_one() -> gpui_kit::Pixels {
 }
 
 /// A file name for the export: the title without path separators.
-fn file_name(title: &str) -> String {
+pub(crate) fn file_name(title: &str, extension: &str) -> String {
     let clean: String = title
         .chars()
         .map(|c| {
@@ -216,7 +216,7 @@ fn file_name(title: &str) -> String {
             }
         })
         .collect();
-    format!("{}.md", clean.trim())
+    format!("{}.{extension}", clean.trim())
 }
 
 /// The newest user message with a checkpoint: where Fork session… starts.
@@ -423,7 +423,7 @@ impl Shell {
             return;
         };
         let start = session.info.folder.clone();
-        let name = file_name(&session.info.title);
+        let name = file_name(&session.info.title, "md");
         let rx = cx.prompt_for_new_path(&start, Some(&name));
         cx.spawn_in(window, async move |_, cx| {
             if let Ok(Ok(Some(path))) = rx.await {

@@ -1,0 +1,13 @@
+erDiagram
+    CAR {
+        string registrationNumber
+    }
+    PERSON ||--o{ CAR : owns
+    PERSON }|--|| HOUSE : "lives in"
+    style PERSON fill:#f9f,stroke:#333,stroke-width:4px
+    classDef green fill:#9f6
+    class HOUSE green
+%%= from: Mermaid documentation, Entity relationship diagrams: styles
+%%= labels: PERSON|CAR|HOUSE|owns|lives in
+%%= boxes: 3
+%%= lines: 2

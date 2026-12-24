@@ -58,6 +58,7 @@ pub(crate) fn movable(tab: CenterTab) -> bool {
             | CenterTab::Graph
             | CenterTab::Merge(_)
             | CenterTab::Plan(_)
+            | CenterTab::Diagram(_)
             | CenterTab::TaskOutput(_)
     )
 }
@@ -414,8 +415,8 @@ impl Shell {
     /// Brings the tab of `tab` into view in its group's tab bar.
     pub(crate) fn scroll_to_tab(&self, tab: CenterTab, cx: &App) {
         let ix = self.groups.owner(&tab);
-        // The bar's scrolled row holds the file, then diff, merge, plan and
-        // output tabs.
+        // The bar's scrolled row holds the file, then diff, merge, plan,
+        // diagram and output tabs.
         let position = self
             .file_tabs(cx)
             .iter()
@@ -423,6 +424,7 @@ impl Shell {
             .chain(self.diff_tabs(cx).iter().map(|t| CenterTab::Diff(t.id)))
             .chain(self.merge_tabs(cx).iter().map(|t| CenterTab::Merge(t.id)))
             .chain(self.plan_tab_infos().iter().map(|t| CenterTab::Plan(t.id)))
+            .chain(self.diagram_tabs.iter().map(|t| CenterTab::Diagram(t.id)))
             .chain(
                 self.output_tabs(cx)
                     .iter()
@@ -459,6 +461,11 @@ impl Shell {
             .into_iter()
             .filter(|t| self.group_owns(ix, CenterTab::Plan(t.id)))
             .collect();
+        let diagram_tabs: Vec<crate::diagram_tab::DiagramTabInfo> = self
+            .diagram_tab_infos()
+            .into_iter()
+            .filter(|t| self.group_owns(ix, CenterTab::Diagram(t.id)))
+            .collect();
         let output_tabs: Vec<crate::task_output::OutputTabInfo> = self
             .output_tabs(cx)
             .into_iter()
@@ -474,6 +481,7 @@ impl Shell {
                 m.update(cx, |m, cx| m.toolbar(agent, cx))
             }),
             CenterTab::Diff(id) => self.diff_toolbar(id, cx),
+            CenterTab::Diagram(id) => self.diagram_toolbar(id, cx),
             _ => None,
         };
         let content = self.tab_body(active, cx);
@@ -486,6 +494,7 @@ impl Shell {
             diff_tabs: &diff_tabs,
             merge_tabs: &merge_tabs,
             plan_tabs: &plan_tabs,
+            diagram_tabs: &diagram_tabs,
             output_tabs: &output_tabs,
             title_toolbar,
             draft: main && self.draft_shown(cx),
@@ -526,6 +535,7 @@ impl Shell {
             CenterTab::Settings => Some(self.settings_body(cx)),
             CenterTab::Compare => Some(self.compare_body(cx)),
             CenterTab::Plan(id) => Some(self.plan_body(id, cx)),
+            CenterTab::Diagram(id) => Some(self.diagram_body(id, cx)),
             CenterTab::Terminal => {
                 let reopen = self.session_cli_reopen(cx);
                 Some(crate::terminals::render(&self.terminals, reopen, cx).into_any_element())

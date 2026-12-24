@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 
 use crate::chat::{act, eid, link, markdown_style};
+use crate::diagrams::Place;
 use crate::icons::{Codicon, codicon};
 use crate::plan_card::{ReadPlan, comments_text, part_row, safe};
 use crate::theme::{self, color, size};
@@ -85,6 +86,15 @@ impl Shell {
 
     fn plan_tab_mut(&mut self, id: PlanTabId) -> Option<&mut PlanTab> {
         self.plan_tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    pub(crate) fn plan_tab_list(&self, id: PlanTabId) -> Option<ListState> {
+        self.plan_tab(id).map(|t| t.list.clone())
+    }
+
+    /// The session and the plan of a tab.
+    pub(crate) fn plan_of_tab(&self, id: PlanTabId) -> Option<(SessionId, u64)> {
+        self.plan_tab(id).map(|t| (t.session.clone(), t.plan))
     }
 
     pub(crate) fn has_plan_tab(&self, id: PlanTabId) -> bool {
@@ -482,7 +492,15 @@ impl RowState {
             .or_insert_with(|| cx.new(|cx| TextViewState::markdown(&part.source, cx)))
             .clone();
         let selected = !text.read(cx).selected_text().is_empty();
-        let view = safe(markdown_style(TextView::new(&text), &self.mono));
+        let view = safe(
+            markdown_style(TextView::new(&text), &self.mono),
+            Place::PlanPart {
+                tab: self.tab,
+                part: ix,
+            },
+            &self.mono,
+            &self.shell,
+        );
         let group: SharedString = format!("plan-part-{}-{ix}", self.tab.0).into();
         let tab = self.tab;
         let line_height = (self.font * theme::LINE_HEIGHT_MESSAGE / theme::TEXT_MESSAGE).round();

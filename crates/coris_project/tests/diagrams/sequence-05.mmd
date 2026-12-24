@@ -1,0 +1,17 @@
+sequenceDiagram
+    Alice->Bob: Hello Bob, how are you?
+    loop Every minute
+        Bob-->Alice: Great!
+    end
+    alt is sick
+        Bob->>Alice: Not so good :(
+    else is well
+        Bob->>Alice: Feeling fresh like a daisy
+    end
+    opt Extra response
+        Bob->>Alice: Thanks for asking
+    end
+%%= from: Mermaid documentation, Sequence diagrams: loops, alt and opt
+%%= labels: Every minute|is sick|is well|Extra response|Not so good|Thanks for asking
+%%= boxes: 2
+%%= lines: 5

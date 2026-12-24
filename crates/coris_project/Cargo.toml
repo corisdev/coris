@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 ignore.workspace = true
 jsonc-parser.workspace = true
+markdown.workspace = true
+merman.workspace = true
 notify.workspace = true
 regex.workspace = true
 saphyr.workspace = true

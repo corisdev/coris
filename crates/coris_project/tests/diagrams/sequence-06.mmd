@@ -1,0 +1,19 @@
+sequenceDiagram
+    par Alice to Bob
+        Alice->>Bob: Go help John
+    and Alice to John
+        Alice->>John: I want this done today
+    end
+    critical Establish a connection
+        Bob->>John: connect
+    option Network timeout
+        Bob->>Bob: Log error
+    end
+    break when the booking fails
+        John-->>Alice: show failure
+    end
+    John->>Bob: done
+%%= from: Mermaid documentation, Sequence diagrams: parallel, critical and break
+%%= labels: Alice to Bob|Alice to John|Establish a connection|Network timeout|the booking fails
+%%= boxes: 3
+%%= lines: 6

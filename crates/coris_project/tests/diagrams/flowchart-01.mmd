@@ -1,0 +1,8 @@
+flowchart TD
+  A[Refund request] --> B{Amount left?}
+  B -->|yes| C[Call provider]
+  B -->|no| D[Refuse]
+%%= from: as agents write
+%%= labels: Refund request|Amount left?|Call provider|Refuse|yes|no
+%%= boxes: 4
+%%= lines: 3

@@ -1,0 +1,10 @@
+gantt
+    dateFormat YYYY-MM-DD
+    apple :a, 2017-07-20, 1w
+    banana :crit, b, 2017-07-23, 1d
+    cherry :active, c, after b a, 1d
+    kiwi   :d, 2017-07-20, until b c
+%%= from: Mermaid documentation, Gantt diagrams: until
+%%= labels: apple|banana|cherry|kiwi
+%%= boxes: 4
+%%= lines: 0

@@ -1,0 +1,13 @@
+---
+title: Mô hình
+---
+classDiagram
+  class DonHang["Đơn hàng"] {
+    +Tiền tổng
+  }
+  class KhachHang["Khách hàng"]
+  KhachHang "1" --> "*" DonHang : đặt
+%%= from: as agents write, a model in Vietnamese with a title
+%%= labels: Đơn hàng|Khách hàng|đặt|+Tiền tổng
+%%= boxes: 2
+%%= lines: 1

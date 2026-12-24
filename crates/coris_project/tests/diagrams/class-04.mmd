@@ -1,0 +1,13 @@
+classDiagram
+    class Square~Shape~{
+        int id
+        List~int~ position
+        setPoints(List~int~ points)
+        getPoints() List~int~
+    }
+    Square : -List~string~ messages
+    Square : +getDistanceMatrix() List~List~int~~
+%%= from: Mermaid documentation, Class diagrams: generic types
+%%= labels: Square<Shape>|List<int> position|getPoints() : List<int>|getDistanceMatrix()
+%%= boxes: 1
+%%= lines: 0

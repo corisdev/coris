@@ -1,0 +1,14 @@
+sequenceDiagram
+  title Token refresh
+  participant B as Trình duyệt
+  participant A as API
+  B->>A: GET /me
+  A-->>B: 401 Unauthorized
+  rect rgb(40, 60, 90)
+    B->>A: POST /refresh
+    A-->>B: retry with<br/>new token
+  end
+%%= from: as agents write, with a title, line breaks and a highlight
+%%= labels: Token refresh|Trình duyệt|401 Unauthorized|retry with|new token
+%%= boxes: 2
+%%= lines: 4

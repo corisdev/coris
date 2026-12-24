@@ -1,0 +1,15 @@
+sequenceDiagram
+  participant W as Worker
+  participant Q as Queue
+  loop until stopped
+    W->>Q: poll
+    Q--)W: job #42; retry=0
+    W->>W: backoff
+    W-xQ: lost
+    W<<->>Q: heartbeat
+  end
+  W-->>Q: ack
+%%= from: as agents write, messages to itself and all arrows
+%%= labels: Worker|Queue|poll|backoff|ack|lost
+%%= boxes: 2
+%%= lines: 6

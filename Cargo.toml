@@ -41,8 +41,13 @@ nix = { version = "0.28", default-features = false, features = ["user", "signal"
 portable-pty = "0.9"
 alacritty_terminal = { version = "0.26", default-features = false }
 # Markdown parser of the chat's text component (already in the lock file through
-# gpui-kit), only inside `coris_agent::plan` (`069`).
+# gpui-kit), only inside `coris_agent::plan` (`069`) and
+# `coris_project::diagram::blocks` (`079`).
 markdown = "1.0"
+# Draws Mermaid diagrams as SVG (`079`), only inside `coris_project::diagram`.
+# Pinned: its tests for hostile texts must run on each new version. No
+# `layout-elk`: that part is EPL-2.0.
+merman = { version = "=0.13.1", default-features = false, features = ["svg", "layout-shoal", "native-compact", "parity-svg", "system-clock", "system-timezone", "diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state", "diagram-er", "diagram-gantt"] }
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -114,3 +119,63 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
+
+# The download stays small (`079` research R2): `merman` is large, and only its
+# own crates are built for size. Panics must unwind: `coris_project::diagram`
+# and others catch them.
+[profile.release]
+strip = "symbols"
+
+[profile.release.package.merman]
+opt-level = "z"
+
+[profile.release.package.merman-core]
+opt-level = "z"
+
+[profile.release.package.merman-core-flow]
+opt-level = "z"
+
+[profile.release.package.merman-core-graph]
+opt-level = "z"
+
+[profile.release.package.merman-core-preprocess]
+opt-level = "z"
+
+[profile.release.package.merman-core-sequence]
+opt-level = "z"
+
+[profile.release.package.merman-core-structured]
+opt-level = "z"
+
+[profile.release.package.merman-layout-shoal]
+opt-level = "z"
+
+[profile.release.package.merman-markup]
+opt-level = "z"
+
+[profile.release.package.merman-model]
+opt-level = "z"
+
+[profile.release.package.merman-render]
+opt-level = "z"
+
+[profile.release.package.merman-render-core]
+opt-level = "z"
+
+[profile.release.package.merman-render-flow]
+opt-level = "z"
+
+[profile.release.package.merman-render-graph]
+opt-level = "z"
+
+[profile.release.package.merman-render-sequence]
+opt-level = "z"
+
+[profile.release.package.merman-render-structured]
+opt-level = "z"
+
+[profile.release.package.merman-theme-contract]
+opt-level = "z"
+
+[profile.release.package.merman-unicode-linebreak]
+opt-level = "z"

@@ -1,0 +1,15 @@
+sequenceDiagram
+  participant C as Client
+  participant R as refunds.rs
+  participant P as payments.rs
+  participant X as Provider
+  C->>R: POST /refunds
+  R->>P: refund(amount)
+  P->>X: POST /v1/refunds
+  X-->>P: 200 OK
+  P-->>R: Ok(id)
+  R-->>C: 201 Created
+%%= from: as agents write, a request through services
+%%= labels: Client|refunds.rs|payments.rs|Provider|POST /refunds|refund(amount)|201 Created
+%%= boxes: 4
+%%= lines: 6

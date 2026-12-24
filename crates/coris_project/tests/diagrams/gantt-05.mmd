@@ -1,0 +1,14 @@
+gantt
+  title Release plan
+  dateFormat YYYY-MM-DD
+  axisFormat %d/%m
+  section Build
+  Core crate :done, core, 2026-01-05, 5d
+  User interface :active, crit, ui, after core, 7d
+  section Ship
+  Beta :beta, after ui, 3d
+  Release :milestone, m1, after beta, 0d
+%%= from: as agents write, a release plan
+%%= labels: Release plan|Build|Core crate|User interface|Ship|Beta|Release
+%%= boxes: 4
+%%= lines: 0

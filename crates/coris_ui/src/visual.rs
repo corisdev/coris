@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -35,6 +35,12 @@
 //! comments, `plan=changes` the second plan with what changed,
 //! `plan=answered` plans after their answers, and `plan=shown` one the agent
 //! did not ask about.
+//!
+//! `diagrams` shows Mermaid diagrams in a message, as `Diagrams.dc.html`
+//! draws them (`079`); `diagrams=mistakes` ones that cannot be drawn,
+//! `diagrams=nested` in a list and a quote, `diagrams=tab` one in its tab,
+//! `diagrams=plan` in a plan's tab, and `diagrams=preview` the preview of the
+//! folder's `README.md`.
 //!
 //! `lsp=<file>` turns the folder's language servers on with
 //! `coris-fake-lsp` serving `.rs` and `.toml` files, opens `<file>` with
@@ -655,7 +661,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let settings = user_dir.join("settings.json");
     if matches!(
         view,
-        "chat" | "new-session" | "plan" | "tasks-running" | "task-output"
+        "chat" | "new-session" | "plan" | "diagrams" | "tasks-running" | "task-output"
     ) {
         let fake = std::env::current_exe()
             .ok()
@@ -1677,6 +1683,15 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         })
         .expect("the window is open");
     }
+    if view == "diagrams" {
+        let folder = folder.canonicalize().expect("the folder exists");
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                sample_diagrams(shell, query, folder, window, cx)
+            })
+        })
+        .expect("the window is open");
+    }
     if view == "dialog" {
         cx.update_window(window.into(), |_, window, cx| {
             sample_dialog(query, window, cx)
@@ -1714,6 +1729,16 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             }
         })
         .expect("the window is open");
+    }
+    if view == "diagrams" {
+        for _ in 0..100 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let diagrams = cx.update(crate::diagrams::Diagrams::global);
+            if cx.update(|cx| diagrams.read(cx).is_idle()) {
+                break;
+            }
+        }
     }
     // A toast lives 5 s: the dialog and toast shots wait less than that.
     let settle = if view == "toasts" { 5 } else { 20 };
@@ -1883,6 +1908,90 @@ fn sample_plan(
         "menu" => shell.toggle_plan_menu(&id, RequestId(1), cx),
         "changes" => shell.toggle_plan_changes(&id, ix, newest, cx),
         "tab" => shell.open_plan(&id, plan, cx),
+        _ => {}
+    }
+}
+
+/// The messages of `Diagrams.dc.html` in a session of the fake agent.
+fn sample_diagrams(
+    shell: &mut Shell,
+    query: &str,
+    folder: std::path::PathBuf,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<Shell>,
+) {
+    use coris_agent::{OutgoingMessage, Update};
+    let text = match query {
+        "mistakes" => {
+            "```mermaid\nflowchart TD\n  A[Refund request] --> B{Amount left?}\n  B --yes-> C[Call provider\n```\n\n\
+             ```mermaid\nmindmap\n  root((Refunds))\n```\n"
+        }
+        "nested" => {
+            "1. A step with a diagram:\n\n   ```mermaid\n   flowchart LR\n     A[Refund] --> B{Left?}\n   ```\n\n\
+             2. The next step.\n\n> A quote:\n>\n> ```mermaid\n> sequenceDiagram\n>   A->>B: Ask\n> ```\n"
+        }
+        _ => {
+            "The handler checks the amount, then asks the payment module:\n\n\
+             ```mermaid\n---\ntitle: Refund rules\n---\nflowchart TD\n  A[Refund request] --> B{Amount left?}\n\
+             \x20 B -->|yes| C[Call provider]\n  B -->|no| D[Answer 422]\n  C --> E[Save refund]\n```\n\n\
+             The calls, in order:\n\n\
+             ```mermaid\nsequenceDiagram\n  participant H as orders.rs\n  participant P as payments.rs\n\
+             \x20 participant S as Provider\n  H->>P: refund(order, amount)\n  P->>S: POST /refunds\n\
+             \x20 S-->>P: refund id\n  P-->>H: Refund\n```\n\nNothing else changes.\n"
+        }
+    };
+    let composer = shell.new_composer("Fake", window, cx);
+    let start = crate::agent_sessions::StartSession {
+        agent_id: "fake".into(),
+        folder: folder.clone(),
+        workdir: coris_agent::SessionWorkdir::Project(folder.clone()),
+        run_mode: coris_agent::RunMode::Chat,
+        task: String::new(),
+        attachments: Vec::new(),
+        setup: None,
+        attempt: None,
+    };
+    let agents = shell.agents.clone();
+    let id = agents
+        .update(cx, |a, cx| a.start(start, composer, cx))
+        .expect("the fake agent starts");
+    agents.update(cx, |a, cx| {
+        let s = a.session_mut(&id).expect("just started");
+        let ask = "How does a refund move through the services?";
+        s.conversation
+            .apply(Update::UserPrompt(OutgoingMessage::text(ask)));
+        s.conversation.apply(Update::Accepted);
+        s.conversation.apply(match query {
+            "plan" => Update::PlanText {
+                id: "p".into(),
+                text: format!("# Partial refunds\n\n{text}"),
+            },
+            _ => Update::AgentChunk {
+                text: text.into(),
+                message_id: Some("m1".into()),
+            },
+        });
+        s.info.title = "Refund flow".into();
+        s.list.reset(s.conversation.entries().len() + 1);
+        cx.notify();
+    });
+    match query {
+        "tab" => {
+            let block = coris_project::diagram::blocks(text).remove(0);
+            let place = crate::diagrams::Place::Message {
+                session: id,
+                row: 1,
+            };
+            let spot = crate::diagrams::Spot::new(place, block.range.start, &block.source);
+            shell.open_diagram(&spot, &block.source.into(), "Refund rules", window, cx);
+        }
+        "plan" => {
+            let agents = agents.read(cx);
+            let s = agents.session(&id).expect("just started");
+            let at = s.conversation.newest_plan().expect("a plan").1.at;
+            shell.open_plan(&id, at, cx);
+        }
+        "preview" => shell.open_file_preview(folder.join("README.md"), window, cx),
         _ => {}
     }
 }
