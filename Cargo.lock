@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "coris"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "coris_ui",
  "coris_workspace",
@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "coris_agent"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "agent-client-protocol",
  "base64 0.22.1",
@@ -1370,7 +1370,7 @@ dependencies = [
 
 [[package]]
 name = "coris_git"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "git2",
  "tempfile",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "coris_lsp"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "coris_settings",
  "coris_workspace",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "coris_project"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "ignore",
  "jsonc-parser",
@@ -1417,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "coris_settings"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "jsonc-parser",
  "serde",
@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "coris_terminal"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "alacritty_terminal",
  "nix",
@@ -1441,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "coris_ui"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "coris_agent",
  "coris_git",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "coris_workspace"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "coris_settings",
  "flate2",

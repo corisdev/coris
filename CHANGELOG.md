@@ -5,6 +5,22 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.26] - 2026-12-24
+
+### Features
+
+- **ui:** Draw mermaid diagrams in markdown (079) ([`eb605c5`](https://github.com/shoaldev/coris/commit/eb605c5f2f443f5198abf7de8b641295a1e59d80))
+- **lsp:** [**breaking**] Turn language servers on each time a folder opens (019) ([`ddf91aa`](https://github.com/shoaldev/coris/commit/ddf91aa8ac861ae0c6499714d9dcc9479c9442b0))
+- **ui:** List started folders first, collapsed, in the lsp panel (083) ([`8de80e9`](https://github.com/shoaldev/coris/commit/8de80e90a0f3713f2db1c5cff6ea2dec2beb0c48))
+
+### Specifications
+
+- **spec:** Plan and tasks for markdown diagrams (079) ([`77a8c64`](https://github.com/shoaldev/coris/commit/77a8c646fd4d0d974b21eb3197769f7f602fcbac))
+
+### CI
+
+- **release:** Publish only once ci has passed ([`041d7c9`](https://github.com/shoaldev/coris/commit/041d7c970f2ff3b632674fd44ed7fbf589e6fc95))
+- Cope with the shortage of macos runners ([`436cafd`](https://github.com/shoaldev/coris/commit/436cafdb62228d890b46a6e8c4bc2784cc28c8ae))
 ## [0.1.0-alpha.25] - 2026-12-24
 
 ### Features
