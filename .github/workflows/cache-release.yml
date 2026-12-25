@@ -3,16 +3,22 @@ name: Cache release
 # Warms the release build cache on main. A tag build cannot read caches saved
 # by other tags, only the default branch's, so without this every release
 # compiles from scratch. Runs when Cargo.lock changes, the moment the cache goes
-# stale, except for a release's version bump, and on demand.
+# stale, except when the push ends in a release's version bump: then it runs once
+# that release is out. Also on demand.
 on:
   push:
     branches: [main]
     paths: [Cargo.lock, rust-toolchain.toml]
+  # Runs on main, so the cache it saves is main's.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
 
 concurrency:
   group: cache-release
-  cancel-in-progress: true
+  # A release that ends, even a failed one, must not stop a build under way.
+  cancel-in-progress: ${{ github.event_name != 'workflow_run' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,7 +28,12 @@ jobs:
     name: build (${{ matrix.name }})
     # A version bump changes Cargo.lock too, at the moment the tag build needs
     # the macOS runners; the tag build still restores the last cache of main.
-    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release)') }}
+    # The same push may bring new dependencies, so a published release runs this.
+    if: >-
+      ${{ github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      || github.event_name != 'workflow_run'
+      && !startsWith(github.event.head_commit.message, 'chore(release)') }}
     strategy:
       fail-fast: false
       matrix:
