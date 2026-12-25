@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
+use coris_settings::{AppearanceSettings, FontUse};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, Div, ElementId, FontWeight, Global, Image, ImageFormat, InteractiveElement as _,
@@ -14,31 +15,51 @@ use gpui_kit::{
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 
-/// Font families in use, resolved once at start: the design's fonts when
-/// they are installed, the platform's otherwise.
-#[derive(Clone)]
+/// The fonts in use (`016`), set by `crate::apply_theme`.
+#[derive(Clone, PartialEq)]
 pub struct Fonts {
     pub ui: SharedString,
     pub mono: SharedString,
 }
 
+/// The families installed, read once at start: it takes too long to do at
+/// each change of the settings.
+pub(crate) struct InstalledFonts(pub Vec<String>);
+
+impl Global for InstalledFonts {}
+
 impl Global for Fonts {}
 
 impl Fonts {
+    /// Reads the installed families, which [`Self::of`] chooses from.
     pub fn install(cx: &mut App) {
         let installed = cx.text_system().all_font_names();
-        let pick = |wanted: &str, fallback: &str| -> SharedString {
-            if installed.iter().any(|name| name == wanted) {
-                wanted.to_owned().into()
+        cx.set_global(InstalledFonts(installed));
+    }
+
+    /// The fonts to draw with for `appearance`.
+    pub(crate) fn of(appearance: &AppearanceSettings, cx: &App) -> Self {
+        let installed = &cx.global::<InstalledFonts>().0;
+        let family = |font: FontUse, chosen: &Option<String>, system: &'static str| {
+            let name = font.in_use(chosen.as_deref(), installed).name;
+            if name == font.system_name() {
+                system.into()
             } else {
-                fallback.to_owned().into()
+                name.into()
             }
         };
-        let fonts = Self {
-            ui: pick(theme::UI_FONT, theme::UI_FONT_FALLBACK),
-            mono: pick(theme::MONO_FONT, theme::MONO_FONT_FALLBACK),
-        };
-        cx.set_global(fonts);
+        Self {
+            ui: family(
+                FontUse::Interface,
+                &appearance.interface_font,
+                theme::UI_FONT_FALLBACK,
+            ),
+            mono: family(
+                FontUse::Code,
+                &appearance.code_font,
+                theme::MONO_FONT_FALLBACK,
+            ),
+        }
     }
 
     pub fn mono(cx: &App) -> SharedString {

@@ -338,6 +338,10 @@ impl Graph {
         }
     }
 
+    pub(crate) fn remeasure(&self) {
+        self.list.remeasure();
+    }
+
     /// Shows `repo` and reads its first page, limited to `filter`, or, when
     /// `initial` is given, to the branches it names.
     pub fn open(

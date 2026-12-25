@@ -92,6 +92,12 @@ impl Shell {
         self.plan_tab(id).map(|t| t.list.clone())
     }
 
+    pub(crate) fn remeasure_plan_tabs(&self) {
+        for tab in &self.plan_tabs {
+            tab.list.remeasure();
+        }
+    }
+
     /// The session and the plan of a tab.
     pub(crate) fn plan_of_tab(&self, id: PlanTabId) -> Option<(SessionId, u64)> {
         self.plan_tab(id).map(|t| (t.session.clone(), t.plan))

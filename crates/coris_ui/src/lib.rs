@@ -370,12 +370,15 @@ impl gpui_kit::Global for Appearance {}
 fn apply_theme(appearance: &coris_settings::AppearanceSettings, cx: &mut App) {
     syntax::register_languages();
     themes::set(appearance.theme);
+    themes::set_metrics(themes::Metrics::of(appearance));
     Theme::change(ThemeMode::Dark, None, cx);
-    let fonts = cx.global::<Fonts>().clone();
+    let fonts = Fonts::of(appearance, cx);
+    cx.set_global(fonts.clone());
     Theme::update(cx, |t| {
         t.font_family = fonts.ui;
         t.mono_font_family = fonts.mono;
-        t.font_size = size(theme::TEXT_BASE);
+        t.font_size = theme::text(theme::TEXT_BASE);
+        t.mono_font_size = theme::code(theme::TEXT_BASE);
         t.background = color(theme::BACKGROUND).into();
         t.foreground = color(theme::FOREGROUND_BRIGHT).into();
         t.muted_foreground = color(theme::SUBTLE).into();
@@ -717,6 +720,8 @@ pub struct Shell {
     /// draws the windows with another one while open.
     appearance: coris_settings::AppearanceSettings,
     theme_picker: Option<Entity<theme_picker::ThemePicker>>,
+    /// The fonts, sizes and layout the kept row heights were measured with.
+    drawn_with: (Fonts, themes::Metrics),
     /// What a task asks before it runs (`076`), while open.
     task_prompt: Option<Entity<task_prompt::TaskPrompt>>,
     /// The PROBLEMS panel is open under the editor (`019` US3).
@@ -1023,6 +1028,7 @@ impl Shell {
             mcp: mcp_view::McpModel::default(),
             lsp: Self::init_lsp(cx),
             appearance: Default::default(),
+            drawn_with: (cx.global::<Fonts>().clone(), themes::metrics()),
             theme_picker: None,
             task_prompt: None,
             lsp_panel: None,

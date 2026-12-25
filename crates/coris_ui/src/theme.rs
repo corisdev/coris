@@ -11,9 +11,9 @@
 //! yet, so it can be compared with the design line by line.
 #![allow(dead_code)]
 
-use gpui_kit::{Pixels, Rgba, px, rgb};
+use gpui_kit::{Length, Pixels, Rgba, px, relative, rgb};
 
-use crate::themes::shown;
+use crate::themes::{metrics, shown};
 
 /// `editor.background`: chat, editor, terminal, the active tab.
 pub const BACKGROUND: u32 = 0x282c34;
@@ -93,11 +93,9 @@ pub const ERROR_LINE_BACKGROUND: u32 = 0x3a323a;
 /// Background of a search match, with `FOREGROUND_BRIGHT` text (`Search.dc.html`).
 pub const MATCH_HIGHLIGHT: u32 = 0x5c4a2a;
 
-pub const UI_FONT: &str = "Inter";
-pub const MONO_FONT: &str = "JetBrains Mono";
-/// Used when `UI_FONT` is not installed.
+/// The system's interface font, "System UI" in the settings.
 pub const UI_FONT_FALLBACK: &str = ".SystemUIFont";
-/// Used when `MONO_FONT` is not installed, per platform.
+/// The system's code font, "System monospace" in the settings.
 pub const MONO_FONT_FALLBACK: &str = if cfg!(target_os = "macos") {
     "Menlo"
 } else {
@@ -502,6 +500,58 @@ pub fn activity_bar() -> Rgba {
 /// A size token as GPUI pixels.
 pub fn size(token: f32) -> Pixels {
     px(token)
+}
+
+/// The size of interface text drawn at `token`: as far from the chosen size
+/// (`appearance.interface_font_size`) as it is from `TEXT_BASE`.
+pub fn text(token: f32) -> Pixels {
+    px(token + metrics().interface)
+}
+
+/// [`text`] for what is in the code font (`appearance.code_font_size`).
+pub fn code(token: f32) -> Pixels {
+    px(token + metrics().code)
+}
+
+/// The fixed line height of interface text drawn at `token`.
+pub fn line(height: f32, token: f32) -> Pixels {
+    px((height * text(token).as_f32() / token).round())
+}
+
+/// The height of a box of one line of text drawn at `token`, the same in
+/// both densities: it grows once the text has less than 8 to spare, or less
+/// than it had when that was fewer. The larger font counts, as a line mixes
+/// names and paths.
+pub fn room(height: f32, token: f32) -> Pixels {
+    let spare = (height - token).min(TEXT_ROOM);
+    px(height.max(token + larger() + spare))
+}
+
+/// What a line of text has above and below it, together, at the least.
+const TEXT_ROOM: f32 = 8.;
+
+/// The larger font size, less `TEXT_BASE`.
+fn larger() -> f32 {
+    metrics().interface.max(metrics().code)
+}
+
+/// A height with one value for each density: comfortable, then compact.
+#[derive(Debug, Clone, Copy)]
+pub struct Dense(f32, f32);
+
+/// The height of `token` in the density in use, or more when the text needs
+/// it.
+pub fn height(token: Dense) -> Pixels {
+    let chosen = if metrics().compact { token.1 } else { token.0 };
+    px(chosen.max(TEXT_BASE + larger() + TEXT_ROOM))
+}
+
+/// The widest the chat's messages and message box get.
+pub fn chat_width() -> Length {
+    match metrics().chat_width {
+        Some(width) => px(width).into(),
+        None => relative(1.).into(),
+    }
 }
 
 /// A size drawn for code at `TEXT_BASE`, for code at `font`

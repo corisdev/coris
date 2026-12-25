@@ -857,6 +857,11 @@ impl AgentSessions {
             return;
         }
         self.chat_font_size = px;
+        self.remeasure();
+    }
+
+    /// Every transcript measures its rows again.
+    pub(crate) fn remeasure(&self) {
         let side = self.side.values().map(|s| &s.view);
         for view in self.sessions.iter().chain(side) {
             view.list.remeasure();

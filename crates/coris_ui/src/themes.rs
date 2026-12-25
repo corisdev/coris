@@ -15,7 +15,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use coris_settings::ColorTheme;
+use coris_settings::{AppearanceSettings, ColorTheme, Density};
 
 use crate::theme::*;
 
@@ -601,6 +601,47 @@ thread_local! {
     static CURRENT: Cell<ColorTheme> = const { Cell::new(ColorTheme::OneDarkProMix) };
     /// Empty for the default theme, whose colours are the tokens.
     static MAP: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
+    static METRICS: Cell<Metrics> = const { Cell::new(Metrics::DESIGN) };
+}
+
+/// The sizes and layout in use, which `crate::theme` gives its tokens in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Metrics {
+    /// The interface and code font sizes less those of the design.
+    pub interface: f32,
+    pub code: f32,
+    pub compact: bool,
+    /// The chat column's widest, `None` for the full width.
+    pub chat_width: Option<f32>,
+}
+
+impl Metrics {
+    /// The design as drawn.
+    const DESIGN: Self = Self {
+        interface: 0.,
+        code: 0.,
+        compact: false,
+        chat_width: Some(CHAT_MAX_WIDTH),
+    };
+
+    pub fn of(appearance: &AppearanceSettings) -> Self {
+        let over = |px: u16| f32::from(px) - TEXT_BASE;
+        Self {
+            interface: over(appearance.interface_font_size.px()),
+            code: over(appearance.code_font_size.px()),
+            compact: appearance.density == Density::Compact,
+            chat_width: appearance.chat_width.px().map(f32::from),
+        }
+    }
+}
+
+/// Draws with `metrics` from now on, as [`set`] does for colours.
+pub(crate) fn set_metrics(metrics: Metrics) {
+    METRICS.set(metrics);
+}
+
+pub(crate) fn metrics() -> Metrics {
+    METRICS.get()
 }
 
 /// Draws with `theme` from now on; `crate::apply_theme` also tells the parts

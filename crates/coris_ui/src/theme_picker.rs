@@ -16,7 +16,8 @@ use gpui_kit::{
 
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::{Shell, scrollbars};
+use crate::widgets::Fonts;
+use crate::{Shell, scrollbars, themes};
 
 actions!(theme, [SelectTheme]);
 
@@ -378,7 +379,21 @@ impl Shell {
         for (_, merge) in &self.merges {
             merge.update(cx, |merge, cx| merge.relayout(cx));
         }
+        let layout = (cx.global::<Fonts>().clone(), themes::metrics());
+        if layout != self.drawn_with {
+            self.drawn_with = layout;
+            self.remeasure(cx);
+        }
         cx.notify();
+    }
+
+    /// Measures again what keeps the height of its rows. The first row shown
+    /// stays where it is.
+    fn remeasure(&mut self, cx: &mut Context<Self>) {
+        self.agents.update(cx, |agents, _| agents.remeasure());
+        self.graph.update(cx, |graph, _| graph.remeasure());
+        self.diffs.update(cx, |diffs, _| diffs.remeasure());
+        self.remeasure_plan_tabs();
     }
 }
 

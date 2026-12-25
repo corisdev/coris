@@ -990,6 +990,12 @@ impl Diffs {
         .detach();
     }
 
+    pub(crate) fn remeasure(&self) {
+        for tab in &self.tabs {
+            tab.list.remeasure();
+        }
+    }
+
     /// Colours every tab again, after the theme changed.
     pub(crate) fn recolor(&mut self, cx: &mut Context<Self>) {
         // A tab being read takes its colours after that.
