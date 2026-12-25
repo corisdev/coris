@@ -70,6 +70,7 @@ A developer starts Coris on a project folder and sees its files in the Files tab
 8. **Given** a selected entry, **When** the user presses New File or New Folder, **Then** a name field opens in the tree in the selected folder (or the folder of the selected file, or the first folder); Enter creates the file or folder (a name with `/` creates the folders on the way), selects it and opens a new file in the editor; Escape or leaving the field creates nothing. A name that is empty, leaves the folder, or is already taken keeps the field open with the reason under it in `danger`; nothing is ever overwritten.
 9. **Given** an expanded tree, **When** the user presses Collapse Folders in Explorer, **Then** every folder and root collapses; Refresh Explorer reads every expanded directory again.
 10. **Given** a directory holding changed files, **When** it renders, **Then** its name takes the color of its most important change (conflicted, then modified, then deleted, then added) and it shows a dot after the name.
+11. **Given** a directory whose only child is one directory, **When** it is listed, **Then** both share one row (`a/b/c`), as VS Code's compact folders: a click opens the last one and shows its files, the context menu acts on the last one, and a second child splits the row. Symlinks do not share a row.
 
 ---
 
@@ -144,7 +145,7 @@ A developer sets a preference for themselves, and a folder overrides it for that
 - **FR-002**: Users MUST be able to add folders to and remove folders from the open workspace, from the Explorer's More Actions menu, and add them from File › Add Folder to Workspace… and the palette; adding a folder already in it MUST be refused with a message.
 - **FR-003**: The system MUST save a workspace to a `.coris-workspace` file and reopen it from that file, keeping folder order and display names.
 - **FR-004**: The system MUST keep a list of recently opened workspaces and single folders, newest first, in SQLite in the user data directory, and offer it to `009-welcome`.
-- **FR-005**: Files MUST show each workspace folder as a root row with its tree below, reading a directory's children only when it is expanded.
+- **FR-005**: Files MUST show each workspace folder as a root row with its tree below, reading a directory's children only when it is expanded, except to look for directories that hold only one directory (scenario 11).
 - **FR-006**: Files MUST apply git ignore rules (`.gitignore`, `.git/info/exclude`, the user's global excludes file) per "Hide ignored files": leave ignored entries out when on, show them in `muted` when off. In a repository they apply as in git: the rules above the opened folder count, and a tracked file, or a folder holding one, is never ignored. An edited `.gitignore` applies at once to the open folders below it.
 - **FR-007**: Files MUST update when files change on disk, within 1 second.
 - **FR-008**: Opening a folder or a workspace file MUST NOT run any program or script from it (constitution III); reading `.coris/settings.toml` MUST NOT start a language server or anything else on its own.

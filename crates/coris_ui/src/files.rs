@@ -19,7 +19,7 @@ use std::sync::Arc;
 use coris_git::{ChangeKind, FileChange, GitRepository, Repository as _, status_letter};
 use coris_project::{
     Entry, FileTree, FsEvent, IgnoreRules, NewEntry, RowKind, TreeRow, Watcher, create_entry,
-    read_dir, rename_entry,
+    lone_dirs, read_dir, rename_entry,
 };
 use coris_settings::SettingsStore;
 use coris_workspace::{Layout, Project, ProjectId, Workspace};
@@ -130,6 +130,26 @@ fn read_entries(
     let mut entries = read_dir(root, rel, rules)?;
     let _ = ignore_as_git(&root.join(rel), &mut entries);
     Ok(entries)
+}
+
+/// What reading a directory gives: its entries, and those of the directories
+/// below it that share a row with their only child.
+type Listing = (Vec<Entry>, Vec<(PathBuf, Vec<Entry>)>);
+
+fn read_listing(
+    root: &Path,
+    rel: &Path,
+    rules: &IgnoreRules,
+) -> Result<Listing, coris_project::ProjectError> {
+    let entries = read_entries(root, rel, rules)?;
+    let lone = lone_dirs(root, rel, &entries)
+        .into_iter()
+        .filter_map(|dir| {
+            let entries = read_entries(root, &dir, rules).ok()?;
+            Some((dir, entries))
+        })
+        .collect();
+    Ok((entries, lone))
 }
 
 /// `None`, and `entries` as they were, when `dir` is in no repository.
@@ -354,7 +374,7 @@ impl FilesPanel {
         let task = {
             let rel = rel.clone();
             cx.background_executor()
-                .spawn(async move { read_entries(&root, &rel, &rules) })
+                .spawn(async move { read_listing(&root, &rel, &rules) })
         };
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -368,13 +388,26 @@ impl FilesPanel {
         &mut self,
         id: ProjectId,
         rel: &Path,
-        result: Result<Vec<Entry>, coris_project::ProjectError>,
+        result: Result<Listing, coris_project::ProjectError>,
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.projects.iter().position(|v| v.id == id) else {
             return;
         };
-        self.projects[ix].tree.set_children(rel, result);
+        let tree = &mut self.projects[ix].tree;
+        let (result, lone) = match result {
+            Ok((entries, lone)) => (Ok(entries), lone),
+            Err(error) => (Err(error), Vec::new()),
+        };
+        tree.set_children(rel, result);
+        // Closed in the meantime: nothing below it opens.
+        if tree.is_expanded(rel) {
+            for (dir, entries) in lone {
+                if tree.expand(&dir) {
+                    tree.set_children(&dir, Ok(entries));
+                }
+            }
+        }
         self.sync_watches(ix);
         self.rebuild();
         cx.notify();
@@ -706,8 +739,9 @@ impl FilesPanel {
             for row in view.tree.rows(view.hide_ignored) {
                 let opens_field = here.as_ref().is_some_and(|(parent, _)| {
                     !parent.as_os_str().is_empty()
-                        && *parent == row.path
-                        && matches!(row.kind, RowKind::Dir { expanded: true, .. })
+                        && row.holds(parent)
+                        && (*parent != row.path
+                            || matches!(row.kind, RowKind::Dir { expanded: true, .. }))
                 });
                 let depth = usize::from(row.depth) + 1;
                 if let Some((_, _, error)) = renaming
@@ -727,7 +761,7 @@ impl FilesPanel {
         if self.revealing
             && let Some((id, rel)) = &self.selected
             && let Some(at) = self.lines.iter().position(|line| {
-                matches!(line, Line::Row(ix, row) if self.projects[*ix].id == *id && row.path == *rel)
+                matches!(line, Line::Row(ix, row) if self.projects[*ix].id == *id && row.holds(rel))
             })
         {
             self.revealing = false;
@@ -1268,7 +1302,7 @@ impl FilesPanel {
         let is_selected = self
             .selected
             .as_ref()
-            .is_some_and(|(id, rel)| *id == view.id && *rel == tree_row.path);
+            .is_some_and(|(id, rel)| *id == view.id && tree_row.holds(rel));
         let path = tree_row.path.clone();
         let project = view.id;
         let menu_path = path.clone();
@@ -1298,7 +1332,7 @@ impl FilesPanel {
                 .test_support()
                 .into_any_element(),
             RowKind::Dir { expanded, cycle } => {
-                let change = view.dir_changes.get(&tree_row.path).copied();
+                let change = view.dir_changes.get(&tree_row.head).copied();
                 let token = match change {
                     _ if cycle || tree_row.ignored => theme::SUBTLE,
                     Some(kind) => kind_color(kind),
@@ -1316,7 +1350,11 @@ impl FilesPanel {
                     }))
                     .child(sidebar::twisty(Some(expanded)))
                     .child(icons::material(icons::folder_icon(
-                        &tree_row.name,
+                        &tree_row
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
                         expanded,
                     )))
                     .child(
@@ -1618,6 +1656,44 @@ pub(crate) mod tests {
         assert!(!present(cx, o.window, "files-row-proj-Cargo.toml"));
         click(cx, o.window, "files-root-proj");
         assert!(present(cx, o.window, "files-row-proj-Cargo.toml"));
+    }
+
+    #[gpui_kit::test]
+    fn folders_holding_one_folder_share_a_row_that_opens_on_the_files(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            sample_project(proj);
+            write(proj, "java/com/shop/App.java", "");
+        });
+        // One row before anything is opened, and one click shows the files.
+        assert!(present(cx, o.window, "files-row-proj-java/com/shop"));
+        assert!(!present(cx, o.window, "files-row-proj-java"));
+        assert!(!present(cx, o.window, "files-row-proj-java/com"));
+        click(cx, o.window, "files-row-proj-java/com/shop");
+        assert!(present(
+            cx,
+            o.window,
+            "files-row-proj-java/com/shop/App.java"
+        ));
+        click(cx, o.window, "files-row-proj-java/com/shop");
+        assert!(!present(
+            cx,
+            o.window,
+            "files-row-proj-java/com/shop/App.java"
+        ));
+
+        // New File goes into the last folder.
+        right_click(cx, o.window, "files-row-proj-java/com/shop");
+        click(cx, o.window, "files-menu-new-file");
+        name_entry(cx, &o, "Cart.java");
+        assert!(o.proj().join("java/com/shop/Cart.java").is_file());
+
+        // A file beside `com` splits the row.
+        write(&o.proj(), "java/pom.xml", "");
+        let changed = FsEvent::DirChanged(o.proj().join("java"));
+        crate::tests::deliver(cx, o.window, &o.shell, changed);
+        assert!(present(cx, o.window, "files-row-proj-java"));
+        assert!(present(cx, o.window, "files-row-proj-java/com/shop"));
+        assert!(present(cx, o.window, "files-row-proj-java/pom.xml"));
     }
 
     #[gpui_kit::test]

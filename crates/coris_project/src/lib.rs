@@ -40,7 +40,7 @@ use std::path::PathBuf;
 pub use create::{CreateError, NewEntry, create_entry};
 pub use entries::{rename_entry, reveal, reveal_command, trash_entry};
 pub use ignore_rules::IgnoreRules;
-pub use read::read_dir;
+pub use read::{lone_dirs, read_dir};
 pub use tree::{DirState, FileTree, RowKind, TreeRow};
 pub use watch::Watcher;
 

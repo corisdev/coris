@@ -1,7 +1,8 @@
 //! Listing one directory.
 
 use std::cmp::Ordering;
-use std::path::{Component, Path};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use crate::{Entry, EntryKind, IgnoreRules, ProjectError};
 
@@ -55,6 +56,33 @@ pub fn read_dir(root: &Path, dir: &Path, rules: &IgnoreRules) -> Result<Vec<Entr
     Ok(entries)
 }
 
+/// The directories below `dir`, whose children are `entries`, that hold one
+/// directory and nothing else, ancestors first: the Files tab shares one row
+/// between each of them and its child. Symlinks are not followed.
+pub fn lone_dirs(root: &Path, dir: &Path, entries: &[Entry]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in entries.iter().filter(|e| e.kind == EntryKind::Directory) {
+        let mut path = dir.join(&entry.name);
+        while let Some(child) = lone_child(&root.join(&path)) {
+            let next = path.join(child);
+            found.push(path);
+            path = next;
+        }
+    }
+    found
+}
+
+/// The name of the only child of `dir`, when that is a directory. Reads no
+/// further than the second child.
+fn lone_child(dir: &Path) -> Option<OsString> {
+    let mut children = std::fs::read_dir(dir)
+        .ok()?
+        .filter(|c| !matches!(c, Ok(c) if c.file_name() == ".git"));
+    let only = children.next()?.ok()?;
+    let lone = children.next().is_none() && only.file_type().ok()?.is_dir();
+    lone.then(|| only.file_name())
+}
+
 fn compare(a: &Entry, b: &Entry) -> Ordering {
     b.is_dir()
         .cmp(&a.is_dir())
@@ -95,6 +123,22 @@ mod tests {
         assert_eq!(
             names(&entries),
             ["alpha", "Docs", "src", "A.rs", "b.rs", "Cargo.toml"]
+        );
+    }
+
+    #[test]
+    fn lone_dirs_are_those_holding_one_directory_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["a/b/c", "empty", "two/x", "two/y", "mixed/x"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        for f in ["a/b/c/file", "mixed/file"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        let entries = list(dir.path(), "").unwrap();
+        assert_eq!(
+            lone_dirs(dir.path(), Path::new(""), &entries),
+            [Path::new("a"), Path::new("a/b")]
         );
     }
 

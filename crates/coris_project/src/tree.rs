@@ -36,12 +36,23 @@ pub enum RowKind {
 pub struct TreeRow {
     /// Relative to the folder root.
     pub path: PathBuf,
+    /// The first directory of the row, when directories that hold only one
+    /// directory share it (`a/b/c`); else `path`.
+    pub head: PathBuf,
     /// 1 for the children of the root.
     pub depth: u16,
     pub name: String,
     pub kind: RowKind,
     pub symlink: bool,
     pub ignored: bool,
+}
+
+impl TreeRow {
+    /// Whether the row stands for `path`: its own, or that of a directory
+    /// sharing the row.
+    pub fn holds(&self, path: &Path) -> bool {
+        path.starts_with(&self.head) && self.path.starts_with(path)
+    }
 }
 
 /// The tree of one project folder.
@@ -210,8 +221,24 @@ impl FileTree {
         self.expanded.iter().map(PathBuf::as_path)
     }
 
+    /// The only child of `dir`, when it is open and holds one directory and
+    /// nothing else.
+    fn lone_dir(&self, dir: &Path) -> Option<&Entry> {
+        if !self.expanded.contains(dir) {
+            return None;
+        }
+        match self.dirs.get(dir)? {
+            DirState::Loaded(entries) | DirState::Loading(entries) => match &entries[..] {
+                [only] if only.kind == crate::EntryKind::Directory => Some(only),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The rows below the root row, depth first. Ignored entries are left
-    /// out when `hide_ignored`.
+    /// out when `hide_ignored`. An open directory that holds only one
+    /// directory shares its row with it, as VS Code's compact folders.
     pub fn rows(&self, hide_ignored: bool) -> Vec<TreeRow> {
         let mut rows = Vec::new();
         self.push_rows(Path::new(""), 1, hide_ignored, &mut rows);
@@ -228,37 +255,49 @@ impl FileTree {
                     if hide_ignored && entry.ignored {
                         continue;
                     }
-                    let path = dir.join(&entry.name);
-                    let name = entry.name.to_string_lossy().into_owned();
+                    let head = dir.join(&entry.name);
+                    let mut path = head.clone();
+                    let mut ignored = entry.ignored;
                     let symlink = entry.kind == crate::EntryKind::Symlink;
                     if entry.is_dir() {
+                        while !symlink
+                            && let Some(only) = self.lone_dir(&path)
+                            && !(hide_ignored && only.ignored)
+                        {
+                            path.push(&only.name);
+                            ignored = only.ignored;
+                        }
+                        let name = path.strip_prefix(dir).unwrap_or(&path);
                         let expanded = self.expanded.contains(&path);
                         rows.push(TreeRow {
                             path: path.clone(),
+                            head,
                             depth,
-                            name,
+                            name: name.to_string_lossy().into_owned(),
                             kind: RowKind::Dir {
                                 expanded,
                                 cycle: self.cycles.contains(&path),
                             },
                             symlink,
-                            ignored: entry.ignored,
+                            ignored,
                         });
                         self.push_rows(&path, depth + 1, hide_ignored, rows);
                     } else {
                         rows.push(TreeRow {
                             path,
+                            head,
                             depth,
-                            name,
+                            name: entry.name.to_string_lossy().into_owned(),
                             kind: RowKind::File,
                             symlink,
-                            ignored: entry.ignored,
+                            ignored,
                         });
                     }
                 }
             }
             Some(DirState::Unreadable) => rows.push(TreeRow {
                 path: dir.join("."),
+                head: dir.join("."),
                 depth,
                 name: "Cannot read".into(),
                 kind: RowKind::Message,
@@ -355,15 +394,71 @@ mod tests {
     }
 
     #[test]
+    fn directories_holding_only_one_directory_share_its_row() {
+        let mut t = tree();
+        let load = |t: &mut FileTree, d: &str, children| {
+            t.expand(Path::new(d));
+            t.set_children(Path::new(d), Ok(children));
+        };
+        load(&mut t, "", vec![dir("a"), file("x")]);
+        load(&mut t, "a", vec![dir("b")]);
+        load(&mut t, "a/b", vec![dir("c")]);
+        let row = t.rows(false).remove(0);
+        assert_eq!(row.path, Path::new("a/b/c"));
+        assert_eq!(row.name, Path::new("a/b/c").display().to_string());
+        assert!(matches!(
+            row.kind,
+            RowKind::Dir {
+                expanded: false,
+                ..
+            }
+        ));
+        for held in ["a", "a/b", "a/b/c"] {
+            assert!(row.holds(Path::new(held)), "{held}");
+        }
+        assert!(!row.holds(Path::new("")) && !row.holds(Path::new("a/b/c/d")));
+
+        // Its files are one level below the shared row.
+        load(&mut t, "a/b/c", vec![file("f")]);
+        assert_eq!(names(&t, false)[1], (2, "f".into()));
+        t.collapse(Path::new("a/b/c"));
+        assert_eq!(t.rows(false).len(), 2);
+
+        // A second child splits the row where it is.
+        load(&mut t, "a", vec![dir("b"), file("g")]);
+        assert_eq!(
+            names(&t, false),
+            [
+                (1, "a".into()),
+                (2, Path::new("b/c").display().to_string()),
+                (2, "g".into()),
+                (1, "x".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hidden_only_child_does_not_join_the_row() {
+        let mut t = tree();
+        t.expand(Path::new(""));
+        t.set_children(Path::new(""), Ok(vec![dir("a")]));
+        t.expand(Path::new("a"));
+        let out = entry("out", EntryKind::Directory, true);
+        t.set_children(Path::new("a"), Ok(vec![out]));
+        assert_eq!(names(&t, true), [(1, "a".into())]);
+        assert!(t.rows(false)[0].ignored);
+    }
+
+    #[test]
     fn collapsing_hides_children_and_reading_happens_again_on_expand() {
         let mut t = tree();
         t.expand(Path::new(""));
         t.set_children(Path::new(""), Ok(vec![dir("src")]));
         t.expand(Path::new("src"));
-        t.set_children(Path::new("src"), Ok(vec![dir("routes")]));
+        t.set_children(Path::new("src"), Ok(vec![dir("routes"), file("main.rs")]));
         t.expand(Path::new("src/routes"));
         t.set_children(Path::new("src/routes"), Ok(vec![file("a.rs")]));
-        assert_eq!(t.rows(false).len(), 3);
+        assert_eq!(t.rows(false).len(), 4);
         t.collapse(Path::new("src"));
         assert_eq!(names(&t, false), [(1, "src".into())]);
         assert!(

@@ -1042,7 +1042,11 @@ mod tests {
             write(proj, "src/routes/orders.rs", "");
             write(proj, "docs/a.md", "");
         });
-        assert!(!present(cx, o.window, "files-row-proj-src/routes"));
+        assert!(!present(
+            cx,
+            o.window,
+            "files-row-proj-src/routes/orders.rs"
+        ));
         let path = o.proj().join("src/routes/orders.rs");
         with_shell(cx, &o, |s, w, cx| s.open_file(path.clone(), w, cx));
         assert!(present(cx, o.window, "files-row-proj-src/routes/orders.rs"));
