@@ -37,13 +37,15 @@ const CARDS: [(ColorTheme, &str, &str); 5] = [
     (ColorTheme::OneDarkProNightFlat, "Night Flat", "Near black"),
 ];
 
-/// The chips of the page that open a menu.
+/// The chips that open a menu: of this page, and the project formatter of
+/// General.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Select {
     InterfaceFont,
     CodeFont,
     ChatWidth,
     ReduceMotion,
+    ProjectFormatter,
 }
 
 impl Select {
@@ -60,6 +62,7 @@ impl Select {
             Self::CodeFont => "appearance-code-font",
             Self::ChatWidth => "appearance-chat-width",
             Self::ReduceMotion => "appearance-reduce-motion",
+            Self::ProjectFormatter => "general-project-formatter",
         }
     }
 
@@ -69,6 +72,15 @@ impl Select {
             Self::CodeFont => "Code font",
             Self::ChatWidth => "Chat column width",
             Self::ReduceMotion => "Reduce motion",
+            Self::ProjectFormatter => "Project formatter",
+        }
+    }
+
+    /// The page it is on.
+    fn section(self) -> SettingsSection {
+        match self {
+            Self::ProjectFormatter => SettingsSection::General,
+            _ => SettingsSection::Appearance,
         }
     }
 }
@@ -81,7 +93,7 @@ const MOTIONS: [(ReduceMotion, &str); 3] = [
 
 /// The menus of the page: one is open at a time.
 pub(crate) struct Selects {
-    chips: [Opener; 4],
+    chips: [Opener; 5],
     pub(crate) open: Option<(Select, Entity<SelectMenu>)>,
     /// Reading the installed fonts.
     fonts: Option<Task<()>>,
@@ -699,7 +711,7 @@ impl Shell {
 
     /// A chip that opens the menu of `which`, and remembers where it is for
     /// that.
-    fn select_chip(
+    pub(crate) fn select_chip(
         &self,
         which: Select,
         value: String,
@@ -789,6 +801,7 @@ impl Shell {
                 };
                 Choices::Fixed(MOTIONS.map(row).into())
             }
+            Select::ProjectFormatter => Choices::Fixed(self.formatter_choices()),
         };
         let menu = cx.new(|cx| SelectMenu::new(which.label(), choices, window, cx));
         cx.subscribe_in(&menu, window, move |this, _, event, window, cx| {
@@ -815,6 +828,7 @@ impl Shell {
             Select::CodeFont => ("code_font", name.into()),
             Select::ChatWidth => ("chat_width", ChatWidth::ALL[at].into()),
             Select::ReduceMotion => ("reduce_motion", MOTIONS[at].1.to_lowercase().into()),
+            Select::ProjectFormatter => return self.choose_formatter(at, window, cx),
         };
         self.write_appearance(key, which.label(), value, window, cx);
     }
@@ -834,8 +848,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (which, menu) = self.selects.open.as_ref()?;
-        let shown = self.center == CenterTab::Settings
-            && self.settings_section == SettingsSection::Appearance;
+        let shown = self.center == CenterTab::Settings && self.settings_section == which.section();
         if !shown {
             self.selects.open = None;
             cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));

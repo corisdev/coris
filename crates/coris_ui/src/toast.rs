@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight, Global,
@@ -53,6 +54,15 @@ enum Life {
     For(Duration),
 }
 
+/// One answer of a question.
+#[derive(Clone)]
+struct Choice {
+    label: SharedString,
+    /// The blue one, which Coris suggests.
+    primary: bool,
+    handler: Handler,
+}
+
 #[derive(Clone)]
 pub struct Toast {
     kind: Kind,
@@ -64,6 +74,8 @@ pub struct Toast {
     /// The icon's color.
     tint: u32,
     action: Option<(SharedString, Handler)>,
+    /// The answers of a question, in a row below the texts.
+    choices: Vec<Choice>,
     /// A toast with a key replaces the one with the same key in place
     /// (`053` research R7); its element ids are the key's.
     key: Option<SharedString>,
@@ -86,6 +98,7 @@ impl Toast {
             icon,
             tint,
             action: None,
+            choices: Vec::new(),
             key: None,
             life: Life::ByKind,
             on_dismiss: None,
@@ -133,6 +146,28 @@ impl Toast {
     /// and closes the toast.
     pub fn action(mut self, label: impl Into<SharedString>, handler: Handler) -> Self {
         self.action = Some((label.into(), handler));
+        self
+    }
+
+    /// One of several answers, for a toast with a key: pressing it runs
+    /// `handler` and closes the toast. Its id is `<key>-choice-<n>`.
+    pub fn choice(
+        mut self,
+        label: impl Into<SharedString>,
+        primary: bool,
+        handler: Handler,
+    ) -> Self {
+        self.choices.push(Choice {
+            label: label.into(),
+            primary,
+            handler,
+        });
+        self
+    }
+
+    /// Another icon, in the same color.
+    pub fn icon(mut self, icon: Codicon) -> Self {
+        self.icon = icon;
         self
     }
 
@@ -326,15 +361,19 @@ impl Toasts {
         toast
     }
 
-    /// Runs a keyed toast's action after this update, then closes the
-    /// toast unless the action replaced it.
-    fn run_keyed(&mut self, id: u64, version: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.queue.items.iter().find(|e| e.id == id) else {
+    /// Runs the action or a choice of a keyed toast after this update, then
+    /// closes the toast unless `handler` replaced it.
+    fn run_keyed(
+        &mut self,
+        id: u64,
+        version: u64,
+        handler: Handler,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.queue.version(id) != Some(version) {
             return;
-        };
-        let Some((_, handler)) = entry.toast.action.clone() else {
-            return;
-        };
+        }
         let stack = cx.entity();
         window.defer(cx, move |window, cx| {
             handler(window, cx);
@@ -344,6 +383,43 @@ impl Toasts {
                 }
             });
         });
+    }
+
+    fn render_choice(
+        &self,
+        id: ElementId,
+        entry: &Entry,
+        choice: &Choice,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (toast, version) = (entry.id, entry.version);
+        let handler = choice.handler.clone();
+        let (fill, border, text) = match choice.primary {
+            true => (theme::PRIMARY, theme::PRIMARY, theme::PANEL),
+            false => (
+                theme::ELEVATED,
+                theme::BORDER_STRONG,
+                theme::FOREGROUND_BRIGHT,
+            ),
+        };
+        Button::new(id)
+            .label(choice.label.clone())
+            .cursor_pointer()
+            .h(theme::room(theme::MCP_BUTTON_HEIGHT, theme::TEXT_TAB))
+            .px(size(theme::SPACE_10))
+            .rounded(size(theme::RADIUS_CHIP))
+            .border_1()
+            .border_color(color(border))
+            .bg(color(fill))
+            .text_color(color(text))
+            .text_size(theme::text(theme::TEXT_TAB))
+            .when(choice.primary, |b| b.font_weight(FontWeight::MEDIUM))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // Under a dialog a toast can be read, not used.
+                if !window.has_active_dialog(cx) {
+                    this.run_keyed(toast, version, handler.clone(), window, cx);
+                }
+            }))
     }
 
     fn render_toast(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -359,7 +435,11 @@ impl Toasts {
         div()
             .id(name(""))
             .flex()
-            .items_center()
+            // The icon of a question is beside its first line.
+            .map(|el| match toast.choices.is_empty() {
+                true => el.items_center(),
+                false => el.items_start(),
+            })
             .gap(size(theme::SPACE_10))
             .min_h(size(theme::TOAST_MIN_HEIGHT))
             .px(size(theme::SPACE_12))
@@ -395,9 +475,23 @@ impl Toasts {
                             .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(detail)
-                    })),
+                    }))
+                    .when(!toast.choices.is_empty(), |el| {
+                        let choices = toast.choices.iter().enumerate();
+                        el.child(
+                            div()
+                                .mt(size(theme::SPACE_8))
+                                .flex()
+                                .flex_wrap()
+                                .gap(size(theme::SPACE_8))
+                                .children(choices.map(|(at, choice)| {
+                                    let id = name(&format!("-choice-{at}"));
+                                    self.render_choice(id, entry, choice, cx)
+                                })),
+                        )
+                    }),
             )
-            .children(toast.action.clone().map(|(label, _)| {
+            .children(toast.action.clone().map(|(label, handler)| {
                 div()
                     .id(name("-action"))
                     .flex_shrink_0()
@@ -413,7 +507,7 @@ impl Toasts {
                         if keyed {
                             // Its owner may replace it with what comes next;
                             // otherwise it closes.
-                            this.run_keyed(id, version, window, cx);
+                            this.run_keyed(id, version, handler.clone(), window, cx);
                             return;
                         }
                         let action = this.dismiss(id, window, cx).and_then(|toast| toast.action);
@@ -433,6 +527,7 @@ impl Toasts {
                         .justify_center()
                         .cursor_pointer()
                         .text_size(theme::text(theme::TEXT_TITLE))
+                        .line_height(theme::text(theme::TEXT_TITLE))
                         .text_color(color(theme::MUTED))
                         .child("\u{d7}")
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -515,6 +610,28 @@ pub(crate) fn stack(window: &Window, cx: &mut App) -> Entity<Toasts> {
 /// Shows `toast` in `window`.
 pub fn show(toast: Toast, window: &mut Window, cx: &mut App) {
     stack(window, cx).update(cx, |stack, cx| stack.show(toast, window, cx));
+}
+
+/// Closes the toast of `window` with this key, if it is there, without
+/// running what its × runs.
+pub(crate) fn close(key: &str, window: &mut Window, cx: &mut App) {
+    stack(window, cx).update(cx, |stack, cx| {
+        let entry = (stack.queue.items.iter()).find(|e| e.toast.key.as_deref() == Some(key));
+        if let Some(id) = entry.map(|e| e.id) {
+            stack.dismiss(id, window, cx);
+        }
+    });
+}
+
+/// The labels of the choices of the toast shown last.
+#[cfg(test)]
+pub(crate) fn choices(window: &Window, cx: &mut App) -> Vec<String> {
+    let stack = stack(window, cx);
+    let items = &stack.read(cx).queue.items;
+    let choices = items.last().map(|e| e.toast.choices.iter());
+    (choices.into_iter().flatten())
+        .map(|c| c.label.to_string())
+        .collect()
 }
 
 /// The first lines of the window's toasts, oldest first.
@@ -818,6 +935,65 @@ mod tests {
             );
             click(cx, window, "offer-dismiss");
             assert_eq!(closed.get(), 1);
+        }
+
+        #[gpui_kit::test]
+        fn a_question_is_answered_by_one_of_its_choices(cx: &mut TestAppContext) {
+            let window = open(cx);
+            let ran: Rc<std::cell::RefCell<Vec<&str>>> = Rc::default();
+            let note = |what: &'static str| -> Handler {
+                let ran = ran.clone();
+                Rc::new(move |_, _| ran.borrow_mut().push(what))
+            };
+            let question = || {
+                Toast::note("Format on save?")
+                    .key("offer")
+                    .stay()
+                    .choice("Prettier", true, note("yes"))
+                    .choice("Not in This Project", false, note("no"))
+                    .on_dismiss(note("closed"))
+            };
+            let focus = |cx: &mut TestAppContext| with(cx, window, |w, cx| w.focused(cx));
+            let before = focus(cx);
+            toast(cx, window, question());
+            assert_eq!(focus(cx), before, "it takes no focus");
+            assert_eq!(
+                with(cx, window, |w, cx| choices(w, cx)),
+                ["Prettier", "Not in This Project"]
+            );
+            click(cx, window, "offer-choice-1");
+            assert_eq!(*ran.borrow(), ["no"]);
+            assert!(!present(cx, window, "offer"));
+            assert_eq!(focus(cx), before);
+
+            toast(cx, window, question());
+            click(cx, window, "offer-dismiss");
+            assert_eq!(*ran.borrow(), ["no", "closed"]);
+
+            // By keyboard, in order.
+            toast(cx, window, question());
+            let on = |cx: &mut TestAppContext, id: &'static str| {
+                with(cx, window, |w, _| w.find(id).focused() == Some(true))
+            };
+            for _ in 0..100 {
+                if on(cx, "offer-choice-0") {
+                    break;
+                }
+                with(cx, window, |w, cx| w.press("tab", cx));
+            }
+            assert!(on(cx, "offer-choice-0"));
+            with(cx, window, |w, cx| w.press("tab", cx));
+            assert!(on(cx, "offer-choice-1"));
+            with(cx, window, |w, cx| w.press("enter", cx));
+            cx.run_until_parked();
+            assert_eq!(*ran.borrow(), ["no", "closed", "no"]);
+
+            // Closed by its owner: no handler runs.
+            toast(cx, window, question());
+            with(cx, window, |w, cx| close("offer", w, cx));
+            cx.run_until_parked();
+            assert!(!present(cx, window, "offer"));
+            assert_eq!(ran.borrow().len(), 3);
         }
 
         #[gpui_kit::test]

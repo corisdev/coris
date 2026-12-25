@@ -88,6 +88,7 @@ impl Shell {
         }
         self.settings_tab = true;
         self.select_center(CenterTab::Settings, cx);
+        self.read_formatters(cx);
     }
 
     /// "Add Agent…" in the agent menus: Settings at Agents (`012` US4).
@@ -118,6 +119,7 @@ impl Shell {
         self.settings_section = section;
         if section == SettingsSection::General {
             crate::command_link::refresh(cx);
+            self.read_formatters(cx);
         }
         if section == SettingsSection::Git {
             self.read_git_page(window, cx);

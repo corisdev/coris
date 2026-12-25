@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -65,6 +65,12 @@
 //! column 12 of line 3; the last three type at the end of line 4,
 //! and `docs` is the hover of a name on line 11. `renamed`
 //! writes the file: give it a copy.
+//!
+//! `formatter=<ask|later|failed|on|off>:<file>` saves `<file>` in a trusted
+//! folder that brings a formatter, as `ProjectFormatter.dc.html` draws it
+//! (`086`): the question, the one about a configuration that is not
+//! Prettier's and came later, a save by the formatters found, and the row in
+//! Settings with them on or off. It writes the file: give it a copy.
 //!
 //! `references=<word>` lists where the word stands in the folder in the
 //! References tab and opens the first; without a word, the tab after Clear.
@@ -868,6 +874,47 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             })
         })
         .expect("the window is open");
+    }
+    if view == "formatter" {
+        use coris_project::formatter::{Answer, Formatter, find_all};
+        let (state, file) = query.split_once(':').expect("a state and a file");
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let root = shell.workspace.projects[0].root.clone();
+                shell.set_folder_trust(root.clone(), true, window, cx);
+                let mut all = find_all(&root);
+                if state == "later" {
+                    all.retain(|c| c.formatter == Formatter::Prettier);
+                }
+                let on = |answer, c: &coris_project::formatter::Config| {
+                    Some(Answer::agree(answer, c, &all))
+                };
+                let answer = match state {
+                    "ask" => None,
+                    "off" => Some(Answer::Off),
+                    _ => all.iter().fold(None, on),
+                };
+                if let Some(json) = answer.and_then(|a| a.to_json()) {
+                    let saved = shell.state.save_project_formatter(&root, &json);
+                    saved.expect("the answer is saved");
+                    shell.formatters_follow(window, cx);
+                }
+                if matches!(state, "on" | "off") {
+                    shell.open_settings(cx);
+                    let folder = crate::general_view::GeneralScope::Folder(root);
+                    shell.select_general_scope(folder, window, cx);
+                } else {
+                    shell.open_file(root.join(file), window, cx);
+                    shell.save(window, cx);
+                }
+            })
+        })
+        .expect("the window is open");
+        // The formatter runs in real time.
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+        }
     }
     // `git` shows the first folder's scope, `git=user` the locked
     // per-repository groups (`026`).

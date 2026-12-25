@@ -74,6 +74,7 @@ mod plan_tab;
 #[cfg(test)]
 mod plan_tests;
 mod problems;
+mod project_formatter;
 mod pull_request;
 mod question_card;
 mod rebase_view;
@@ -600,6 +601,7 @@ pub struct Shell {
     waiting: Option<changing::Waiting>,
     /// Saves that wait for their files to be formatted.
     saves: Vec<formatting::WaitingSave>,
+    pub(crate) formatters: project_formatter::ProjectFormatters,
     rename: Option<rename_symbol::RenameField>,
     waits: u64,
     code_actions: code_actions::CodeActions,
@@ -915,6 +917,8 @@ impl Shell {
                 // Trust given in another window, or a worktree made outside,
                 // while this one was behind.
                 this.refresh_trust(window, cx);
+                // An answer about a formatter given there counts here too.
+                this.formatters_follow(window, cx);
                 command_link::refresh(cx);
                 // macOS does not tell when its choice changes (`016`).
                 gpui_kit::base::apply_system_reduce_motion(cx);
@@ -986,6 +990,7 @@ impl Shell {
             replacing: Default::default(),
             waiting: None,
             saves: Vec::new(),
+            formatters: Default::default(),
             rename: None,
             waits: 0,
             code_actions: Default::default(),
@@ -1248,6 +1253,7 @@ impl Shell {
         self.refresh_policies(cx);
         // The Tasks view lists the worktrees the git panel lists.
         self.sync_tasks(cx);
+        self.formatters_follow(window, cx);
     }
 
     /// Starts the file watcher; its events arrive in [`Shell::on_fs_event`].

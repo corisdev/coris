@@ -249,6 +249,8 @@ pub(crate) struct RowSpec {
     /// The dot and the origin text, for a row whose value is not a setting
     /// (Git's user details, `026`).
     pub(crate) marks: Option<(bool, Option<&'static str>)>,
+    /// Dimmed: there is nothing to choose.
+    pub(crate) disabled: bool,
 }
 
 impl RowSpec {
@@ -267,6 +269,7 @@ impl RowSpec {
             control,
             hint_element: None,
             marks: None,
+            disabled: false,
         }
     }
 }
@@ -346,6 +349,7 @@ impl Shell {
         self.git_page.branches_menu = false;
         self.load_general_fields(window, cx);
         self.read_git_page(window, cx);
+        self.read_formatters(cx);
         cx.notify();
     }
 
@@ -661,86 +665,86 @@ impl Shell {
             ],
             cx,
         );
-        let files = self.general_section(
-            "files",
-            "FILES",
-            vec![
-                RowSpec::new(
+        let mut files = vec![
+            RowSpec::new(
+                "save",
+                "Auto save",
+                match s.editor.auto_save {
+                    AutoSave::Off => format!("Saved when you press {}", save_keys()),
+                    AutoSave::AfterDelay => "Saved 1 s after you stop typing".into(),
+                    AutoSave::OnFocusChange => "Saved when the tab loses focus".into(),
+                },
+                Some("editor.auto_save"),
+                self.segmented(
                     "save",
-                    "Auto save",
+                    "editor.auto_save",
+                    &[
+                        ("Off", json!("off")),
+                        ("After delay", json!("after_delay")),
+                        ("On focus change", json!("on_focus_change")),
+                    ],
                     match s.editor.auto_save {
-                        AutoSave::Off => format!("Saved when you press {}", save_keys()),
-                        AutoSave::AfterDelay => "Saved 1 s after you stop typing".into(),
-                        AutoSave::OnFocusChange => "Saved when the tab loses focus".into(),
+                        AutoSave::Off => 0,
+                        AutoSave::AfterDelay => 1,
+                        AutoSave::OnFocusChange => 2,
                     },
-                    Some("editor.auto_save"),
-                    self.segmented(
-                        "save",
-                        "editor.auto_save",
-                        &[
-                            ("Off", json!("off")),
-                            ("After delay", json!("after_delay")),
-                            ("On focus change", json!("on_focus_change")),
-                        ],
-                        match s.editor.auto_save {
-                            AutoSave::Off => 0,
-                            AutoSave::AfterDelay => 1,
-                            AutoSave::OnFocusChange => 2,
-                        },
-                        cx,
-                    ),
-                ),
-                self.switch_row(
-                    "format",
-                    "Format on save",
-                    "By the language server; not when auto save writes the file",
-                    "editor.format_on_save",
-                    s.editor.format_on_save,
                     cx,
                 ),
-                self.switch_row(
-                    "ignore",
-                    "Hide ignored files",
-                    "Entries matched by .gitignore are left out of Files, not dimmed",
-                    "files.hide_ignored",
-                    s.files.hide_ignored,
-                    cx,
-                ),
-                self.switch_row(
-                    "search-ignore",
-                    "Use ignore files in search",
-                    "Search and Go to File skip entries matched by .gitignore",
-                    "search.use_ignore_files",
-                    s.search.use_ignore_files,
-                    cx,
-                ),
-                self.switch_row(
-                    "confirm",
-                    "Confirm before closing unsaved tabs",
-                    "Shows the Save changes dialog",
-                    "editor.confirm_close_unsaved",
-                    s.editor.confirm_close_unsaved,
-                    cx,
-                ),
-                self.switch_row(
-                    "wrap",
-                    "Word wrap",
-                    "Long lines wrap at the edge of the editor (Alt Z)",
-                    "editor.word_wrap",
-                    s.editor.word_wrap,
-                    cx,
-                ),
-                self.switch_row(
-                    "preview",
-                    "Markdown preview",
-                    "Markdown files opened from Files or Changes show rendered",
-                    "editor.markdown_preview",
-                    s.editor.markdown_preview,
-                    cx,
-                ),
-            ],
-            cx,
-        );
+            ),
+            self.switch_row(
+                "format",
+                "Format on save",
+                "Language server, if no project formatter is on",
+                "editor.format_on_save",
+                s.editor.format_on_save,
+                cx,
+            ),
+            self.switch_row(
+                "ignore",
+                "Hide ignored files",
+                "Entries matched by .gitignore are left out of Files, not dimmed",
+                "files.hide_ignored",
+                s.files.hide_ignored,
+                cx,
+            ),
+            self.switch_row(
+                "search-ignore",
+                "Use ignore files in search",
+                "Search and Go to File skip entries matched by .gitignore",
+                "search.use_ignore_files",
+                s.search.use_ignore_files,
+                cx,
+            ),
+            self.switch_row(
+                "confirm",
+                "Confirm before closing unsaved tabs",
+                "Shows the Save changes dialog",
+                "editor.confirm_close_unsaved",
+                s.editor.confirm_close_unsaved,
+                cx,
+            ),
+            self.switch_row(
+                "wrap",
+                "Word wrap",
+                "Long lines wrap at the edge of the editor (Alt Z)",
+                "editor.word_wrap",
+                s.editor.word_wrap,
+                cx,
+            ),
+            self.switch_row(
+                "preview",
+                "Markdown preview",
+                "Markdown files opened from Files or Changes show rendered",
+                "editor.markdown_preview",
+                s.editor.markdown_preview,
+                cx,
+            ),
+        ];
+        if let Some(row) = self.formatter_row(cx) {
+            // Under "Format on save".
+            files.insert(2, row);
+        }
+        let files = self.general_section("files", "FILES", files, cx);
         let notifications = self.general_section(
             "notifications",
             "NOTIFICATIONS · USER ONLY",
@@ -1157,6 +1161,7 @@ impl Shell {
         }));
         let hint = spec.hint_element.unwrap_or_else(|| row_hint(spec.hint));
         setting_row(format!("general-row-{id}"), first, name, hint)
+            .when(spec.disabled, |r| r.opacity(theme::GENERAL_LOCKED_OPACITY))
             .when(here, |r| {
                 r.child(
                     div()

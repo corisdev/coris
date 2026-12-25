@@ -1,5 +1,7 @@
 //! Format Document, Format Selection and format on save
-//! (`specs/075-lsp-code-edits` US3). A save that waits for its format belongs
+//! (`specs/075-lsp-code-edits` US3), by the project's own formatter where the
+//! user agreed to one (`specs/086-project-formatters`), else by the language
+//! server. A save that waits for its format belongs
 //! to the documents, not to what the user waits for otherwise: whatever ends
 //! the wait, the files are written (R11).
 
@@ -10,34 +12,123 @@ use std::time::{Duration, Instant};
 use coris_lsp::change::{ChangeError, Edit, Refused};
 use coris_project::change::CHANGED;
 use coris_project::doc::SavedMark;
+use coris_project::formatter::Stop;
 use coris_project::replace::FileError;
 use futures::StreamExt as _;
-use futures::stream::FuturesUnordered;
-use gpui_kit::{App, Context, Task, Window};
+use futures::stream::{self, FuturesUnordered};
+use gpui_kit::{App, AsyncWindowContext, Context, Task, WeakEntity, Window};
 
 use crate::Shell;
-use crate::changing::Kind;
+use crate::changing::{Kind, SAVING};
 use crate::editor::{DocId, SaveAll, TabEdits};
+use crate::project_formatter::{Ran, StopOnDrop};
 use crate::replacing::some;
 use crate::toast::{self, Toast};
 
 /// How long a save waits for its format.
 const SAVE_WAIT: Duration = Duration::from_secs(2);
+/// How long all files of one save wait for formatters, of which a few run at
+/// a time.
+const SAVE_ALL_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const FORMATTERS: usize = 4;
+/// How long Format Document waits for the project's formatter.
+const FORMAT_WAIT: Duration = Duration::from_secs(10);
 /// Why an answer is not used.
 const EDITED: &str = "The file changed meanwhile";
+const NOT_REACHED: &str = "There was no time left for the formatter";
+const NOT_FORMATTED: &str = "Not formatted";
 
 /// A Save or Save All whose files are being formatted.
 pub(crate) struct WaitingSave {
     number: u64,
-    /// The files not written yet.
-    docs: Vec<DocId>,
+    /// The files not written yet. Taking one out ends its formatter.
+    docs: Vec<(DocId, StopOnDrop)>,
     /// By Save All, which leaves out files that changed on disk.
     all: bool,
     pub(crate) since: Instant,
     _task: Task<()>,
 }
 
-type Answer = Result<Vec<Edit>, ChangeError>;
+/// What the formatter or the server answered for a file.
+struct Answer {
+    edits: Result<Vec<Edit>, Why>,
+    /// The text it was asked about.
+    text: SavedMark,
+}
+
+enum Why {
+    /// The project's formatter: the whole reason.
+    Formatter(String),
+    Server(ChangeError),
+}
+
+type ServerAnswer = Result<Vec<Edit>, ChangeError>;
+
+/// [`ask_either`] for a file of the save `number` whose turn has come. One
+/// that was written meanwhile needs nothing any more.
+async fn ask_in_turn(
+    shell: WeakEntity<Shell>,
+    number: u64,
+    id: DocId,
+    limit: Duration,
+    stop: Stop,
+    cx: &mut AsyncWindowContext,
+) -> Option<Answer> {
+    let text = shell.update(cx, |this, cx| {
+        let save = this.saves.iter().find(|s| s.number == number)?;
+        save.docs.iter().find(|(d, _)| *d == id)?;
+        let doc = this.editors.read(cx).doc(id)?;
+        Some(SavedMark::new(&doc.state.read(cx).value()))
+    });
+    let text = text.ok()??;
+    if limit.is_zero() {
+        let edits = Err(Why::Formatter(NOT_REACHED.into()));
+        return Some(Answer { edits, text });
+    }
+    ask_either(shell, id, true, limit, stop, cx).await
+}
+
+/// Asks the project's formatter about a file. When none is on for it, or it
+/// does not handle the file, the server is asked, in what is left of `limit`
+/// if `save`: a failure never reaches it (`086` FR-012). `None` when nobody
+/// formats the file.
+async fn ask_either(
+    shell: WeakEntity<Shell>,
+    id: DocId,
+    save: bool,
+    limit: Duration,
+    stop: Stop,
+    cx: &mut AsyncWindowContext,
+) -> Option<Answer> {
+    let began = Instant::now();
+    let run = shell.update(cx, |this, cx| this.formatter_run(id, cx));
+    if let Some(run) = run.ok()? {
+        let (file, text) = (run.file.clone(), SavedMark::new(&run.text));
+        let ran = run.start(limit, stop).await.ok()?;
+        shell
+            .update(cx, |this, _| this.formatter_ran(&file, &ran))
+            .ok()?;
+        let edits = match ran {
+            Ran::Edits(edits) => Some(Ok(edits
+                .into_iter()
+                .map(|(range, text)| Edit { range, text })
+                .collect())),
+            Ran::Failed(why) => Some(Err(Why::Formatter(why))),
+            Ran::Stopped => return None,
+            Ran::NotHandled(_) => None,
+        };
+        if let Some(edits) = edits {
+            return Some(Answer { edits, text });
+        }
+    }
+    let left = save.then(|| limit.saturating_sub(began.elapsed()));
+    let asked = shell.update(cx, |this, cx| {
+        (!save || this.formats_on_save(id, cx))
+            .then(|| this.ask_server(id, left, cx))
+            .flatten()
+    });
+    Some(asked.ok()??.await)
+}
 
 impl Shell {
     /// The file in front can be formatted: whole, or its selection.
@@ -48,7 +139,10 @@ impl Shell {
         let offers = self.lsp.read(cx).registry.offers(&path);
         match selection {
             true => offers.format_selection && self.has_text_selection(cx),
-            false => offers.format,
+            false => {
+                let own = self.active_doc();
+                offers.format || own.is_some_and(|id| self.formatter_offers(id, cx))
+            }
         }
     }
 
@@ -58,11 +152,29 @@ impl Shell {
         range: Option<Range<usize>>,
         timeout: Option<Duration>,
         cx: &App,
-    ) -> Option<impl Future<Output = Answer> + use<>> {
+    ) -> Option<impl Future<Output = ServerAnswer> + use<>> {
         let doc = self.editors.read(cx).doc(id)?;
         let indent = (doc.indent.size, doc.indent.tabs);
         let registry = &self.lsp.read(cx).registry;
         registry.format(&doc.path, range, indent, timeout)
+    }
+
+    /// Asks the server about the whole file as it is now.
+    fn ask_server(
+        &self,
+        id: DocId,
+        timeout: Option<Duration>,
+        cx: &App,
+    ) -> Option<impl Future<Output = Answer> + use<>> {
+        let doc = self.editors.read(cx).doc(id)?;
+        let text = SavedMark::new(&doc.state.read(cx).value());
+        let asked = self.ask_format(id, None, timeout, cx)?;
+        Some(async move {
+            Answer {
+                edits: asked.await.map_err(Why::Server),
+                text,
+            }
+        })
     }
 
     /// Format Document, or Format Selection.
@@ -70,30 +182,68 @@ impl Shell {
         let Some(id) = self.active_doc().filter(|_| self.can_format(selection, cx)) else {
             return;
         };
-        let state = self.editors.read(cx).doc(id).map(|d| d.state.clone());
-        let range = state.map(|s| s.read(cx).selected_range());
-        let Some(asked) = self.ask_format(id, range.filter(|_| selection), None, cx) else {
+        if !selection {
+            return self.format_document(id, window, cx);
+        }
+        let Some(doc) = self.editors.read(cx).doc(id) else {
             return;
         };
-        self.wait_for("Formatting\u{2026}", window, cx, async move |this, cx| {
-            let answer = asked.await;
-            this.update_in(cx, |this, window, cx| match answer {
-                Ok(edits) => {
-                    if let Err(error) = this.make_format(id, edits, window, cx) {
-                        this.say(Kind::Fix.failed(&error.into()), window, cx);
-                    }
-                }
-                Err(why) => this.say(Kind::Fix.refused(&why), window, cx),
+        let state = doc.state.read(cx);
+        let (range, text) = (state.selected_range(), SavedMark::new(&state.value()));
+        let Some(asked) = self.ask_format(id, Some(range), None, cx) else {
+            return;
+        };
+        self.wait_for(SAVING, window, cx, async move |this, cx| {
+            let edits = asked.await.map_err(Why::Server);
+            this.update_in(cx, |this, window, cx| {
+                this.finish_format(id, Some(Answer { edits, text }), window, cx)
             })
             .ok();
         });
     }
 
-    /// Makes the edits of an answer in the tab, as one undo step.
+    fn format_document(&mut self, id: DocId, window: &mut Window, cx: &mut Context<Self>) {
+        self.wait_for(SAVING, window, cx, async move |this, cx| {
+            // Cancelled, this wait is dropped and the program with it.
+            let guard = StopOnDrop::default();
+            let stop = guard.0.clone();
+            let answer = ask_either(this.clone(), id, false, FORMAT_WAIT, stop, cx).await;
+            this.update_in(cx, |this, window, cx| {
+                this.finish_format(id, answer, window, cx)
+            })
+            .ok();
+        });
+    }
+
+    fn finish_format(
+        &mut self,
+        id: DocId,
+        answer: Option<Answer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let why = match answer.map(|a| (a.edits, a.text)) {
+            Some((Ok(edits), text)) => match self.make_format(id, edits, text, window, cx) {
+                Ok(()) => return,
+                Err(error) => return self.say(Kind::Fix.failed(&error.into()), window, cx),
+            },
+            Some((Err(Why::Server(why)), _)) => {
+                return self.say(Kind::Fix.refused(&why), window, cx);
+            }
+            Some((Err(Why::Formatter(why)), _)) => why,
+            None => "No formatter handles this file".into(),
+        };
+        let message = Toast::warning(NOT_FORMATTED).detail(why).wrap();
+        toast::show(message, window, cx);
+    }
+
+    /// Makes the edits of an answer about `text` in the tab, as one undo
+    /// step.
     fn make_format(
         &mut self,
         id: DocId,
         edits: Vec<Edit>,
+        text: SavedMark,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), FileError> {
@@ -103,7 +253,7 @@ impl Shell {
         let tab = TabEdits {
             id,
             path: doc.path.clone(),
-            text: SavedMark::new(&doc.state.read(cx).value()),
+            text,
             edits: edits.into_iter().map(|e| (e.range, e.text)).collect(),
         };
         self.editors
@@ -113,8 +263,10 @@ impl Shell {
     /// Save, by its key or its menu item.
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_doc() else { return };
-        if !self.format_first(vec![id], false, window, cx).is_empty() {
+        let at_once = self.format_first(vec![id], false, window, cx);
+        if !at_once.is_empty() {
             self.save_active(cx);
+            self.ask_about_formatter(at_once, false, window, cx);
         }
     }
 
@@ -128,8 +280,8 @@ impl Shell {
         }
     }
 
-    /// Formats and then writes those of `ids` whose folder asks for it and
-    /// whose server can. Returns the others; a file whose save waits already
+    /// Formats and then writes those of `ids` whose folder has a formatter
+    /// on, or asks for it and whose server can. Returns the others; a file whose save waits already
     /// is in neither.
     pub(crate) fn format_first(
         &mut self,
@@ -139,29 +291,55 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<DocId> {
         let (mut others, mut docs) = (Vec::new(), Vec::new());
-        let mut answers = FuturesUnordered::new();
+        let (servers, mut own) = (FuturesUnordered::new(), Vec::new());
         for id in ids {
             let twins = self.editors.read(cx).twins(id);
-            let waits = |id: &DocId| self.saves.iter().any(|s| s.docs.contains(id));
+            let waits = |id: &DocId| {
+                self.saves
+                    .iter()
+                    .any(|s| s.docs.iter().any(|(d, _)| d == id))
+            };
             if waits(&id) || twins.iter().any(waits) {
                 continue;
             }
+            let guard = StopOnDrop::default();
+            if self.formatter_on(id, cx) {
+                own.push((id, guard.0.clone()));
+                docs.push((id, guard));
+                continue;
+            }
             let asked = (self.formats_on_save(id, cx))
-                .then(|| self.ask_format(id, None, Some(SAVE_WAIT), cx))
+                .then(|| self.ask_server(id, Some(SAVE_WAIT), cx))
                 .flatten();
             let Some(asked) = asked else {
                 others.push(id);
                 continue;
             };
-            docs.push(id);
-            answers.push(async move { (id, asked.await) });
+            docs.push((id, guard));
+            servers.push(async move { (id, Some(asked.await)) });
         }
         if docs.is_empty() {
             return others;
         }
         self.waits += 1;
         let number = self.waits;
+        let ids: Vec<DocId> = docs.iter().map(|(id, _)| *id).collect();
         let task = cx.spawn_in(window, async move |this, cx| {
+            let until = Instant::now() + SAVE_ALL_WAIT;
+            let (weak, asking) = (this.clone(), cx.clone());
+            let own = stream::iter(own.into_iter().map(move |(id, stop)| {
+                let (shell, mut cx) = (weak.clone(), asking.clone());
+                async move {
+                    let left = until.saturating_duration_since(Instant::now());
+                    let limit = left.min(SAVE_WAIT);
+                    (
+                        id,
+                        ask_in_turn(shell, number, id, limit, stop, &mut cx).await,
+                    )
+                }
+            }));
+            let own = std::pin::pin!(own.buffer_unordered(FORMATTERS));
+            let mut answers = stream::select(servers, own);
             let mut unformatted: BTreeMap<String, Vec<String>> = BTreeMap::new();
             while let Some((id, answer)) = answers.next().await {
                 this.update_in(cx, |this, window, cx| {
@@ -183,6 +361,7 @@ impl Shell {
                     let message = message.detail(whys.join(" \u{b7} ")).wrap();
                     toast::show(message, window, cx);
                 }
+                this.ask_about_formatter(ids, all, window, cx);
                 cx.notify();
             })
             .ok();
@@ -215,13 +394,13 @@ impl Shell {
         &mut self,
         number: u64,
         id: DocId,
-        answer: Answer,
+        answer: Option<Answer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(String, String)> {
         let wait = self.saves.iter_mut().find(|s| s.number == number)?;
         let all = wait.all;
-        let at = wait.docs.iter().position(|d| *d == id)?;
+        let at = wait.docs.iter().position(|(d, _)| *d == id)?;
         wait.docs.remove(at);
         if all {
             // Not written when it changed on disk: not formatted either.
@@ -229,16 +408,27 @@ impl Shell {
         }
         let doc = self.editors.read(cx).doc(id)?;
         let name = crate::replacing::file_name(&doc.path);
+        let file = doc.key.clone();
         let skipped = all && doc.notice.is_some();
-        let why = match answer {
-            _ if skipped => None,
-            Ok(edits) => match self.make_format(id, edits, window, cx) {
-                Ok(()) => None,
+        let mut failed = false;
+        let why = match answer.filter(|_| !skipped).map(|a| (a.edits, a.text)) {
+            None => None,
+            Some((Ok(edits), text)) => match self.make_format(id, edits, text, window, cx) {
+                Ok(()) => {
+                    self.formatter_worked(&file);
+                    None
+                }
                 Err(error) if error.reason == CHANGED => Some(EDITED.into()),
                 Err(error) => Kind::Fix.failed(&error.into()).1,
             },
-            Err(ChangeError::Refused(Refused::Stale(_))) => Some(EDITED.into()),
-            Err(why) => Kind::Fix.refused(&why).1,
+            Some((Err(Why::Formatter(why)), _)) => {
+                failed = true;
+                Some(why)
+            }
+            Some((Err(Why::Server(ChangeError::Refused(Refused::Stale(_)))), _)) => {
+                Some(EDITED.into())
+            }
+            Some((Err(Why::Server(why)), _)) => Kind::Fix.refused(&why).1,
         };
         let saved = if all {
             let result = self
@@ -250,7 +440,8 @@ impl Shell {
         } else {
             self.editors.update(cx, |e, cx| e.save_reporting(id, cx))
         };
-        why.filter(|_| saved).map(|why| (name, why))
+        let why = why.filter(|_| saved)?;
+        (!failed || self.formatter_failed(&file, &why)).then_some((name, why))
     }
 
     /// Writes files whose save waits, as they are: those of `ids`, or all.
@@ -259,7 +450,7 @@ impl Shell {
         let mut found = Vec::new();
         for save in &mut self.saves {
             let all = save.all;
-            save.docs.retain(|id| {
+            save.docs.retain(|(id, _)| {
                 let taken = ids.is_none_or(|ids| ids.contains(id));
                 if taken {
                     found.push((*id, all));
@@ -460,7 +651,8 @@ mod tests {
                 text: String::new(),
             };
             let id = s.active_doc().unwrap();
-            s.make_format(id, vec![edit], w, cx).unwrap();
+            let text = SavedMark::new(&s.editors.read(cx).text(id, cx).unwrap());
+            s.make_format(id, vec![edit], text, w, cx).unwrap();
         });
         assert_eq!(shown(cx, &o).0, "a\n");
     }

@@ -18,7 +18,8 @@ that `gpui-kit`'s dialog, button and input ask for are answered with codicons by
   `lightbulb` (`075`) taken from the design's `CodeEdits.dc.html`, 2026-12-23;
   `beaker`, `run-errors` and `send` (`077`) taken from the design's `Tests.dc.html`, 2026-12-24;
   `call-outgoing` and `symbol-method` (`078`) taken from the design's `PeekCalls.dc.html`,
-  2026-12-24; `save-as` (`079`) taken from the design's `Diagrams.dc.html`, 2026-12-24.
+  2026-12-24; `save-as` (`079`) taken from the design's `Diagrams.dc.html`, 2026-12-24;
+  `wand` (`086`) taken from the design's `ProjectFormatter.dc.html`, 2026-12-25.
 - License: CC BY 4.0, in `codicons/LICENSE`.
 - Only the icons named in the `codicons!` table of `crates/coris_ui/src/icons/mod.rs` are kept. To add
   one, copy its SVG from the source into this folder and add a variant to that table. The SVGs draw

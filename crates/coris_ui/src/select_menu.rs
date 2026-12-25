@@ -44,7 +44,7 @@ impl Opener {
 #[derive(Clone)]
 pub(crate) struct Row {
     pub name: SharedString,
-    pub note: Option<&'static str>,
+    pub note: Option<SharedString>,
     pub chosen: bool,
     /// Shown, but it cannot be picked.
     disabled: bool,
@@ -53,10 +53,14 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    pub fn new(name: impl Into<SharedString>, note: Option<&'static str>, chosen: bool) -> Self {
+    pub fn new(
+        name: impl Into<SharedString>,
+        note: Option<impl Into<SharedString>>,
+        chosen: bool,
+    ) -> Self {
         Self {
             name: name.into(),
-            note,
+            note: note.map(Into::into),
             chosen,
             disabled: false,
             font: None,
@@ -69,8 +73,8 @@ impl Row {
             font: (!missing).then(|| family_of(font, &row.name)),
             name: row.name.into(),
             note: row.note.map(|note| match note {
-                FontNote::Default => "Default",
-                FontNote::NotInstalled => "Not installed",
+                FontNote::Default => "Default".into(),
+                FontNote::NotInstalled => "Not installed".into(),
             }),
             chosen: row.chosen,
             disabled: missing,
@@ -291,7 +295,7 @@ impl SelectMenu {
             .when(self.at == Some(at), |r| r.bg(color(theme::BORDER_STRONG)))
             .aria_label(row.name.clone())
             .aria_selected(row.chosen)
-            .when_some(row.note, |r, note| r.aria_description(note))
+            .when_some(row.note.clone(), |r, note| r.aria_description(note))
             .child(
                 div()
                     .w(size(theme::SELECT_TICK))
@@ -424,7 +428,7 @@ impl Render for SelectMenu {
                         )
                         .child(self.row(
                             count,
-                            Row::new("Choose a font\u{2026}", None, false),
+                            Row::new("Choose a font\u{2026}", None::<SharedString>, false),
                             cx,
                         ))
                     })
@@ -526,7 +530,7 @@ mod tests {
             let menu = shell.selects.open.as_ref().unwrap().1.read(cx);
             let mut rows = menu.rows(cx);
             if menu.has_more() {
-                rows.push(Row::new("Choose\u{2026}", None, false));
+                rows.push(Row::new("Choose\u{2026}", None::<SharedString>, false));
             }
             let rows = rows.into_iter().enumerate().map(|(at, row)| {
                 let note = row.note.map(|n| format!(" ({n})")).unwrap_or_default();

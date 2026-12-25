@@ -1195,6 +1195,31 @@ pub fn trust_lsp(
     );
 }
 
+/// "Format <folder> with Prettier?" (`086` US3.4), before a formatter is
+/// turned on in a folder that is not trusted.
+pub fn trust_formatter(
+    folder: &str,
+    formatter: &str,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    warning(
+        format!("Format {folder} with {formatter}?").into(),
+        Vec::new(),
+        format!(
+            "Saving a file then runs the {formatter} installed in this project. Its \
+             configuration and plugins are code from the repository. Only do this for folders \
+             you trust."
+        )
+        .into(),
+        "Trust and turn on",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
 /// "Trust and start “name”?" (`051` US4.1): what the server runs or where
 /// it connects, and where it is saved; "Trust and start" runs `on_trust`,
 /// "Open config" `on_open_config`; Cancel is the default.

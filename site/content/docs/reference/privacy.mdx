@@ -9,6 +9,11 @@ Opening a folder runs nothing from it. Language servers, tasks, setup commands a
 only after you turn them on, run them or approve them. See
 [Trusted folders](/docs/agents/permissions#trusted-folders).
 
+The same is true of a project's formatter. Coris finds Prettier, Biome or oxfmt by the names of its
+configuration files. It runs the one installed in the project only in a trusted folder where you agreed to it,
+and only when you save or run Format Document. Its configuration and plugins are code from the repository. If
+you stop trusting the folder, Coris forgets your answer.
+
 ## Credentials
 
 Coris does not store API keys or tokens for agents or git. Agents use their own login, and git uses your

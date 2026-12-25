@@ -71,7 +71,7 @@ Cancel.
 | Quick Fix menu | Headings QUICK FIX, REFACTOR, MORE ACTIONS; an empty group is left out |
 | Hover of a problem | "`<message>` · `<source>`", then "Quick Fix…" with its key |
 | PROBLEMS row | "Quick Fix…" beside "Send to agent", under the mouse or selected |
-| Settings › General › Files | "Format on save", under Auto save: "By the language server; not when auto save writes the file" |
+| Settings › General › Files | "Format on save", under Auto save: "Language server, if no project formatter is on" (`086`) |
 
 A problem has a fix only when the server said so. The hover and the PROBLEMS row ask when they are shown,
 for that problem only. For a file that is not open the row does not ask: it shows "Quick Fix…", which opens

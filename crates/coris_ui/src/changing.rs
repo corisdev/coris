@@ -31,7 +31,7 @@ const CHANGED_MEANWHILE: &str = "The file changed; try again";
 /// Shorter waits show nothing.
 const SHOW_AFTER: Duration = Duration::from_secs(1);
 /// Said while a save waits for its format.
-const SAVING: &str = "Formatting\u{2026}";
+pub(crate) const SAVING: &str = "Formatting\u{2026}";
 /// How long after a command its changes are still taken: more than the pause
 /// of the event pump.
 const LATE_EDITS: Duration = Duration::from_millis(100);

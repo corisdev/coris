@@ -337,8 +337,9 @@ impl Shell {
         let at_once = self.format_first(files, true, window, cx);
         let result = self
             .editors
-            .update(cx, |e, cx| e.save_all(at_once, window, cx));
+            .update(cx, |e, cx| e.save_all(at_once.clone(), window, cx));
         self.tell_not_saved(result, window, cx);
+        self.ask_about_formatter(at_once, true, window, cx);
     }
 
     /// File › Revert File: the text on disk; Undo brings the edits back.

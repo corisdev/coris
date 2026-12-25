@@ -23,7 +23,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 | Left out | Where it goes |
 |---|---|
 | Creating, renaming or deleting files as part of a change | A later spec; such a change is refused whole (FR-006) |
-| Formatters outside the language server (Prettier, `rustfmt` run directly) | A later spec, as in `053` |
+| Formatters outside the language server | The project's own Prettier, Biome or oxfmt: `086`, which also runs instead of the server on save and Format Document. Others, such as `rustfmt` run directly: a later spec, as in `053` |
 | Fixing or organizing imports on save | Not planned; formatting is the only thing done on save |
 | Inlay hints, code lens, semantic colours | Later specs |
 | Fixes suggested by an agent | Not a language server feature |
