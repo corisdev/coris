@@ -39,6 +39,10 @@ Choices made while writing this spec; each can still be changed before the plan.
 - Q: How much is sent? → A: What the list shows, at most 16 KB, the limit of Tasks (`033` FR-012). The text says how many are left out.
 - Q: Can results be edited in the tab? → A: No. It is for reading and going through; two ways to replace would be one too many.
 
+### Session 2026-12-25
+
+- Q: With results of several folders, how are paths sent? → A: As the session's agent can open them: in its own folder without the folder's name, elsewhere in full. Confirmed by the user while planning.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Send the results to the agent (Priority: P1)
@@ -56,7 +60,7 @@ The developer finds every use of an old function, presses "Send to agent", types
 3. **Given** no session in the Chat tab, **When** the user presses it, **Then** New session opens with the text as its task.
 4. **Given** more than 16 KB, **When** it is sent, **Then** the text stops at a whole line and ends with "… and 240 more in 31 files".
 5. **Given** a session that works in its own worktree, **When** results are sent to it, **Then** the first line adds that they come from the folder's own files and its branch, since the lines may differ in the worktree.
-6. **Given** references or callers in the References tab, **When** they are sent, **Then** the first line reads "References to refund" or "Callers of refund", and the rest is the same.
+6. **Given** references or callers in the References tab, **When** they are sent, **Then** the first line reads "References to refund" or "Callers of refund", and the rest is the same. Of a tree of calls only the first level goes: deeper ones do not call the function named.
 
 ---
 
@@ -71,7 +75,7 @@ Of eleven places, two files matter. The developer sends just those.
 **Acceptance Scenarios**:
 
 1. **Given** a right click on a folder, file or match, **When** the menu opens, **Then** it has Open, "Send to Agent" and Copy, each for what is under that row (Open for a file or a match), and Dismiss once `072` is built.
-2. **Given** a match, **When** it is sent, **Then** the message box gets a mention of the file and line followed by the line's text, as a problem does (`019` US3).
+2. **Given** a match, **When** it is sent, **Then** the message box gets a mention of the file and line followed by the line's text as a code span, so that nothing in it reads as the user's own words (FR-005).
 3. **Given** matches dismissed from the list (`072`), **When** the list is sent, **Then** they are not in it.
 4. **Given** two sends one after the other, **When** the second arrives, **Then** it is added after the first; nothing typed is lost.
 
@@ -101,8 +105,7 @@ The developer works through forty places over an afternoon, and searches for oth
 - **No results, or a wrong expression**: the summary line has neither link, as today.
 - **The list stopped at 10,000 matches** (`010` FR-006): the first line says "the first 10,000".
 - **A very long line**: sent and shown cut as in the list, with "…".
-- **Files of several folders**: each path starts with its folder's name.
-- **Files outside the folder the session works in**: sent with their full path.
+- **Files of several folders**: a file of the folder the session works in is sent with its path in that folder, which its agent can open; any other with its full path. In the tab and in Copy, each path starts with its folder's name.
 - **A result inside a file that holds secrets**: shown in the message box before it goes, like anything the user pastes. Ignored files are in the list only when the user turned "Use ignore files in search" off.
 - **A running turn**: the text waits in the message box; sending it follows the queue of `028`.
 - **Restart**: results tabs are not opened again; the files may have changed.
@@ -156,7 +159,9 @@ Keys can be set in Settings › Keymap (`017`).
 
 | Where | Design | This spec | Why |
 |---|---|---|---|
-| Scope in the results tab | Named in the counts ("in api") | The same; it is changed in the Search view, not in the tab | One field less at the top of the tab |
+| Scope in the results tab | Named in the counts ("in api") | The same; it is `./api` in the tab's "files to include" and can be changed there | `055` replaced the scope by that field |
+| Code in the results tab | Syntax colours | Plain text with the matches marked | Colours need each whole file parsed; for single lines they are wrong inside strings and comments |
+| Toggles for open editors and ignore files in the tab | Not drawn | Taken over from the Search view and named in the counts | As drawn |
 
 ## Success Criteria *(mandatory)*
 
