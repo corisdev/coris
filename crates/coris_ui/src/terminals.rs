@@ -1193,6 +1193,17 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn open_in_integrated_terminal_starts_in_the_workspace_folder(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| write(proj, "main.rs", ""));
+        use_program(cx, &o, "/bin/sh", &["-c", "pwd; exec cat"]);
+        crate::files::tests::right_click(cx, o.window, "files-root-proj");
+        click(cx, o.window, "files-menu-terminal");
+        assert_eq!(tab_count(cx, &o), 1);
+        let p = pane(cx, &o);
+        wait_text(cx, &p, "proj");
+    }
+
+    #[gpui_kit::test]
     fn typed_text_and_keys_reach_the_program(cx: &mut TestAppContext) {
         let o = start(cx);
         open_terminal(cx, o.window);

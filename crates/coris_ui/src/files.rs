@@ -997,7 +997,7 @@ impl FilesPanel {
                 return vec![vec![CopyPath], vec![AddFolder, RemoveFolder]];
             }
             return vec![
-                vec![NewFile, NewFolder, Reveal, FindInFolder],
+                vec![NewFile, NewFolder, Reveal, Terminal, FindInFolder],
                 vec![CopyPath],
                 vec![AddFolder, RemoveFolder],
             ];
@@ -1881,6 +1881,7 @@ pub(crate) mod tests {
                 "new-file",
                 "new-folder",
                 "reveal",
+                "terminal",
                 "find-in-folder",
                 "copy-path",
                 "add-folder",
