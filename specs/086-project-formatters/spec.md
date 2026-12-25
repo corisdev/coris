@@ -8,7 +8,7 @@
 
 **Input**: User description: "Format on Save as in VS Code: Coris finds out by itself whether a project uses Prettier, Biome or oxfmt, asks once, and then formats each file on save with it"
 
-**Design reference**: `shoaldev/shoal-design` @ `9e0c034`, folder `coris/`
+**Design reference**: `shoaldev/shoal-design` @ `3ab61d3`, folder `coris/`
 
 **Screens**: `screens/ProjectFormatter.dc.html` (every state of this feature), `screens/SettingsGeneral.dc.html` and `screens/SettingsGeneralWorkspace.dc.html` ("Format on save", "Project formatter"), `screens/CodeEdits.dc.html` (the text under "Format on save")
 
@@ -39,13 +39,18 @@ Agreed with the user:
 - Q: Does it format on auto save? → A: No, as in `075`: code must not move while the user types.
 - Q: Does a formatter keep running in the background? → A: No. One short run per save.
 
-Choices made while writing this spec; each can still be changed before the plan.
+Choices made while writing this spec, approved by the user on 2026-12-25:
 
 - Q: What shows that a project uses a formatter? → A: Its configuration (FR-001), not only that it is installed: a package can bring one along that the project does not use.
 - Q: And when there is configuration for two in the same place? → A: The question lists both and the user picks. Biome is often used for lint only, next to Prettier, so Coris cannot tell.
 - Q: Where is the answer kept? → A: In Coris's own database beside the folder's trust, never in a settings file, so that a repository cannot give it (constitution III; as in `082`).
 - Q: Does the answer last, unlike the switch of language servers? → A: Yes. A formatter runs only when the user saves or formats, never because a folder was opened.
 - Q: What if the user has "Format on save" off in Settings and says yes here? → A: The project's formatter runs. The setting then speaks only for files it does not format.
+
+Settled when the spec was read again after the plan:
+
+- Q: Which saves bring the question? → A: Save and Save All, the two that would format. Not auto save, Save As, Save without Formatting, or Save in the dialogs for closing and quitting.
+- Q: After Save All, what does "Format on Save" format at once? → A: Every file of that save in this folder that the formatter is for and that was not edited since.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -59,9 +64,9 @@ The developer opens a web project that uses Prettier, edits a file and saves. Co
 
 **Acceptance Scenarios**:
 
-1. **Given** a trusted folder with a formatter's configuration and no answer yet, **When** the user saves a file the formatter is for, **Then** the file is saved at once as it would be today, and a message asks "Format with Prettier on save?" with "Format on Save" and "Not in This Project".
+1. **Given** a trusted folder with a formatter's configuration and no answer yet, **When** the user saves a file the formatter is for with Save or Save All, **Then** the file is saved at once as it would be today, and a message asks "Format with Prettier on save?" with "Format on Save" and "Not in This Project".
 2. **Given** the question, **When** it shows, **Then** it stays until answered or closed, names the folder and says: "Runs the Prettier installed in this project. Its configuration and plugins are code from the repository."
-3. **Given** "Format on Save", **When** the user picks it, **Then** the file just saved is formatted and saved again, unless it was edited since, and later saves in the folder are formatted without a question.
+3. **Given** "Format on Save", **When** the user picks it, **Then** the file just saved, or after Save All each such file of the folder, is formatted and saved again, unless it was edited since, and later saves in the folder are formatted without a question.
 4. **Given** "Not in This Project", **When** the user picks it, **Then** Coris does not ask again for this folder, and saving works as today.
 5. **Given** the question closed without an answer, **When** the user goes on, **Then** nothing runs, and it is asked again only after the folder is opened the next time.
 6. **Given** configuration for two formatters in the same place, **When** the question shows, **Then** it reads "Format on save?" and has a button for each, and "Not in This Project".
@@ -81,10 +86,10 @@ The developer saves a file in the middle of a change, with a bracket missing. Th
 
 1. **Given** the folder's formatter is on, **When** the user saves with the key, the menu or Save All, **Then** each file is formatted and then written. The change is one undo step, and the cursor and scroll stay on the same code.
 2. **Given** auto save, Save As, Save without Formatting, or Save in the dialogs for closing and quitting, **When** a file is written, **Then** no formatter runs.
-3. **Given** the formatter fails, is not installed, or takes over 2 seconds, **When** the user saves, **Then** the file is written as it is, and "Saved without formatting" gives the reason, such as "Prettier: Property assignment expected (1:6)" or "Prettier is not installed in this project".
-4. **Given** the same file fails for the same reason at the next save, **When** the user saves, **Then** the message does not show again until a save of that file was formatted.
+3. **Given** the formatter fails, is not installed, or takes over 2 seconds, **When** the user saves, **Then** the file is written as it is, and "Saved without formatting" gives the reason, such as "Prettier: Property assignment expected (1:6)", "Prettier is not installed in this project", "Prettier is installed outside this folder" or "Prettier needs Node.js, which was not found".
+4. **Given** the same file fails for the same reason at the next save, **When** the user saves, **Then** the message does not show again until the formatter went through that file without a failure.
 5. **Given** a file the project tells its formatter to ignore, **When** the user saves, **Then** it is written as it is, without a message.
-6. **Given** a file of a kind the formatter does not handle, or for which the project turned it off, **When** the user saves, **Then** saving works as today: by the language server if "Format on save" is on in Settings, else as it is.
+6. **Given** a file of a kind the formatter does not handle, or for which the project turned it off, **When** the user saves, **Then** saving works as today: by the language server if "Format on save" is on in Settings, else as it is. Biome 1 does not tell a kind that is turned off from an ignored file: such a file is written as it is.
 
 ---
 
@@ -122,10 +127,14 @@ The developer formats a file without saving it and gets the same result as on sa
 ### Edge Cases
 
 - **A folder that is not trusted**: no question and no formatter. Once trusted, the question comes with the next save.
-- **Trust taken away**: the answer is forgotten and nothing runs. Trusted again, Coris asks again.
+- **Trust taken away**: the answer is forgotten, an open question closes and nothing runs. Trusted again, Coris asks again.
+- **A question left open while things change** (answered in another window or in Settings, trust taken away, the folder removed from the workspace): a button of it runs nothing that is not allowed at that moment.
+- **Save on a file without changes**, as with auto save on: it is formatted too, as in `075`.
+- **Save All over several folders without an answer**: one question for each folder.
 - **Another formatter's configuration appears later**, from a pull or an agent: a yes counts only for the formatters it named. For another one Coris asks, naming the new configuration, with "Use Biome" and "Keep As It Is"; until then, and after "Keep As It Is", the old one is used for the files it was used for. "Keep As It Is" is remembered.
 - **The chosen formatter's configuration is removed**: nothing runs, and saving works as today. The answer is kept in case it comes back with another branch.
-- **Several packages in one folder**: for each file the nearest configuration counts, from the file's folder up to the workspace folder. Each formatter runs only where its own configuration is nearest, once the user agreed to it. With two in the same place, the one picked runs.
+- **Several packages in one folder**: for each file the nearest configuration counts, from the file's folder up to the workspace folder. Each formatter runs only where its own configuration is nearest, once the user agreed to it. With two in the same place, the one picked runs. If the user agreed to both, each in another package, and never picked for this place, Coris asks which one; until then the one that was there before runs, and if neither was, none.
+- **Ignore files above the configuration**, as `.prettierignore` at the top of a workspace of packages: they count, up to the workspace folder.
 - **The program is in a parent folder**, as in a workspace of packages: the nearest one counts, from the file up to the workspace folder and no further.
 - **A file reached by a link that leads out of the workspace folder**: no formatter runs.
 - **A worktree of the folder**: the folder's answer counts there; the worktree's own configuration and installed program are used, and without one the reason is "not installed in this project".
@@ -144,7 +153,7 @@ The developer formats a file without saving it and gets the same result as on sa
 
 **Finding the formatter**
 
-- **FR-001**: Coris MUST recognise Prettier, Biome and oxfmt by the configuration files each of them documents, and Prettier also by its key in `package.json`. This MUST be done by reading names and, for `package.json`, data; nothing of the repository MUST run for it (constitution III).
+- **FR-001**: Coris MUST recognise Prettier, Biome and oxfmt by the configuration files each of them documents, and Prettier also by its key in `package.json` or `package.yaml`. This MUST be done by reading names and, for these two, data; nothing of the repository MUST run for it (constitution III).
 - **FR-002**: Only the program installed in the project MUST be used: the nearest `node_modules` from the file up to the workspace folder. Coris MUST NOT download one, and MUST NOT use one from the `PATH`.
 - **FR-003**: For each file the nearest configuration MUST decide, as in the edge cases.
 
@@ -152,7 +161,7 @@ The developer formats a file without saving it and gets the same result as on sa
 
 - **FR-004**: A formatter MUST run only in a trusted folder where the user agreed to that formatter, and only for a save or Format Document by the user. Opening a folder or a file MUST NOT run one.
 - **FR-005**: The answer MUST be kept in Coris's database per folder, with the formatters it names. No settings layer and no file of a repository MUST give or change it.
-- **FR-006**: The question MUST NOT delay a save, take the focus, or come more than once per opening of a folder. It MUST wait while a question about trust is open.
+- **FR-006**: The question MUST NOT delay a save, take the focus, or come more than once per opening of a folder. It MUST NOT show while a dialog, such as the question about trust, is open; the next save asks.
 - **FR-007**: Taking trust away MUST forget the answer.
 
 **Formatting**
@@ -186,7 +195,7 @@ The developer formats a file without saving it and gets the same result as on sa
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
 - **SC-002**: In a project with one of the three formatters, a developer needs one click, once, for all later saves to be formatted.
-- **SC-003**: For a fixed set of files, a file saved in Coris is the same, byte for byte, as after the project's own format command, for each of the three formatters, also for files that the project ignores.
+- **SC-003**: For a fixed set of files with `\n` line ends, a file saved in Coris is the same, byte for byte, as after the project's own format command, for each of the three formatters, also for files that the project ignores.
 - **SC-004**: In 100% of test runs with a formatter that fails, hangs or prints nothing, the user's text is on disk within 2.5 seconds of a save.
 - **SC-005**: A save of a file of 500 lines, with a formatter that is on, is done within half a second on a developer's machine.
 - **SC-006**: Between saves, no process of a formatter runs.
@@ -195,8 +204,9 @@ The developer formats a file without saving it and gets the same result as on sa
 ## Assumptions
 
 - Tried on 2026-12-25 on Linux with Prettier 3.10.3, Biome 2.6.12 and oxfmt 0.84.0, on a file of one line: all three take text and a path and print the result, in 35 to 130 ms. The plan measures larger files.
-- In the same trial, given the text of a file that the project ignores, Prettier and oxfmt gave it back unchanged, but Biome formatted it. The plan must find how to ask Biome (FR-011).
-- In the same trial, all three reported a syntax error, a kind of file they do not handle, and (Biome) a formatter that is turned off as failures. The plan must tell the last two from the first, which alone gets a message (User Story 2, scenarios 3 and 6).
+- In the same trial, given the text of a file that the project ignores, Prettier and oxfmt gave it back unchanged, but Biome formatted it. The plan tried again: Biome leaves it alone too when it is given the real path, without symbolic links (`research.md`, R1).
+- In the same trial, all three reported a syntax error, a kind of file they do not handle, and (Biome) a formatter that is turned off as failures. The plan tells the last two from the first, which alone gets a message (User Story 2, scenarios 3 and 6; `research.md`, R3).
+- The question comes only for kinds of files known to belong to the formatter (`research.md`, R6), since nothing may run to find out. Kinds that a plugin adds are formatted after the yes, but do not bring the question.
 - Projects that install packages without a `node_modules` folder (Yarn's Plug'n'Play) are not supported at first; they get "not installed in this project".
 - Prettier and oxfmt need the Node.js of the user's machine. Coris does not bring one for them.
 - User Stories 1 and 2 ship together; 3 must follow in the same release, since it is the way to change an answer; 4 can follow later.

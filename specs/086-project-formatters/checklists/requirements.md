@@ -32,6 +32,6 @@
 ## Notes
 
 - `node_modules`, tool versions and the quality gates (SC-001) appear on purpose: they are what the user's project holds, what was tried, and the repository's spec convention.
-- The first three points under Clarifications were agreed with the user. The others were chosen by the author of the spec; review them before `/speckit-plan`.
-- The screens are drawn: `coris/screens/ProjectFormatter.dc.html` of `../shoal-design`, commit `9e0c034`.
-- Open in the plan: how Biome is asked about ignored files (FR-011).
+- The first three points under Clarifications were agreed with the user. The others were chosen by the author of the spec; the user approved them on 2026-12-25.
+- The screens are drawn: `coris/screens/ProjectFormatter.dc.html` of `../shoal-design`, commit `3ab61d3`.
+- Answered in the plan: Biome respects ignored files when given the real path (`research.md`, R1).
