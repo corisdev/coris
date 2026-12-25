@@ -1195,6 +1195,21 @@ pub struct Padding {
 }
 
 impl Layout {
+    /// The shared rows of three versions only shown beside each other
+    /// (`066` R6): every chunk takes the same rows in each pane, with no
+    /// action rows. The Result has no lines.
+    pub fn of_chunks(chunks: &[Chunk]) -> Self {
+        let units = chunks
+            .iter()
+            .map(|c| Unit {
+                conflict: None,
+                lines: [c.incoming.clone(), c.current.clone(), 0..0, c.base.clone()],
+                rows: c.incoming.len().max(c.current.len()).max(c.base.len()),
+            })
+            .collect();
+        Self { units }
+    }
+
     /// The blank rows `pane` needs so its lines sit on the shared rows.
     pub fn padding(&self, pane: Pane) -> Vec<Padding> {
         let mut out = Vec::new();

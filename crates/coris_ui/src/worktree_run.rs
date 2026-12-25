@@ -821,6 +821,7 @@ impl Shell {
                     a.merged.remove(&id);
                     a.mark_done(&id, cx);
                 });
+                this.compare_session_changed(&id, window, cx);
                 this.sync_git(window, cx);
             })
             .ok();

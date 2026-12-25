@@ -480,3 +480,53 @@ fn an_agent_reply_that_misses_conflicts_says_how_many() {
     assert_eq!(doc.result(), BASE);
     assert!(!doc.can_undo());
 }
+
+/// Compare's panes (`066` R6): after any change the unchanged lines are on
+/// the same row in every version.
+#[test]
+fn a_comparison_keeps_unchanged_lines_level() {
+    let base = "a\nb\nc\nd\n";
+    for (current, incoming) in [
+        // One side adds lines, the other changes a later one.
+        ("a\nx\ny\nb\nc\nd\n", "a\nb\nC\nd\n"),
+        // Both alike, then both differently.
+        ("a\nB\nB\nc\nd\n", "a\nB\nB\nc\nd\n"),
+        ("a\n1\n2\n3\nc\nd\n", "a\nc\nd\n"),
+    ] {
+        let chunks = chunks(base, current, incoming);
+        let layout = Layout::of_chunks(&chunks);
+        for chunk in chunks.iter().filter(|c| c.kind == ChunkKind::Same) {
+            for i in 0..chunk.base.len() {
+                let row = layout.row_of(Pane::Base, chunk.base.start + i);
+                assert_eq!(row, layout.row_of(Pane::Current, chunk.current.start + i));
+                assert_eq!(row, layout.row_of(Pane::Incoming, chunk.incoming.start + i));
+            }
+        }
+        // The blank rows fill every pane to the same height.
+        for (pane, text) in [
+            (Pane::Base, base),
+            (Pane::Current, current),
+            (Pane::Incoming, incoming),
+        ] {
+            let blank: usize = layout.padding(pane).iter().map(|p| p.rows).sum();
+            assert_eq!(
+                text.lines().count() + blank,
+                layout.total_rows(),
+                "{pane:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_version_without_the_file_is_all_blank_rows() {
+    let layout = Layout::of_chunks(&chunks("", "a\nb\n", ""));
+    let blank = [Padding {
+        line: 0,
+        above: true,
+        rows: 2,
+    }];
+    assert_eq!(layout.padding(Pane::Base), blank);
+    assert_eq!(layout.padding(Pane::Incoming), blank);
+    assert_eq!(layout.padding(Pane::Current), []);
+}

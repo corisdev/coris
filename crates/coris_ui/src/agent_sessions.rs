@@ -3953,9 +3953,7 @@ impl crate::Shell {
         match event {
             AgentSessionsEvent::StateChanged { id, prev, next } => {
                 self.sync_composer_placeholder(id, window, cx);
-                if !next.is_live_turn() {
-                    self.compare_session_changed(id, window, cx);
-                }
+                self.compare_session_changed(id, window, cx);
                 self.notify_state_change(id, prev, next, window, cx)
             }
             AgentSessionsEvent::Read {
@@ -3988,6 +3986,7 @@ impl crate::Shell {
                 self.agents.read(cx).answer_write(agent, *request, written);
             }
             AgentSessionsEvent::FileChanged(path) => {
+                self.compare_file_changed(path, window, cx);
                 let editors = self.editors.read(cx);
                 if let Some(id) = editors.find(path)
                     && !editors.is_modified(id)
@@ -4510,6 +4509,7 @@ impl crate::Shell {
         let tasks = self.agents.read(cx).ending_tasks(std::slice::from_ref(id));
         if !live && tasks.is_none() {
             self.agents.update(cx, |a, cx| a.mark_done(id, cx));
+            self.compare_session_changed(id, window, cx);
             return;
         }
         let (shell, id) = (cx.entity().downgrade(), id.clone());
@@ -4524,10 +4524,11 @@ impl crate::Shell {
                     "Marking it done ends the session.".into()
                 },
                 confirm: "Mark as done".into(),
-                on_confirm: Rc::new(move |_, cx| {
+                on_confirm: Rc::new(move |window, cx| {
                     shell
                         .update(cx, |this, cx| {
-                            this.agents.update(cx, |a, cx| a.mark_done(&id, cx))
+                            this.agents.update(cx, |a, cx| a.mark_done(&id, cx));
+                            this.compare_session_changed(&id, window, cx);
                         })
                         .ok();
                 }),

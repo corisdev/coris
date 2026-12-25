@@ -593,7 +593,8 @@ side, the side's previous revision, blame at a commit) use `git2`; Complete
 Merge stages through the git panel (`git add`), as every write.
 
 In `coris_ui`, each pane is the editor's text view, padded with spacer rows so
-a conflict takes the same rows everywhere; the panes share one scroll offset.
+a conflict takes the same rows everywhere; the panes share one scroll offset
+(`synced_panes`, shared with Compare's view of a file, `066`).
 The conflict boxes and their action rows are drawn over the spacer rows by an
 overlay that reads where the editor laid its rows out in the same frame.
 Resolve with the session's agent forks the session whose worktree or folder
@@ -978,10 +979,14 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   `CenterTab::Compare`, one at a time) reads each worktree's changes since
   the base with `Repository::diff_to` off the UI thread, the last test run
   (the agent's own test command or a task run in the worktree), the turns'
-  time and the tokens the agent reported, and shows a read-only base / A /
-  B view of a file. Keep clears the kept session's `attempt`, archives the
-  others through `065`'s archive steps (branches kept, a worktree with
-  uncommitted changes kept) and opens the kept worktree's changes. Nothing
+  time and the tokens the agent reported. It reads again, one read at a
+  time, when an attempt's state changes or its agent edits a file. A file
+  opens in `coris_ui::compare_file`: read-only base, A and B on the merge
+  editor's panes (`coris_ui::synced_panes`), every chunk level
+  (`MergeLayout::of_chunks`). Keep clears the kept session's `attempt`,
+  archives the others through `065`'s archive steps (branches kept, a
+  worktree with uncommitted changes kept) and opens the kept session's
+  Review diff, or its worktree's changes when the review is empty. Nothing
   is merged.
 - **Credentials.** Coris stores none. Each agent's CLI handles its own login;
   the protocol log is redacted and kept in memory only. The one exception

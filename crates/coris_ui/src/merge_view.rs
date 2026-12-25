@@ -16,14 +16,10 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coris_git::{Blame, Decision, MergeDoc, MergeFile, MergeLayout, Pane, Side};
-use coris_project::doc::language_for;
 use coris_workspace::palette::binding_label;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::input::FoldRange;
-use gpui_kit::component::input::{
-    EditorState, InputEditsEvent, OverviewRulerDecoration, OverviewRulerDecorationCollection, Redo,
-    Spacer, SpacerProvider, Undo,
-};
+use gpui_kit::component::input::{EditorState, InputEditsEvent, Redo, Undo};
 use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -31,12 +27,13 @@ use gpui_kit::{
     ContentMask, Context, DragMoveEvent, Element, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
     KeyBinding, LayoutId, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Style, Styled as _, Subscription, TestSupportExt as _,
-    WeakEntity, Window, anchored, deferred, div, fill, outline, point, px, relative,
+    StatefulInteractiveElement as _, Style, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    anchored, deferred, div, fill, outline, point, px, relative,
 };
 
 use crate::git_panel::RepoId;
 use crate::icons::{Codicon, codicon};
+use crate::synced_panes::{SyncedPanes, line_bytes};
 use crate::theme::{self, color, size};
 use crate::title_menu::{tool, tool_separator, tool_with};
 use crate::widgets::{Fonts, code_editor};
@@ -105,28 +102,6 @@ pub(crate) struct MergeDrag(usize);
 /// Where the borders sit, as fractions of the panes' room, before any drag.
 const EVEN: (f32, f32) = (0.5, 0.5);
 
-/// A pane's editor and its warning ticks.
-struct PaneView {
-    pane: Pane,
-    state: Entity<EditorState>,
-    ticks: Option<OverviewRulerDecorationCollection>,
-    /// The offset this pane last reported, so a pane only leads the others
-    /// when it moves itself.
-    seen_y: f64,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl PaneView {
-    /// Moves the pane to `y` at once, so what it reports next is its real
-    /// offset, not one that would pull the others back.
-    fn follow(&mut self, y: f64, cx: &mut App) {
-        self.seen_y = self.state.update(cx, |state, cx| {
-            state.scroll_by_y_f64(y - state.scroll_y_f64(), cx);
-            state.scroll_y_f64()
-        });
-    }
-}
-
 /// Where Show Base puts the Base pane (US6.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BasePlace {
@@ -141,20 +116,13 @@ enum Menu {
     Annotations,
 }
 
-/// What the spacer providers and the overlay read.
-#[derive(Default)]
-struct Shared {
-    layout: MergeLayout,
-}
-
 pub struct MergeView {
     pub id: MergeId,
     pub repo: RepoId,
     pub root: PathBuf,
     pub file: MergeFile,
     doc: MergeDoc,
-    shared: Rc<RefCell<Shared>>,
-    panes: Vec<PaneView>,
+    panes: SyncedPanes,
     /// The focused conflict.
     focused: usize,
     /// What Save wrote last (or the file at open): the dot shows while the
@@ -164,8 +132,6 @@ pub struct MergeView {
     pub stale: bool,
     /// Complete Merge wrote the file and the stage is running.
     pub completing: bool,
-    /// The scroll offset every pane shares.
-    scroll_y: f64,
     /// "Toggle Collapse Unchanged Regions" is on.
     pub collapsed: bool,
     /// "Show Non-Conflicting Changes" is on (US4.3).
@@ -189,31 +155,6 @@ impl EventEmitter<MergeEvent> for MergeView {}
 impl Focusable for MergeView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
-    }
-}
-
-/// Pads a pane so its lines sit on the shared rows.
-struct Padding {
-    shared: Rc<RefCell<Shared>>,
-    pane: Pane,
-}
-
-impl SpacerProvider for Padding {
-    fn spacers(&self, lines: std::ops::Range<usize>, _: &App) -> Vec<Spacer> {
-        self.shared
-            .borrow()
-            .layout
-            .padding(self.pane)
-            .into_iter()
-            .filter(|p| lines.contains(&p.line))
-            .map(|p| {
-                if p.above {
-                    Spacer::above(p.line, p.rows)
-                } else {
-                    Spacer::below(p.line, p.rows)
-                }
-            })
-            .collect()
     }
 }
 
@@ -267,11 +208,10 @@ impl MergeView {
         cx: &mut Context<Self>,
     ) -> Self {
         let doc = MergeDoc::open(&file);
-        let shared = Rc::new(RefCell::new(Shared::default()));
-        let panes: Vec<PaneView> = [Pane::Incoming, Pane::Current, Pane::Result]
-            .into_iter()
-            .map(|pane| Self::pane_view(&doc, &shared, &file, pane, window, cx))
-            .collect();
+        let mut panes = SyncedPanes::default();
+        for pane in [Pane::Incoming, Pane::Current, Pane::Result] {
+            Self::add_pane(&mut panes, &doc, &file, pane, window, cx);
+        }
         let saved = doc.file_text();
         let mut view = Self {
             id,
@@ -279,13 +219,11 @@ impl MergeView {
             root,
             file,
             doc,
-            shared,
             panes,
             focused: 0,
             saved,
             stale: false,
             completing: false,
-            scroll_y: 0.,
             collapsed: false,
             show_clean: false,
             resolving: false,
@@ -300,61 +238,34 @@ impl MergeView {
         view
     }
 
-    /// A pane's editor: read only but for the Result, padded to the shared
-    /// rows, scrolling the others with it.
-    fn pane_view(
+    /// Adds a pane: read only but for the Result, whose typing the model
+    /// follows.
+    fn add_pane(
+        panes: &mut SyncedPanes,
         doc: &MergeDoc,
-        shared: &Rc<RefCell<Shared>>,
         file: &MergeFile,
         pane: Pane,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> PaneView {
-        let text: SharedString = match pane {
+    ) {
+        let text = match pane {
             Pane::Incoming => doc.incoming(),
             Pane::Current => doc.current(),
             Pane::Result => doc.result(),
             Pane::Base => doc.base(),
-        }
-        .to_owned()
-        .into();
-        let provider = Rc::new(Padding {
-            shared: shared.clone(),
-            pane,
-        });
-        let language = language_for(&file.path);
-        let state = cx.new(|cx| {
-            // Folding a single pane would break the shared rows; only
-            // Collapse Unchanged Regions folds, in every pane.
-            let mut state = EditorState::new(window, cx)
-                .folding(false)
-                // The panes scroll as one; a stretch past the end would
-                // move only the one under the pointer.
-                .scroll_bounce(false)
-                .language(language)
-                .soft_wrap(false)
-                .default_value(text);
-            state.set_readonly(pane != Pane::Result, cx);
-            state.set_spacer_provider(Some(provider), cx);
-            state
-        });
-        let mut subscriptions =
-            vec![cx.observe(&state, move |this, state, cx| this.pane_changed(state, cx))];
+        };
+        let state = panes.add(pane, text, &file.path, window, cx);
+        cx.observe(&state, move |this, state, cx| this.pane_changed(state, cx))
+            .detach();
         if pane == Pane::Result {
-            subscriptions.push(cx.subscribe_in(
+            cx.subscribe_in(
                 &state,
                 window,
                 |this, state, event: &InputEditsEvent, window, cx| {
                     this.typed(state.clone(), event, window, cx)
                 },
-            ));
-        }
-        PaneView {
-            pane,
-            state,
-            ticks: None,
-            seen_y: 0.,
-            _subscriptions: subscriptions,
+            )
+            .detach();
         }
     }
 
@@ -362,15 +273,17 @@ impl MergeView {
     fn toggle_base(&mut self, place: BasePlace, window: &mut Window, cx: &mut Context<Self>) {
         if self.base == Some(place) {
             self.base = None;
-            self.panes.retain(|p| p.pane != Pane::Base);
+            self.panes.remove(Pane::Base);
         } else {
             if self.base.is_none() {
-                let view =
-                    Self::pane_view(&self.doc, &self.shared, &self.file, Pane::Base, window, cx);
-                let y = self.scroll_y;
-                view.state
-                    .update(cx, |state, cx| state.set_scroll_y_f64(y, cx));
-                self.panes.push(view);
+                Self::add_pane(
+                    &mut self.panes,
+                    &self.doc,
+                    &self.file,
+                    Pane::Base,
+                    window,
+                    cx,
+                );
             }
             self.base = Some(place);
         }
@@ -412,57 +325,23 @@ impl MergeView {
     }
 
     fn pane(&self, pane: Pane) -> Option<&Entity<EditorState>> {
-        self.panes.iter().find(|p| p.pane == pane).map(|p| &p.state)
+        self.panes.state(pane)
     }
 
     /// The shared rows and the warning ticks after any change.
     pub(crate) fn relayout(&mut self, cx: &mut Context<Self>) {
         let panes: Vec<Pane> = self.panes.iter().map(|p| p.pane).collect();
-        self.shared.borrow_mut().layout = self.doc.layout(&panes);
-        for view in &mut self.panes {
-            let ranges = ticks(&self.doc, view.pane);
-            if let Some(ticks) = view.ticks.take() {
-                ticks.dispose(cx);
-            }
-            view.ticks = Some(view.state.update(cx, |state, cx| {
-                state.refresh_spacers(cx);
-                state.create_overview_ruler_decorations_collection(
-                    ranges
-                        .into_iter()
-                        .map(|r| {
-                            OverviewRulerDecoration::new(r).with_color(color(theme::WARNING).into())
-                        })
-                        .collect(),
-                    cx,
-                )
-            }));
-        }
+        self.panes.set_layout(self.doc.layout(&panes));
+        let doc = &self.doc;
+        self.panes.refresh(|pane| ticks(doc, pane), cx);
         cx.notify();
     }
 
     /// A pane scrolled or changed: the others follow its offset.
     fn pane_changed(&mut self, state: Entity<EditorState>, cx: &mut Context<Self>) {
-        let y = state.read(cx).scroll_y_f64();
-        let Some(view) = self.panes.iter_mut().find(|p| p.state == state) else {
-            return;
-        };
-        // Only a change of the pane's own offset leads: a pane given a
-        // deferred offset reads its old one until it lays out.
-        if (y - view.seen_y).abs() < 0.5 {
-            return;
+        if self.panes.moved(&state, cx) {
+            cx.notify();
         }
-        view.seen_y = y;
-        // A deferred offset landing: the pane caught up with the others.
-        if (y - self.scroll_y).abs() < 0.5 {
-            return;
-        }
-        self.scroll_y = y;
-        for view in &mut self.panes {
-            if view.state != state {
-                view.follow(y, cx);
-            }
-        }
-        cx.notify();
     }
 
     /// Typing in the Result (R3).
@@ -525,7 +404,7 @@ impl MergeView {
             Vec::new()
         };
         let this = cx.entity().downgrade();
-        for view in &self.panes {
+        for view in self.panes.iter() {
             let p = view.pane.ix();
             let folds: Vec<(usize, usize)> =
                 runs.iter().map(|r| (r[p].start - 1, r[p].end)).collect();
@@ -798,7 +677,7 @@ impl MergeView {
 
     /// Scrolls every pane so the conflict's action row is two rows down.
     fn scroll_to(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(rows) = self.shared.borrow().layout.conflict_rows(ix) else {
+        let Some(rows) = self.panes.layout().conflict_rows(ix) else {
             return;
         };
         let Some(state) = self.pane(Pane::Result) else {
@@ -826,13 +705,7 @@ impl MergeView {
         };
         let row = rows.start.saturating_sub(hidden).saturating_sub(2);
         let y = -(row as f64) * line_height;
-        self.scroll_y = y;
-        for view in &mut self.panes {
-            view.follow(y, cx);
-            // Again once laid out: folding may have changed the height.
-            view.state
-                .update(cx, |state, cx| state.set_scroll_y_f64(y, cx));
-        }
+        self.panes.scroll_to(y, cx);
         cx.notify();
     }
 
@@ -960,22 +833,12 @@ fn ticks(doc: &MergeDoc, pane: Pane) -> Vec<std::ops::Range<usize>> {
             return doc.conflicts().iter().map(|c| c.result.clone()).collect();
         }
     };
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-        .chain(std::iter::once(text.len()))
-        .collect();
-    let at = |line: usize| starts[line.min(starts.len() - 1)];
-    doc.conflicts()
-        .iter()
-        .map(|c| {
-            let lines = match pane {
-                Pane::Incoming => &c.incoming,
-                Pane::Current => &c.current,
-                _ => &c.base,
-            };
-            at(lines.start)..at(lines.end)
-        })
-        .collect()
+    let lines = doc.conflicts().iter().map(|c| match pane {
+        Pane::Incoming => &c.incoming,
+        Pane::Current => &c.current,
+        _ => &c.base,
+    });
+    line_bytes(text, lines)
 }
 
 impl Render for MergeView {
@@ -1661,7 +1524,7 @@ impl MergeView {
             )
             .child(Overlay {
                 state,
-                shared: self.shared.clone(),
+                layout: self.panes.shared_layout(),
                 doc: Rc::new(OverlayDoc::of(self, pane)),
                 pane,
                 rows,
@@ -1731,7 +1594,7 @@ struct OverlayConflict {
 impl OverlayDoc {
     fn of(view: &MergeView, pane: Pane) -> Self {
         let (doc, focused) = (&view.doc, view.focused);
-        let layout = &view.shared.borrow().layout;
+        let layout = &view.panes.layout();
         let folds = if view.collapsed {
             doc.hidden()
                 .into_iter()
@@ -1792,7 +1655,7 @@ impl OverlayDoc {
 /// top of each, over the blank rows the editor left for them.
 struct Overlay {
     state: Entity<EditorState>,
-    shared: Rc<RefCell<Shared>>,
+    layout: Rc<RefCell<MergeLayout>>,
     doc: Rc<OverlayDoc>,
     pane: Pane,
     /// The row content of each conflict, by index.
@@ -1846,8 +1709,7 @@ impl Element for Overlay {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<BoxPaint> {
-        let shared = self.shared.borrow();
-        let layout = &shared.layout;
+        let layout = self.layout.borrow();
         let state = self.state.read(cx);
         let Some(line_height) = state.line_height() else {
             return Vec::new();

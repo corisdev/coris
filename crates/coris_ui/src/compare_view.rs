@@ -2,6 +2,7 @@
 //! a task (changes, tests, time, tokens, Keep), the files any of them
 //! touched, and a read-only three-way view of one file. The numbers come
 //! from `coris_git` and the sessions; `coris_agent::attempts` shapes them.
+//! They are read again as the attempts change (R8).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -10,11 +11,12 @@ use coris_agent::attempts::{self, FileRow, FileSize};
 use coris_agent::{SessionId, SessionWorkdir};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div,
+    AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Task, TestSupportExt as _, Window, div,
 };
 
+use crate::compare_file::{CompareFile, read_versions};
 use crate::theme::{self, color, size};
 use crate::widgets::Fonts;
 use crate::{CenterTab, Shell};
@@ -25,9 +27,27 @@ pub(crate) struct CompareTab {
     pub title: String,
     pub columns: Vec<Column>,
     pub rows: Vec<FileRow>,
-    /// The two attempts the three-way view shows, by column.
-    pub pair: (usize, usize),
-    pub file: Option<ThreeWay>,
+    /// The two attempts the three-way view shows; `None` with fewer.
+    pair: Option<(SessionId, SessionId)>,
+    /// The file clicked, and its view once read.
+    path: Option<PathBuf>,
+    file: Option<Entity<CompareFile>>,
+    file_read: Option<Task<()>>,
+    /// The worktrees are being read; `again` asks for one more read after.
+    reading: Option<Task<()>>,
+    again: bool,
+}
+
+impl CompareTab {
+    fn column(&self, id: &SessionId) -> Option<&Column> {
+        self.columns.iter().find(|c| c.id == *id)
+    }
+
+    fn close_file(&mut self) {
+        self.path = None;
+        self.file = None;
+        self.file_read = None;
+    }
 }
 
 /// One attempt's column.
@@ -54,13 +74,6 @@ pub(crate) struct FailedAttempt {
     pub agent: String,
     pub branch: String,
     pub reason: String,
-}
-
-/// A file of two attempts beside their common base.
-pub(crate) struct ThreeWay {
-    pub path: PathBuf,
-    /// Base, then the pair's two attempts: their names and texts.
-    pub panes: [(String, String); 3],
 }
 
 /// Unix milliseconds now.
@@ -233,51 +246,69 @@ impl Shell {
                 title,
                 columns: Vec::new(),
                 rows: Vec::new(),
-                pair: (0, 1),
+                pair: None,
+                path: None,
                 file: None,
+                file_read: None,
+                reading: None,
+                again: false,
             });
         }
         self.reload_compare(window, cx);
         self.select_center(CenterTab::Compare, cx);
     }
 
-    /// Reads every attempt's changes again: on open, and when one of them
-    /// ends a turn (US2.5).
+    /// Shows the attempts as they are now and reads their changes again: on
+    /// open, and when one of them changes (US2.5). One read runs at a time.
     pub(crate) fn reload_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(group) = self.compare.as_ref().map(|c| c.group.clone()) else {
             return;
         };
         let mut columns = self.attempt_members(&group, cx);
-        if let Some(compare) = &mut self.compare {
-            // Keep the sizes on screen while they are read again.
-            for column in &mut columns {
-                column.files = compare
-                    .columns
-                    .iter()
-                    .find(|c| c.id == column.id)
-                    .and_then(|c| c.files.clone());
-            }
-            compare.columns = columns;
+        let Some(compare) = &mut self.compare else {
+            return;
+        };
+        // Keep the sizes on screen while they are read again.
+        for column in &mut columns {
+            column.files = compare.column(&column.id).and_then(|c| c.files.clone());
         }
-        let jobs: Vec<(PathBuf, String)> = self
-            .compare
+        compare.columns = columns;
+        let listed = compare
+            .pair
+            .as_ref()
+            .is_some_and(|(a, b)| compare.column(a).is_some() && compare.column(b).is_some());
+        if !listed {
+            compare.close_file();
+            compare.pair = match &compare.columns[..] {
+                [a, b, ..] => Some((a.id.clone(), b.id.clone())),
+                _ => None,
+            };
+        }
+        cx.notify();
+        if compare.reading.is_some() {
+            compare.again = true;
+            return;
+        }
+        let jobs: Vec<(SessionId, PathBuf, String)> = compare
+            .columns
             .iter()
-            .flat_map(|c| &c.columns)
-            .map(|c| (c.worktree.clone(), c.base.clone()))
+            .map(|c| (c.id.clone(), c.worktree.clone(), c.base.clone()))
             .collect();
         let task = cx.background_executor().spawn(async move {
-            jobs.iter()
-                .map(|(worktree, base)| worktree_files(worktree, base))
+            jobs.into_iter()
+                .map(|(id, worktree, base)| (id, worktree_files(&worktree, &base)))
                 .collect::<Vec<_>>()
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let files = task.await;
-            this.update(cx, |this, cx| {
-                let Some(compare) = this.compare.as_mut().filter(|c| c.group == group) else {
+        compare.reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = task.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(compare) = &mut this.compare else {
                     return;
                 };
-                for (column, files) in compare.columns.iter_mut().zip(files) {
-                    column.files = Some(files.unwrap_or_default());
+                for (id, files) in read {
+                    if let Some(column) = compare.columns.iter_mut().find(|c| c.id == id) {
+                        column.files = Some(files.unwrap_or_default());
+                    }
                 }
                 let lists: Vec<Vec<(PathBuf, FileSize)>> = compare
                     .columns
@@ -285,14 +316,34 @@ impl Shell {
                     .map(|c| c.files.clone().unwrap_or_default())
                     .collect();
                 compare.rows = attempts::file_rows(&lists);
+                compare.reading = None;
+                if std::mem::take(&mut compare.again) {
+                    this.reload_compare(window, cx);
+                }
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
+        self.read_compare_file(window, cx);
     }
 
-    /// A session ended a turn: an open Compare of its group reads again.
+    /// A file changed: an open Compare reads again when it is an attempt's.
+    pub(crate) fn compare_file_changed(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .compare
+            .as_ref()
+            .is_some_and(|c| c.columns.iter().any(|c| path.starts_with(&c.worktree)))
+        {
+            self.reload_compare(window, cx);
+        }
+    }
+
+    /// A session's state changed: an open Compare of its group reads again.
     pub(crate) fn compare_session_changed(
         &mut self,
         id: &SessionId,
@@ -324,72 +375,77 @@ impl Shell {
     }
 
     /// The pair the three-way view shows, for more than two attempts.
-    fn pick_compare_side(&mut self, left: bool, column: usize, cx: &mut Context<Self>) {
-        if let Some(compare) = &mut self.compare {
-            let (a, b) = compare.pair;
-            compare.pair = match left {
-                true if column != b => (column, b),
-                false if column != a => (a, column),
-                _ => (a, b),
-            };
-            compare.file = None;
+    fn pick_compare_side(&mut self, left: bool, id: &SessionId, cx: &mut Context<Self>) {
+        if let Some(compare) = &mut self.compare
+            && let Some((a, b)) = &mut compare.pair
+            && *a != *id
+            && *b != *id
+        {
+            *(if left { a } else { b }) = id.clone();
+            compare.close_file();
             cx.notify();
         }
     }
 
     /// A file row: base and the pair side by side, read-only (US2.3).
     fn open_compare_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        use coris_git::Repository as _;
-        let Some(compare) = &self.compare else {
+        if let Some(compare) = &mut self.compare {
+            compare.path = Some(path);
+            self.read_compare_file(window, cx);
+        }
+    }
+
+    /// Reads the clicked file and shows it. A view that shows the same
+    /// already stays; one of the same file keeps its place.
+    fn read_compare_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(compare) = &mut self.compare else {
             return;
         };
-        let (a, b) = compare.pair;
-        let (Some(left), Some(right)) = (compare.columns.get(a), compare.columns.get(b)) else {
+        let (Some(path), Some((a, b))) = (compare.path.clone(), &compare.pair) else {
             return;
         };
-        let names = [
-            "Base".to_owned(),
-            format!("{} \u{b7} {}", left.letter, left.agent),
-            format!("{} \u{b7} {}", right.letter, right.agent),
-        ];
+        let (Some(left), Some(right)) = (compare.column(a), compare.column(b)) else {
+            return;
+        };
+        let name = |c: &Column| format!("{} \u{b7} {}", c.letter, c.agent);
+        let names = ["Base".to_owned(), name(left), name(right)];
         let (base, wl, wr) = (
             left.base.clone(),
             left.worktree.clone(),
             right.worktree.clone(),
         );
         let p = path.clone();
-        let task = cx.background_executor().spawn(async move {
-            let base_text = coris_git::GitRepository::open(&wl)
-                .and_then(|r| r.file_at(&coris_git::CommitId(base), &p, 2 * 1024 * 1024))
-                .map(|t| match t {
-                    coris_git::FileText::Text(text) => text,
-                    _ => String::new(),
-                })
-                .unwrap_or_default();
-            let read = |root: &Path| std::fs::read_to_string(root.join(&p)).unwrap_or_default();
-            [base_text, read(&wl), read(&wr)]
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let [base, left, right] = task.await;
-            this.update(cx, |this, cx| {
-                if let Some(compare) = &mut this.compare {
-                    let [n0, n1, n2] = names;
-                    compare.file = Some(ThreeWay {
-                        path,
-                        panes: [(n0, base), (n1, left), (n2, right)],
-                    });
-                    cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { read_versions(&p, &base, &wl, &wr) });
+        compare.file_read = Some(cx.spawn_in(window, async move |this, cx| {
+            let read = task.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(compare) = &mut this.compare else {
+                    return;
+                };
+                let mut scroll_y = 0.;
+                if let Some(shown) = &compare.file {
+                    let shown = shown.read(cx);
+                    if shown.shows(&path, &names, &read) {
+                        return;
+                    }
+                    if shown.path() == path {
+                        scroll_y = shown.scroll_y();
+                    }
                 }
+                let view = cx.new(|cx| CompareFile::new(path, names, read, scroll_y, window, cx));
+                compare.file = Some(view);
+                cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Keep <letter> (US2.4): that attempt becomes the session, the others
     /// are archived with their branches kept and their worktrees removed
-    /// unless they have uncommitted changes, and the kept one's changes
-    /// open. Nothing is merged (FR-006).
+    /// unless they have uncommitted changes, and the kept one's Review diff
+    /// opens. Nothing is merged (FR-006).
     pub(crate) fn keep_attempt(
         &mut self,
         id: &SessionId,
@@ -466,7 +522,17 @@ impl Shell {
         }
         self.close_compare(cx);
         self.select_session(&kept, window, cx);
-        self.open_kept_changes(&kept, cx);
+        // Edits the agent did not make are not in its review.
+        let reviewed = self
+            .agents
+            .read(cx)
+            .session(&kept)
+            .is_some_and(|s| !s.review.changes().is_empty());
+        if reviewed {
+            self.open_review(&kept, window, cx);
+        } else {
+            self.open_kept_changes(&kept, cx);
+        }
     }
 
     /// The kept attempt's changes in a diff tab, when its worktree is
@@ -618,7 +684,7 @@ impl Shell {
                     ),
             );
         }
-        let pair = compare.pair;
+        let pair = compare.pair.clone();
         let picker = (compare.columns.len() > 2).then(|| {
             let side = |left: bool, cx: &mut Context<Self>| {
                 let mut row = div()
@@ -626,8 +692,11 @@ impl Shell {
                     .items_center()
                     .gap(size(theme::SPACE_4))
                     .child(if left { "Left" } else { "Right" });
-                for (i, column) in compare.columns.iter().enumerate() {
-                    let on = if left { pair.0 == i } else { pair.1 == i };
+                for column in &compare.columns {
+                    let on = pair
+                        .as_ref()
+                        .is_some_and(|(l, r)| column.id == *if left { l } else { r });
+                    let id = column.id.clone();
                     let which = if left { "left" } else { "right" };
                     row = row.child(
                         div()
@@ -641,7 +710,7 @@ impl Shell {
                             .hover(|b| b.bg(color(theme::ELEVATED)))
                             .child(column.letter.to_string())
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.pick_compare_side(left, i, cx)
+                                this.pick_compare_side(left, &id, cx)
                             }))
                             .test_support(),
                     );
@@ -700,60 +769,6 @@ impl Shell {
                 .test_support(),
             );
         }
-        let three_way = compare.file.as_ref().map(|file| {
-            let mut panes = div()
-                .id("compare-three-way")
-                .flex()
-                .gap(size(theme::SPACE_8))
-                .min_h(size(theme::COMPARE_VIEW_HEIGHT));
-            for (i, (name, text)) in file.panes.iter().enumerate() {
-                panes = panes.child(
-                    div()
-                        .id(ElementId::Name(format!("compare-pane-{i}").into()))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .border_1()
-                        .border_color(color(theme::BORDER))
-                        .rounded(size(theme::RADIUS_BUTTON))
-                        .child(
-                            div()
-                                .px(size(theme::SPACE_8))
-                                .py(size(theme::SPACE_4))
-                                .border_b_1()
-                                .border_color(color(theme::BORDER))
-                                .text_color(color(theme::MUTED))
-                                .child(name.clone()),
-                        )
-                        .child(
-                            div()
-                                .id(ElementId::Name(format!("compare-pane-text-{i}").into()))
-                                .flex_1()
-                                .overflow_scroll()
-                                .p(size(theme::SPACE_8))
-                                .font_family(mono.clone())
-                                .text_size(theme::code(theme::TEXT_SM))
-                                .whitespace_nowrap()
-                                .children(text.lines().map(|l| div().child(l.to_owned())))
-                                .test_support(),
-                        )
-                        .test_support(),
-                );
-            }
-            div()
-                .flex()
-                .flex_col()
-                .gap(size(theme::SPACE_6))
-                .child(
-                    div()
-                        .font_family(mono.clone())
-                        .text_size(theme::code(theme::TEXT_SM))
-                        .text_color(color(theme::FOREGROUND_BRIGHT))
-                        .child(file.path.display().to_string()),
-                )
-                .child(panes.test_support())
-        });
         div()
             .id("compare-view")
             .flex_1()
@@ -778,7 +793,7 @@ impl Shell {
                     .test_support(),
             )
             .child(files)
-            .children(three_way)
+            .children(compare.file.clone())
             .test_support()
             .into_any_element()
     }
@@ -826,6 +841,7 @@ mod window_tests {
     use coris_agent::{SessionId, SessionWorkdir};
     use gpui_kit::TestAppContext;
 
+    use crate::CenterTab;
     use crate::agent_sessions::window_tests::{
         agents, git, open_with, pick, repo, type_task, wait_idle, wait_until,
     };
@@ -837,6 +853,34 @@ mod window_tests {
             r#""sessions": {{ "worktree_location": {} }}"#,
             serde_json::Value::from(trees.display().to_string())
         )
+    }
+
+    /// Lines 1 to 100.
+    fn long() -> String {
+        (1..=100).map(|n| format!("{n}\n")).collect()
+    }
+
+    fn compare(cx: &mut TestAppContext, o: &Opened, group: &str) {
+        let (shell, group) = (o.shell.clone(), group.to_owned());
+        with(cx, o.window, |window, cx| {
+            shell.update(cx, |s, cx| s.open_compare(&group, window, cx))
+        });
+    }
+
+    /// Whether the tab in front is a diff tab, and a Review diff.
+    fn diff_in_front(cx: &mut TestAppContext, o: &Opened) -> (bool, bool) {
+        cx.update(|cx| {
+            let shell = o.shell.read(cx);
+            let CenterTab::Diff(id) = shell.center else {
+                return (false, false);
+            };
+            let diffs = shell.diffs.read(cx);
+            let key = diffs.tab(id).map(|t| &t.key);
+            (
+                true,
+                matches!(key, Some(crate::diff_view::DiffKey::Review { .. })),
+            )
+        })
     }
 
     fn prompts(log: &Script) -> usize {
@@ -880,25 +924,40 @@ mod window_tests {
 
     /// "fix the bug" started with the fake agent twice from New session.
     fn start_two(cx: &mut TestAppContext, steps: Vec<Step>) -> (Opened, Script, tempfile::TempDir) {
+        start_with(cx, 2, |_| Script::new().on_prompt("*", steps))
+    }
+
+    /// `n` attempts, with a script made for the folder the worktrees go to.
+    fn start_with(
+        cx: &mut TestAppContext,
+        n: usize,
+        script: impl FnOnce(&Path) -> Script,
+    ) -> (Opened, Script, tempfile::TempDir) {
         let trees = tempfile::tempdir().unwrap();
         let trees_path = std::fs::canonicalize(trees.path()).unwrap();
-        let script = Script::new().on_prompt("*", steps);
+        let script = script(&trees_path);
         let log = script.clone();
-        let o = open_with(cx, script, &settings(&trees_path), repo);
+        let o = open_with(cx, script, &settings(&trees_path), |proj| {
+            write(proj, "long.txt", &long());
+            repo(proj);
+        });
         click(cx, o.window, "new-session");
         pick(cx, &o, "draft-agent", "draft-agent-fake");
         pick(cx, &o, "draft-where", "draft-where-worktree");
-        click(cx, o.window, "draft-add-attempt");
-        assert!(present(cx, o.window, "draft-attempt-0"));
+        for i in 1..n {
+            click(cx, o.window, "draft-add-attempt");
+            assert!(present(cx, o.window, &format!("draft-attempt-{}", i - 1)));
+        }
         type_task(cx, o.window, "fix the bug");
         assert_eq!(
             label(cx, o.window, "new-session-summary"),
-            "2 attempts, one worktree each"
+            format!("{n} attempts, one worktree each")
         );
-        assert_eq!(label(cx, o.window, "draft-send"), "Start both");
+        let send_label = if n == 2 { "Start both" } else { "Start all" };
+        assert_eq!(label(cx, o.window, "draft-send"), send_label);
         click(cx, o.window, "draft-send");
-        wait_until(cx, "both attempts", |cx| attempts(cx, &o).len() == 2);
-        wait_until(cx, "both first messages", |_| prompts(&log) == 2);
+        wait_until(cx, "the attempts", |cx| attempts(cx, &o).len() == n);
+        wait_until(cx, "the first messages", |_| prompts(&log) == n);
         for (id, ..) in attempts(cx, &o) {
             wait_idle(cx, &o, &id);
         }
@@ -1043,6 +1102,18 @@ mod window_tests {
             present(cx, o.window, "compare-three-way")
         });
         assert!(present(cx, o.window, "compare-pane-2"));
+        // new.txt is A's alone.
+        click(cx, o.window, "compare-file-1");
+        wait_until(cx, "new.txt", |cx| {
+            label(cx, o.window, "compare-pane-name-0") == "Base \u{b7} Not in this version"
+        });
+        assert_eq!(label(cx, o.window, "compare-pane-name-1"), "A \u{b7} Fake");
+        write(&a.2, "new.txt", "a\0b");
+        click(cx, o.window, "compare-file-1");
+        wait_until(cx, "the reason", |cx| {
+            present(cx, o.window, "compare-file-reason")
+        });
+        assert!(!present(cx, o.window, "compare-three-way"));
 
         // B's background task is named first (`073` FR-006).
         crate::background_tasks::tests::give_task(cx, &o, &b.0);
@@ -1064,6 +1135,8 @@ mod window_tests {
         assert!(kept.attempt.is_none() && !kept.done);
         assert!(!present(cx, o.window, &format!("attempt-group-{group}")));
         assert!(!present(cx, o.window, "compare-view"));
+        // The agent edited nothing itself: the worktree's Changes open.
+        assert_eq!(diff_in_front(cx, &o), (true, false));
         wait_until(cx, "B's clean worktree removed", |_| !b.2.exists());
         // Its branch stays (FR-006).
         let branches = std::process::Command::new("git")
@@ -1072,5 +1145,156 @@ mod window_tests {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&branches.stdout).contains(&b.1));
+    }
+
+    /// Answers "edit" by writing `text` to `file` in A's worktree and then
+    /// waiting for "go".
+    fn editing(trees: &Path, file: &str, text: String) -> Script {
+        let a = coris_agent::worktree_dir(trees, "proj", "agent/fix-the-bug");
+        Script::new()
+            .on_prompt("*", vec![Step::say("", &["ok"])])
+            .on_prompt(
+                "edit",
+                vec![
+                    Step::Write {
+                        path: a.join(file),
+                        text,
+                    },
+                    Step::WaitFor("go".into()),
+                ],
+            )
+    }
+
+    fn ask_edit(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
+        let agents = agents(cx, o);
+        cx.update(|cx| agents.update(cx, |a, cx| a.send(id, "edit".into(), cx).unwrap()));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn keep_opens_the_review_diff_also_of_committed_changes(cx: &mut TestAppContext) {
+        let (o, log, _trees) = start_with(cx, 2, |trees| {
+            editing(trees, "README.md", "# proj\nmore\n".into())
+        });
+        let a = attempts(cx, &o)[0].clone();
+        ask_edit(cx, &o, &a.0);
+        log.release("go");
+        wait_until(cx, "the edit", |cx| {
+            let agents = agents(cx, &o);
+            cx.update(|cx| {
+                !agents
+                    .read(cx)
+                    .session(&a.0)
+                    .unwrap()
+                    .review
+                    .changes()
+                    .is_empty()
+            })
+        });
+        wait_idle(cx, &o, &a.0);
+        git(&a.2, &["commit", "-q", "-a", "-m", "a"]);
+        compare(cx, &o, &a.3);
+        click(cx, o.window, "compare-keep-A");
+        wait_until(cx, "the Review diff", |cx| {
+            diff_in_front(cx, &o) == (true, true)
+        });
+        assert_eq!(label(cx, o.window, "review-count"), "1 change in 1 file");
+    }
+
+    #[gpui_kit::test]
+    fn compare_follows_an_attempt_while_it_works(cx: &mut TestAppContext) {
+        let edited = long().replacen("\n50\n", "\n50\nnew\nnewer\n", 1);
+        let (o, log, _trees) = start_with(cx, 2, |trees| editing(trees, "long.txt", edited));
+        let list = attempts(cx, &o);
+        let (a, b) = (list[0].clone(), list[1].clone());
+        write(&b.2, "long.txt", &long().replacen("\n60\n", "\nsixty\n", 1));
+        compare(cx, &o, &a.3);
+        wait_until(cx, "B's size", |cx| {
+            label(cx, o.window, "compare-changes-B").starts_with('+')
+        });
+        click(cx, o.window, "compare-file-0");
+        wait_until(cx, "the three-way view", |cx| {
+            present(cx, o.window, "compare-three-way")
+        });
+        let panes = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let file = o.shell.read(cx).compare.as_ref().unwrap().file.clone();
+                file.unwrap().read(cx).states()
+            })
+        };
+        // One pane scrolls the others.
+        let first = panes(cx)[0].clone();
+        cx.update(|cx| first.update(cx, |s, cx| s.scroll_by_y_f64(-900., cx)));
+        cx.run_until_parked();
+        let offsets = |cx: &mut TestAppContext| {
+            let panes = panes(cx);
+            cx.update(|cx| {
+                panes
+                    .iter()
+                    .map(|p| p.read(cx).scroll_y_f64())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(offsets(cx), [-900.; 3]);
+
+        ask_edit(cx, &o, &a.0);
+        // Before the turn ends: the size, the open file at its place, level
+        // rows after A's added lines, and no Keep for A.
+        wait_until(cx, "A's size", |cx| {
+            label(cx, o.window, "compare-changes-A") == "+2 \u{2212}0 \u{b7} 1 file"
+        });
+        wait_until(cx, "A's text", |cx| {
+            let left = panes(cx)[1].clone();
+            cx.update(|cx| left.read(cx).value().contains("newer"))
+        });
+        cx.run_until_parked();
+        assert_eq!(offsets(cx), [-900.; 3]);
+        // Line "55" of Base and B is two lines further down in A.
+        let tops: Vec<_> = panes(cx)
+            .iter()
+            .zip([54, 56, 54])
+            .map(|(p, line)| cx.update(|cx| p.read(cx).row_bounds(line).map(|b| b.origin.y)))
+            .collect();
+        assert!(tops[0].is_some(), "the line is on screen");
+        assert!(tops.iter().all(|t| *t == tops[0]), "{tops:?}");
+        click(cx, o.window, "compare-keep-A");
+        assert!(present(cx, o.window, "compare-view"));
+        log.release("go");
+        wait_idle(cx, &o, &a.0);
+        click(cx, o.window, "compare-keep-A");
+        assert!(!present(cx, o.window, "compare-view"));
+    }
+
+    #[gpui_kit::test]
+    fn the_pair_stays_when_another_attempt_leaves(cx: &mut TestAppContext) {
+        let (o, _log, _trees) = start_with(cx, 3, |_| {
+            Script::new().on_prompt("*", vec![Step::say("", &["ok"])])
+        });
+        let list = attempts(cx, &o);
+        for (_, _, worktree, _) in &list {
+            write(worktree, "README.md", "# other\n");
+        }
+        compare(cx, &o, &list[0].3);
+        wait_until(cx, "the files", |cx| {
+            present(cx, o.window, "compare-file-0")
+        });
+        click(cx, o.window, "compare-right-C");
+        click(cx, o.window, "compare-file-0");
+        let name = "compare-pane-name-2";
+        wait_until(cx, "the file", |cx| present(cx, o.window, name));
+        assert_eq!(label(cx, o.window, name), "C \u{b7} Fake");
+        let done = |cx: &mut TestAppContext, id: &SessionId| {
+            let (shell, id) = (o.shell.clone(), id.clone());
+            with(cx, o.window, |window, cx| {
+                shell.update(cx, |s, cx| s.mark_session_done(&id, window, cx))
+            });
+            cx.run_until_parked();
+        };
+        done(cx, &list[1].0);
+        assert!(!present(cx, o.window, "compare-column-B"));
+        assert_eq!(label(cx, o.window, name), "C \u{b7} Fake");
+        // One of the pair leaves: its view goes with it.
+        done(cx, &list[2].0);
+        assert!(!present(cx, o.window, "compare-three-way"));
     }
 }
