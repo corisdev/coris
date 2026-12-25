@@ -6,12 +6,44 @@ use std::path::{Path, PathBuf};
 /// The most characters of a branch name after the prefix.
 const MAX_NAME: usize = 40;
 
-/// `<prefix><kebab-case of the task's first words>`, at most 40 characters
-/// after the prefix, made unique with `-2`, `-3`…; `session-<n>` for an
+/// `text` with its Vietnamese letters as plain ones: "Sửa lỗi" is "Sua loi".
+/// Accents typed as separate combining marks go too.
+pub fn without_accents(text: &str) -> String {
+    text.chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| {
+            let plain = match c.to_lowercase().next().unwrap_or(c) {
+                'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ'
+                | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
+                'đ' => 'd',
+                'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' => {
+                    'e'
+                }
+                'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' => 'i',
+                'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ'
+                | 'ớ' | 'ở' | 'ỡ' | 'ợ' => 'o',
+                'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' => {
+                    'u'
+                }
+                'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
+                _ => return c,
+            };
+            if c.is_uppercase() {
+                plain.to_ascii_uppercase()
+            } else {
+                plain
+            }
+        })
+        .collect()
+}
+
+/// `<prefix><kebab-case of the task's first words>` without Vietnamese
+/// accents, at most 40 characters after the prefix, made unique with `-2`, `-3`…; `session-<n>` for an
 /// empty task.
 pub fn suggest_branch(prefix: &str, task: &str, taken: &dyn Fn(&str) -> bool) -> String {
+    let prefix = without_accents(prefix);
     let mut name = String::new();
-    for word in task
+    for word in without_accents(task)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
     {
@@ -78,6 +110,32 @@ mod tests {
             suggest_branch("agent/", "Fix the login bug!", &free),
             "agent/fix-the-login-bug"
         );
+    }
+
+    #[test]
+    fn vietnamese_loses_its_accents() {
+        assert_eq!(
+            suggest_branch("agent/", "Sửa lỗi Đăng nhập ở trang chủ", &free),
+            "agent/sua-loi-dang-nhap-o-trang-chu"
+        );
+        // Typed as letters followed by combining marks.
+        assert_eq!(
+            suggest_branch("agent/", "Su\u{31b}\u{309}a lo\u{302}\u{303}i", &free),
+            "agent/sua-loi"
+        );
+        let taken = |b: &str| b == "agent/sua-loi";
+        assert_eq!(
+            suggest_branch("agent/", "sửa lỗi", &taken),
+            "agent/sua-loi-2"
+        );
+    }
+
+    #[test]
+    fn every_vietnamese_letter_has_a_plain_one_and_the_rest_stays() {
+        let all = "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ";
+        assert!(without_accents(all).is_ascii());
+        assert!(without_accents(&all.to_uppercase()).is_ascii());
+        assert_eq!(without_accents("Fix/Đường-2_日本"), "Fix/Duong-2_日本");
     }
 
     #[test]

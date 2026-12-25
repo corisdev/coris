@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use coris_agent::{
     Installed, RunMode, SlashCommand, TriggerKind, Via, expand_home, last_commands,
-    matching_commands, suggest_branch, trigger_at, worktree_dir,
+    matching_commands, suggest_branch, trigger_at, without_accents, worktree_dir,
 };
 use coris_git::{GitRepository, Repository as _, is_valid_branch_name};
 use coris_settings::{RunIn, SessionSettings};
@@ -788,7 +788,7 @@ impl NewSession {
         let worktree = match self.place {
             Where::Folder => None,
             Where::Worktree => {
-                let branch = self.branch.read(cx).value().trim().to_owned();
+                let branch = without_accents(self.branch.read(cx).value().trim());
                 if let Err(e) = is_valid_branch_name(&branch) {
                     self.error = Some(e.to_string());
                     cx.notify();

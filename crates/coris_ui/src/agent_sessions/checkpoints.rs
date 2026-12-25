@@ -957,7 +957,7 @@ fn fork_branch(info: &SessionInfo, prefix: &str, taken: &[String]) -> String {
     let is_taken = |b: &str| taken.iter().any(|t| t == b);
     match info.workdir.branch() {
         Some(branch) => (2..)
-            .map(|n| format!("{branch}-{n}"))
+            .map(|n| format!("{}-{n}", coris_agent::without_accents(branch)))
             .find(|b| !is_taken(b))
             .expect("some suffix is free"),
         None => coris_agent::suggest_branch(prefix, &info.title, &is_taken),
@@ -1070,8 +1070,8 @@ mod tests {
 
     use super::super::Starter;
     use super::super::window_tests::{
-        agents, entries, git, index_of, open_with, repo, selected, send, start, wait_idle,
-        wait_until,
+        agents, entries, git, index_of, open_with, repo, selected, send, start, type_task,
+        wait_idle, wait_until,
     };
     use crate::files::tests::{Opened, write};
     use crate::git_panel::tests::{click, label, present, with};
@@ -1382,6 +1382,9 @@ mod tests {
         wait_until(cx, "the dialog", |cx| {
             present(cx, o.window, "dialog-fork-name")
         });
+        with(cx, o.window, |w, cx| w.click("dialog-fork-branch", cx));
+        with(cx, o.window, |w, cx| w.press("secondary-a", cx));
+        type_task(cx, o.window, "agent/sửa-lỗi");
         click(cx, o.window, "dialog-confirm");
         wait_until(cx, "the fork", |cx| selected(cx, &o) != id);
         let fork = selected(cx, &o);
@@ -1392,6 +1395,7 @@ mod tests {
             panic!("a worktree session: {:?}", info.workdir);
         };
         assert!(worktree.starts_with(&trees_path));
+        assert_eq!(info.workdir.branch(), Some("agent/sua-loi"));
         // The worktree holds the code as it was before the message.
         assert_eq!(
             std::fs::read_to_string(worktree.join("a.txt")).unwrap(),

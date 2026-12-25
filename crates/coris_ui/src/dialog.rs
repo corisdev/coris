@@ -2777,7 +2777,7 @@ pub fn fork_session(d: ForkSession, window: &mut Window, cx: &mut App) {
                 .map(|a| a.1.clone())
                 .unwrap_or_default();
             let same = own.as_deref() == Some(picked.as_str()) && continues;
-            let branch_text = branch_field.read(cx).value().trim().to_owned();
+            let branch_text = coris_agent::without_accents(branch_field.read(cx).value().trim());
             let name_text = name_field.read(cx).value().trim().to_owned();
             let error = if branch_text.is_empty() {
                 Some("Name the branch".to_owned())

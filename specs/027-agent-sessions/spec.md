@@ -524,7 +524,7 @@ The developer sees, before typing, whether the next message will still use the a
 - An agent's login is done in its own CLI before or during use; Coris passes the user's environment to the adapter so the CLI's stored login is found.
 - Each session's default mode and model are what the agent reports as current; the composer changes them only for that session.
 - Claude Code keeps its prompt cache for 60 minutes after a request on a subscription login; it can be shorter (5 minutes on usage overage), and Coris cannot tell which applies, hence "about". Whether a conversation continued in a new adapter process (after a restart or the idle stop) still uses the cache inside the window is not verified; check it on the first build against the cached tokens reported at the end of the first turn after a resume, and if it does not, the clock MUST read "likely expired" once the session is not connected.
-- Branch names are suggested from the task in lower-case kebab-case, at most 40 characters after the prefix, made unique with a number when taken.
+- A new worktree's branch has no Vietnamese accents ("Sửa lỗi" gives `sua-loi`), whether suggested, typed or made by a fork. Branch names are suggested from the task in lower-case kebab-case, at most 40 characters after the prefix, made unique with a number when taken.
 - Worktree directories are named `<folder>-<branch with / replaced by ->` under the worktree location.
 - Sample session titles, branches and texts in the design are illustrative.
 - The design reference is the current `shoal-design` HEAD; the screens listed have not changed for chat and sessions since the specs that first described them.

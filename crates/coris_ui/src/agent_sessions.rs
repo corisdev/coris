@@ -10024,13 +10024,14 @@ pub(crate) mod window_tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&status.stdout).trim().is_empty());
 
-        // The same name again is refused and the draft stays.
+        // The same name again, which it is without its accents, is refused
+        // and the draft stays.
         click(cx, o.window, "new-session");
         pick(cx, &o, "draft-agent", "draft-agent-fake");
         click(cx, o.window, "draft-branch");
         with(cx, o.window, |w, cx| w.click("branch-field", cx));
         with(cx, o.window, |w, cx| w.press("secondary-a", cx));
-        type_task(cx, o.window, "agent/one");
+        type_task(cx, o.window, "agent/óne");
         send_draft(cx, &o);
         assert!(present(cx, o.window, "new-session-error"));
         assert!(present(cx, o.window, "new-session-draft"));

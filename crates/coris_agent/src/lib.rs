@@ -92,7 +92,7 @@ pub use transcript::{
     cache_clock, collapse, context_fill, context_report, entry_markdown, fork_summary,
     reopen_notice, self_started_text, session_cache_clock, session_context, to_markdown,
 };
-pub use worktree::{expand_home, suggest_branch, worktree_dir};
+pub use worktree::{expand_home, suggest_branch, without_accents, worktree_dir};
 
 /// A command line: program plus arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
