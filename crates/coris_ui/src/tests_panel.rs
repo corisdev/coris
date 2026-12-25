@@ -350,7 +350,7 @@ fn folder_row(root: &Path, label: String) -> TestRow {
 fn small(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(text.into())
 }
@@ -363,7 +363,7 @@ fn link(id: impl Into<SharedString>, label: &'static str, token: u32) -> Statefu
         .role(Role::Button)
         .aria_label(label)
         .cursor_pointer()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(token))
         .hover(|style| style.text_color(color(theme::FOREGROUND_BRIGHT)))
         .child(label)
@@ -458,7 +458,7 @@ fn counts_row(shell: &Shell, listed: &Listed, cx: &mut Context<Shell>) -> Div {
         .items_center()
         .gap(size(theme::SPACE_6))
         .px(size(theme::SPACE_12))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .whitespace_nowrap()
         .child(words.test_support())
@@ -563,7 +563,7 @@ fn cards(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
                 .border_1()
                 .border_color(color(theme::BORDER_STRONG))
                 .bg(color(theme::ELEVATED))
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::text(theme::TEXT_BASE))
                 .child(
                     div()
                         .flex()
@@ -758,7 +758,7 @@ fn row(shell: &Shell, ix: usize, row: &TestRow, cx: &mut Context<Shell>) -> AnyE
         .gap(size(theme::SPACE_5))
         .pl(size(inset))
         .pr(size(theme::SPACE_10))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .whitespace_nowrap()
         .cursor_pointer()
         .role(Role::TreeItem)
@@ -877,7 +877,7 @@ fn filter_part(shell: &Shell, listed: &Listed, cx: &mut Context<Shell>) -> Optio
                         Input::new(input)
                             .appearance(false)
                             .px_0()
-                            .text_size(size(theme::TEXT_BASE)),
+                            .text_size(theme::text(theme::TEXT_BASE)),
                     )
                     .test_support(),
             )

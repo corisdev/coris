@@ -1007,7 +1007,7 @@ pub(crate) fn setup_card(
                 .border_1()
                 .border_color(color(theme::BORDER_STRONG))
                 .bg(color(theme::ELEVATED))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .child(
                     div()
                         .flex()
@@ -1069,7 +1069,12 @@ pub(crate) fn setup_card(
                                 .cursor_pointer()
                                 .text_color(color(tint))
                                 .child(mark)
-                                .child(div().font_family(mono.clone()).child(step.line()))
+                                .child(
+                                    div()
+                                        .font_family(mono.clone())
+                                        .text_size(theme::code(theme::TEXT_SM))
+                                        .child(step.line()),
+                                )
                                 .on_click(act(shell, move |this, _, cx| {
                                     this.toggle_setup_log(&toggle, i, cx)
                                 }))
@@ -1086,6 +1091,7 @@ pub(crate) fn setup_card(
                                     .rounded(size(theme::RADIUS_BUTTON))
                                     .bg(color(theme::SUNKEN))
                                     .font_family(mono.clone())
+                                    .text_size(theme::code(theme::TEXT_SM))
                                     .text_color(color(theme::MUTED))
                                     .child(text.join("\n"))
                                     .test_support(),
@@ -1189,7 +1195,7 @@ pub(crate) fn run_control(
         .gap(size(theme::SPACE_6))
         .rounded(size(5.))
         .border_1()
-        .text_size(size(theme::TEXT_SM));
+        .text_size(theme::text(theme::TEXT_SM));
     let control = match own {
         Some(run) => {
             let url = format!("http://localhost:{}", run.port);
@@ -1275,7 +1281,7 @@ pub(crate) fn run_control(
             .bg(color(theme::ELEVATED))
             .shadow_lg()
             .occlude()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::FOREGROUND));
         for (name, command) in &config.run {
             let (sid, name2) = (sid.clone(), name.clone());
@@ -1354,7 +1360,7 @@ pub(crate) fn archive_button(id: &SessionId, cx: &mut Context<Shell>) -> AnyElem
         .rounded(size(5.))
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .cursor_pointer()
         .hover(|b| b.bg(color(theme::ELEVATED)))
@@ -1378,7 +1384,7 @@ pub(crate) fn reopen_banner(id: &SessionId, branch: &str, cx: &mut Context<Shell
         .pb(size(theme::SPACE_8))
         .flex()
         .gap(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(format!("The worktree of {branch} was removed."))
         .child(

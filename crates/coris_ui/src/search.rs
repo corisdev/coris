@@ -781,7 +781,7 @@ pub(crate) fn field(height: f32) -> Div {
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
         .bg(color(theme::SUNKEN))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
 }
 
 /// Why the links wait.
@@ -1081,7 +1081,7 @@ impl SearchPanel {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(dir),
                     )
@@ -1191,7 +1191,7 @@ impl SearchPanel {
                         Input::new(&self.input)
                             .appearance(false)
                             .px_0()
-                            .text_size(size(theme::TEXT_BASE)),
+                            .text_size(theme::text(theme::TEXT_BASE)),
                     )
                     .test_support(),
             )
@@ -1268,7 +1268,7 @@ impl SearchPanel {
                                     Input::new(&self.replace)
                                         .appearance(false)
                                         .px_0()
-                                        .text_size(size(theme::TEXT_BASE)),
+                                        .text_size(theme::text(theme::TEXT_BASE)),
                                 )
                                 .test_support(),
                         )
@@ -1368,7 +1368,7 @@ impl SearchPanel {
                             Input::new(state)
                                 .appearance(false)
                                 .px_0()
-                                .text_size(size(theme::TEXT_BASE)),
+                                .text_size(theme::text(theme::TEXT_BASE)),
                         )
                         .test_support(),
                 )
@@ -1380,7 +1380,7 @@ impl SearchPanel {
             .gap(size(3.))
             .pl(size(theme::SEARCH_DETAILS_INSET))
             .pr(size(theme::SPACE_10))
-            .text_size(size(theme::TEXT_XS))
+            .text_size(theme::text(theme::TEXT_XS))
             .text_color(color(theme::FOREGROUND))
             .child(label("files to include"))
             .child(
@@ -1424,7 +1424,7 @@ impl Render for SearchPanel {
                 .pr(size(theme::SPACE_10))
                 .pb(size(theme::SPACE_4))
                 .pl(size(theme::SEARCH_DETAILS_INSET))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(if error { theme::DANGER } else { theme::MUTED }))
                 .child(
                     div()
@@ -1517,7 +1517,7 @@ impl Render for SearchPanel {
                 .pt(size(theme::SPACE_4))
                 .pr(size(theme::SPACE_10))
                 .pl(size(theme::SEARCH_DETAILS_INSET))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(text)
                 .child(link)

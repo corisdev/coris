@@ -713,7 +713,7 @@ impl Shell {
                 };
                 div()
                     .id(format!("keymap-skipped-{}", s.index))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .aria_label(text.clone())
                     .child(text)
@@ -739,7 +739,7 @@ impl Shell {
                 div()
                     .id("keymap-footer")
                     .flex_shrink_0()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .aria_label(footer.clone())
                     .child(footer)
@@ -770,7 +770,7 @@ impl Shell {
             .bg(color(theme::SUNKEN))
             .border_1()
             .border_color(color(theme::BORDER))
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .child(codicon(
                 Codicon::Search,
                 theme::KEYMAP_SEARCH_ICON,
@@ -804,7 +804,7 @@ impl Shell {
                 .px(size(theme::SPACE_10))
                 .flex()
                 .items_center()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .when(!first, |s| {
@@ -861,7 +861,7 @@ impl Shell {
             .child(div().flex_1())
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child("Base keymap"),
             )
@@ -869,7 +869,7 @@ impl Shell {
                 chip()
                     .id("keymap-base")
                     .h(size(theme::FIELD_HEIGHT))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child("VS Code")
                     .child(div().text_color(color(theme::MUTED)).child("▾"))
@@ -886,7 +886,7 @@ impl Shell {
                     .border_1()
                     .border_color(color(theme::BORDER_STRONG))
                     .bg(color(theme::ELEVATED))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .cursor_pointer()
@@ -907,7 +907,7 @@ pub(crate) fn scope_line() -> impl IntoElement {
         .gap(size(theme::SPACE_8))
         .child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child("Editing"),
         )
@@ -920,7 +920,7 @@ pub(crate) fn scope_line() -> impl IntoElement {
         )
         .child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child("These settings belong to you and apply in every workspace."),
         )
@@ -988,7 +988,7 @@ fn header_row() -> impl IntoElement {
         .child(
             columns("Action", "Keybinding", "When", "Source", div())
                 .h(size(theme::KEYMAP_HEADER_HEIGHT))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED)),
         )
         .test_support()
@@ -1005,7 +1005,7 @@ fn group_row(group: KeymapGroup) -> impl IntoElement {
         .bg(color(theme::BACKGROUND))
         .border_b_1()
         .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(group.heading())
@@ -1021,7 +1021,7 @@ fn key_caps(keys: &str, mac: bool, mono: &gpui_kit::SharedString) -> impl IntoEl
             out = out.child(
                 div()
                     .px(size(theme::SPACE_2))
-                    .text_size(size(theme::TEXT_XS))
+                    .text_size(theme::text(theme::TEXT_XS))
                     .text_color(color(theme::MUTED))
                     .child("then"),
             );
@@ -1041,7 +1041,7 @@ fn key_caps(keys: &str, mac: bool, mono: &gpui_kit::SharedString) -> impl IntoEl
                     .border_b_2()
                     .border_color(color(theme::BORDER_STRONG))
                     .font_family(mono.clone())
-                    .text_size(size(theme::TEXT_XS))
+                    .text_size(theme::code(theme::TEXT_XS))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(cap),
             );
@@ -1071,7 +1071,7 @@ fn action_row(
             .border_1()
             .border_color(color(theme::PRIMARY))
             .bg(color(theme::SUNKEN))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::FOREGROUND_BRIGHT))
             .child(
                 div()
@@ -1104,7 +1104,7 @@ fn action_row(
                     div()
                         .id(element_id("keymap-conflict", &row.action))
                         .ml(size(theme::SPACE_10))
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::WARNING))
                         .child(format!("▲ Also “{}”", label_of(other)))
                         .test_support(),
@@ -1154,11 +1154,12 @@ fn action_row(
                 keys,
                 div()
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_BASE))
                     .text_color(color(theme::MUTED))
                     .child(when_label(row.when.as_deref())),
                 div()
                     .id(element_id("keymap-source", &row.action))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(source_color))
                     .aria_label(source)
                     .child(source)

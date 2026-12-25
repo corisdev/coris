@@ -1056,7 +1056,7 @@ impl Render for MergeView {
                     .px(size(theme::SPACE_12))
                     .border_b_1()
                     .border_color(color(theme::BORDER))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .children(crumbs.iter().enumerate().flat_map(|(ix, part)| {
                         let last = ix + 1 == crumbs.len();
@@ -1362,7 +1362,7 @@ impl MergeView {
             .bg(color(theme::PANEL))
             .border_b_1()
             .border_color(color(theme::BORDER))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .child(
                 div()
@@ -1469,7 +1469,7 @@ impl MergeView {
             .flex()
             .items_center()
             .gap(size(theme::SPACE_5))
-            .text_size(size(theme::TEXT_MERGE_ACTION))
+            .text_size(theme::text(theme::TEXT_MERGE_ACTION))
             .child(
                 link(format!("merge-accept-{name}-{ix}"), label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1509,6 +1509,7 @@ impl MergeView {
         let detail = vec![
             div()
                 .font_family(cx.global::<Fonts>().mono.clone())
+                .text_size(theme::code(theme::TEXT_SM))
                 .child(self.file.path.display().to_string())
                 .into_any_element(),
             div().flex_1().into_any_element(),
@@ -1548,7 +1549,7 @@ impl MergeView {
                     .flex()
                     .items_center()
                     .gap(size(theme::SPACE_5))
-                    .text_size(size(theme::TEXT_MERGE_ACTION))
+                    .text_size(theme::text(theme::TEXT_MERGE_ACTION))
                     .child(
                         div()
                             .id(ElementId::Name(format!("merge-label-{ix}").into()))
@@ -1594,7 +1595,7 @@ impl MergeView {
                     .border_1()
                     .cursor_pointer()
                     .font_family(cx.global::<Fonts>().ui.clone())
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .shadow_lg()
                     .map(|b| {
@@ -1638,7 +1639,7 @@ impl MergeView {
             .flex_1()
             .min_h_0()
             .relative()
-            .text_size(size(theme::TEXT_MERGE_CODE))
+            .text_size(theme::code(theme::TEXT_MERGE_CODE))
             .flex()
             .children(self.blame_of(pane).map(|blame| {
                 div()

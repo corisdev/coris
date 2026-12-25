@@ -39,7 +39,7 @@ impl Render for DraggedTab {
             .border_1()
             .border_color(color(theme::PRIMARY))
             .text_color(color(theme::FOREGROUND_BRIGHT))
-            .text_size(size(theme::TEXT_TAB))
+            .text_size(theme::text(theme::TEXT_TAB))
             .shadow_lg()
             .child(self.label.clone())
     }

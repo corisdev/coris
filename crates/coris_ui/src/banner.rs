@@ -106,7 +106,7 @@ pub fn render(banner: &Banner) -> AnyElement {
             }
         })
         .whitespace_nowrap()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .child(if info {
             codicon(Codicon::Info, theme::BANNER_ICON, theme::PRIMARY)
@@ -129,7 +129,7 @@ pub fn render(banner: &Banner) -> AnyElement {
                     .w(size(theme::SPACE_18))
                     .flex()
                     .justify_center()
-                    .text_size(size(theme::TEXT_TITLE))
+                    .text_size(theme::text(theme::TEXT_TITLE))
                     .text_color(color(theme::MUTED))
                     .child("×"),
             )

@@ -2245,7 +2245,7 @@ impl GitPanel {
             .flex()
             .items_center()
             .gap(size(theme::SPACE_4))
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .whitespace_nowrap()
             .child(toggle)
             .when(!open && paths > 0, |this| {
@@ -2280,7 +2280,7 @@ impl GitPanel {
                         .min_w_0()
                         .truncate()
                         .font_family(Fonts::mono(cx))
-                        .text_size(size(theme::TEXT_BRANCH))
+                        .text_size(theme::code(theme::TEXT_BRANCH))
                         .child(branch),
                 )
                 .cursor_pointer()
@@ -2310,7 +2310,7 @@ impl GitPanel {
             .items_center()
             .gap(size(3.))
             .rounded(size(theme::RADIUS_CHIP))
-            .text_size(size(theme::TEXT_XS))
+            .text_size(theme::text(theme::TEXT_XS))
             .text_color(color(theme::MUTED))
             .role(Role::Button)
             .aria_label(match counts {
@@ -2443,7 +2443,7 @@ impl GitPanel {
                             .appearance(false)
                             .px_0()
                             .with_size(gpui_kit::component::Size::XSmall)
-                            .text_size(size(theme::TEXT_TAB)),
+                            .text_size(theme::text(theme::TEXT_TAB)),
                     ),
             );
         }
@@ -2494,7 +2494,7 @@ impl GitPanel {
             .overflow_hidden()
             .bg(color(theme::BUTTON_BACKGROUND))
             .text_color(color(theme::BUTTON_FOREGROUND))
-            .text_size(size(theme::TEXT_TAB))
+            .text_size(theme::text(theme::TEXT_TAB))
             .font_weight(FontWeight::MEDIUM)
             .when(!enabled, |this| this.opacity(theme::DISABLED_OPACITY))
             .child(
@@ -2574,7 +2574,7 @@ impl GitPanel {
             .flex()
             .items_center()
             .gap(size(theme::SPACE_4))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(
                 div()
                     .id(id(format!("commit-draft-text-{name}")))
@@ -2625,7 +2625,7 @@ impl GitPanel {
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_6))
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::text(theme::TEXT_BASE))
                 .whitespace_nowrap()
         };
         match row {
@@ -2920,7 +2920,7 @@ impl GitPanel {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(hint),
                 )
@@ -2970,7 +2970,7 @@ impl GitPanel {
         let content = match glyph {
             Some(glyph) => small_icon(glyph, theme::MUTED).into_any_element(),
             None => div()
-                .text_size(size(theme::TEXT_INPUT))
+                .text_size(theme::text(theme::TEXT_INPUT))
                 .child("\u{2197}")
                 .into_any_element(),
         };
@@ -3033,7 +3033,7 @@ impl GitPanel {
             .bg(color(theme::ELEVATED))
             .shadow_lg()
             .occlude()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)));
         for (n, group) in MoreItem::GROUPS.into_iter().enumerate() {
             if n > 0 {

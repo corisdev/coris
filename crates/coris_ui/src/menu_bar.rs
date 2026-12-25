@@ -38,7 +38,7 @@ impl Shell {
             .flex()
             .items_center()
             .pl(size(theme::SPACE_8))
-            .text_size(size(theme::TEXT_SM));
+            .text_size(theme::text(theme::TEXT_SM));
         for (ix, menu) in menus.into_iter().enumerate() {
             let open = self.menu_open.filter(|m| m.menu == ix);
             let is_open = open.is_some();

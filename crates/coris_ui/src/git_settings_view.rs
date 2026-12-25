@@ -574,7 +574,7 @@ impl Shell {
                     .rounded(size(theme::RADIUS_BUTTON))
                     .bg(color(theme::SUNKEN))
                     .font_family(Fonts::mono(cx))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::code(theme::TEXT_SM))
                     .line_height(size(theme::GIT_URL_LINE_HEIGHT))
                     .text_color(color(theme::MUTED))
                     .overflow_hidden()
@@ -627,7 +627,7 @@ impl Shell {
                 div()
                     .id("git-scope-note")
                     .mt(size(-theme::GENERAL_GAP + theme::SPACE_8))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .aria_label(note.clone())
                     .child(note)
@@ -655,7 +655,7 @@ impl Shell {
                             .h(size(theme::FIELD_HEIGHT))
                             .px(size(theme::SPACE_10))
                             .rounded(size(theme::RADIUS_BUTTON))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .gap(size(theme::SPACE_6))
                             .cursor_pointer()
@@ -721,7 +721,7 @@ impl Shell {
                         .bg(color(theme::ELEVATED))
                         .shadow_lg()
                         .occlude()
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::text(theme::TEXT_BASE))
                         .children(BRANCHES.iter().map(|(value, key, label)| {
                             let checked = *value == current;
                             let key = *key;
@@ -773,7 +773,7 @@ impl Shell {
                     .id(SharedString::from(format!("git-message-{id}")))
                     .px(size(theme::GENERAL_ROW_PADDING_LEFT))
                     .py(size(theme::SPACE_12))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .aria_label(text.clone())
                     .child(text)
@@ -830,7 +830,7 @@ impl Shell {
                         .children(first_folder.map(|root| {
                             div()
                                 .id(SharedString::from(format!("git-pick-folder-{id}")))
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(color(theme::PRIMARY))
                                 .cursor_pointer()
@@ -849,7 +849,7 @@ impl Shell {
                         c.child(div().flex_1()).child(
                             div()
                                 .id(SharedString::from(format!("git-unavailable-{id}")))
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(color(theme::SUBTLE))
                                 .child("Not available yet")
@@ -941,7 +941,7 @@ impl Shell {
                 .pr(size(theme::GENERAL_ROW_PADDING_RIGHT))
                 .border_b_1()
                 .border_color(color(theme::BORDER))
-                .text_size(size(theme::TEXT_XS))
+                .text_size(theme::text(theme::TEXT_XS))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::SUBTLE))
                 .child(div().w(size(theme::GIT_REMOTE_NAME_WIDTH)).child("REMOTE"))
@@ -1028,13 +1028,14 @@ impl Shell {
                             .child(
                                 div()
                                     .font_family(mono.clone())
+                                    .text_size(theme::code(theme::TEXT_BASE))
                                     .text_color(color(theme::FOREGROUND_BRIGHT))
                                     .child(name.clone()),
                             )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("git-remote-{name}-note")))
-                                    .text_size(size(theme::TEXT_XS))
+                                    .text_size(theme::text(theme::TEXT_XS))
                                     .text_color(color(theme::SUBTLE))
                                     .aria_label(note.clone())
                                     .child(note)
@@ -1047,7 +1048,7 @@ impl Shell {
                             .flex_1()
                             .min_w_0()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::code(theme::TEXT_SM))
                             .line_height(size(theme::GIT_URL_LINE_HEIGHT))
                             .aria_label(format!(
                                 "fetch {} push {}",
@@ -1146,7 +1147,7 @@ impl Shell {
                 .child(
                     div()
                         .flex_1()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(stored),
                 )
@@ -1338,7 +1339,7 @@ impl Shell {
                         .bg(color(theme::ELEVATED))
                         .shadow_lg()
                         .occlude()
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::text(theme::TEXT_BASE))
                         .children(options.into_iter().enumerate().map(|(n, (text, value))| {
                             let checked = text == label;
                             div()
@@ -1384,7 +1385,7 @@ impl Shell {
                 let control = chip()
                     .h(size(theme::FIELD_HEIGHT))
                     .px(size(theme::SPACE_10))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .child(*value)
                     .into_any_element();
                 self.general_row(
@@ -1404,7 +1405,7 @@ pub(crate) fn caption(text: &'static str) -> gpui_kit::Div {
         .flex()
         .items_center()
         .gap(size(theme::SPACE_6))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text)

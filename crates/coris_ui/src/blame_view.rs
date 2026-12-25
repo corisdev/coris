@@ -407,6 +407,7 @@ pub fn card(card: &Card, blame: &Blame, cx: &mut Context<Shell>) -> Option<AnyEl
                         .child(
                             div()
                                 .font_family(Fonts::mono(cx))
+                                .text_size(theme::code(theme::TEXT_BASE))
                                 .text_color(color(theme::MUTED))
                                 .child(commit.short_id.clone()),
                         ),
@@ -418,7 +419,7 @@ pub fn card(card: &Card, blame: &Blame, cx: &mut Context<Shell>) -> Option<AnyEl
                 )
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(age_ago(commit.time, now())),
                 )
@@ -427,7 +428,7 @@ pub fn card(card: &Card, blame: &Blame, cx: &mut Context<Shell>) -> Option<AnyEl
                         .mt(size(theme::SPACE_4))
                         .flex()
                         .gap(size(theme::SPACE_12))
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .child(action("blame-open-graph", "Open in Git Graph").on_click({
                             let id = id.clone();
                             cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -468,7 +469,7 @@ pub fn card(card: &Card, blame: &Blame, cx: &mut Context<Shell>) -> Option<AnyEl
                     .bg(color(theme::ELEVATED))
                     .shadow_lg()
                     .occlude()
-                    .text_size(size(theme::TEXT_BASE))
+                    .text_size(theme::text(theme::TEXT_BASE))
                     .text_color(color(theme::FOREGROUND))
                     .child(body)
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {

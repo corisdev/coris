@@ -22,7 +22,7 @@ pub fn title_row(title: impl Into<SharedString>, actions: Vec<AnyElement>) -> Di
         .gap(size(theme::SPACE_2))
         .pl(size(theme::SPACE_12))
         .pr(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .whitespace_nowrap()
@@ -99,7 +99,7 @@ pub fn tree_row(depth: usize) -> Div {
         .gap(size(theme::SPACE_5))
         .pl(size(tree_inset(depth)))
         .pr(size(theme::SPACE_10))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .whitespace_nowrap();
     for level in 1..=depth {
         row = row.child(guide(tree_inset(level)));
@@ -153,7 +153,7 @@ pub fn badge(count: impl Into<SharedString>) -> Div {
         .rounded_full()
         .bg(color(theme::BORDER_STRONG))
         .text_color(color(theme::FOREGROUND_BRIGHT))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .child(count.into())
 }
 
@@ -172,7 +172,7 @@ pub fn section_header(
         .gap(size(theme::SPACE_2))
         .pl(size(theme::SPACE_4))
         .pr(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .font_weight(FontWeight::BOLD)
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .whitespace_nowrap()

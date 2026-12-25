@@ -1665,7 +1665,7 @@ impl Render for Shell {
             .bg(color(theme::BACKGROUND))
             .text_color(color(theme::FOREGROUND))
             .font_family(fonts.ui)
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             // An empty child holds the shell's focus, so a click elsewhere
             // in the shell does not take it.
             .child(div().track_focus(&self.focus))

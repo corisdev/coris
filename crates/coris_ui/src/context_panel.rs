@@ -108,7 +108,7 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
         .justify_between()
         .child(
             div()
-                .text_size(size(theme::CONTEXT_TITLE))
+                .text_size(theme::text(theme::CONTEXT_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child("Context"),
@@ -140,7 +140,7 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
             .child(
                 div()
                     .id("context-total")
-                    .text_size(size(theme::CONTEXT_TITLE))
+                    .text_size(theme::text(theme::CONTEXT_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .aria_label(share.clone())
@@ -183,7 +183,7 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
                 .max_h(size(theme::CONTEXT_LIST_MAX))
                 .overflow_y_scroll()
                 .font_family("monospace")
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::code(theme::TEXT_SM))
                 .text_color(color(theme::FOREGROUND))
                 .child(text.clone())
                 .test_support()
@@ -199,7 +199,7 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
         .flex()
         .items_center()
         .gap(size(theme::SPACE_6))
-        .text_size(size(theme::TEXT_TAB))
+        .text_size(theme::text(theme::TEXT_TAB))
         .text_color(color(theme::MUTED))
         .child(div().flex_1().child(
             match (data.compacted, data.at, data.busy && report.is_some()) {
@@ -253,7 +253,7 @@ pub fn render(data: PopoverData, cx: &mut Context<Shell>) -> AnyElement {
         .bg(color(theme::PANEL))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND))
         .child(header)
         .children(total)
@@ -505,7 +505,7 @@ fn group_rows(
                             .flex()
                             .items_center()
                             .gap(size(theme::SPACE_8))
-                            .text_size(size(theme::TEXT_TAB))
+                            .text_size(theme::text(theme::TEXT_TAB))
                             .child(
                                 div()
                                     .flex_1()

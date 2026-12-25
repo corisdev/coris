@@ -1098,7 +1098,7 @@ impl FilesPanel {
             .bg(color(theme::ELEVATED))
             .shadow_lg()
             .occlude()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)));
         // The last folder stays: a workspace is never left empty this way.
         let can_remove = self.projects.len() > 1;
@@ -1151,7 +1151,7 @@ impl FilesPanel {
                 .pr(size(theme::SPACE_10))
                 .flex()
                 .items_center()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::DANGER))
                 .child(
                     self.new_entry
@@ -1204,7 +1204,7 @@ impl FilesPanel {
                     .child(
                         Input::new(&field.input)
                             .appearance(false)
-                            .text_size(size(theme::TEXT_BASE)),
+                            .text_size(theme::text(theme::TEXT_BASE)),
                     ),
             )
             .test_support()
@@ -1245,7 +1245,7 @@ impl FilesPanel {
             return item
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child("Folder not found"),
                 )
@@ -1373,7 +1373,7 @@ impl FilesPanel {
                                 .w(size(theme::SPACE_10))
                                 .flex()
                                 .justify_center()
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(kind_color(kind)))
                                 .child(letter.to_string()),
                         )

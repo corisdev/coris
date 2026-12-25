@@ -206,7 +206,7 @@ fn kind_chip(kind: &str) -> AnyElement {
         .rounded(size(theme::RADIUS_CHIP))
         .border_1()
         .border_color(color(theme::SUBAGENT_CHIP_BORDER))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .text_color(color(theme::SUBAGENT))
         .whitespace_nowrap()
         .child(kind.to_owned())
@@ -293,7 +293,7 @@ fn step_row(ix: usize, n: usize, call: &ToolCall, mono: &SharedString) -> AnyEle
                 .min_w_0()
                 .truncate()
                 .font_family(mono.clone())
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::code(theme::TEXT_SM))
                 .text_color(color(if running {
                     theme::FOREGROUND_BRIGHT
                 } else {
@@ -332,6 +332,7 @@ fn request_box(
             .child(
                 div()
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_BASE))
                     .text_color(color(theme::WARNING))
                     .child(command.lines().next().unwrap_or_default().to_owned()),
             ),
@@ -347,7 +348,7 @@ fn request_box(
             .py(size(3.))
             .rounded(size(theme::RADIUS_ICON_BUTTON))
             .cursor_pointer()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .when(primary, |b| {
                 b.bg(color(theme::fill(theme::AGENT)))
                     .text_color(color(theme::ON_FILL))
@@ -415,11 +416,11 @@ pub(crate) fn group_header(
         .flex()
         .items_center()
         .gap(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(
             div()
-                .text_size(size(theme::TEXT_XS))
+                .text_size(theme::text(theme::TEXT_XS))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(format!("{} SUBAGENTS", agents.len())),
         )
@@ -504,7 +505,7 @@ pub(crate) fn block(
                 .id(eid("subagent-counts", ix))
                 .flex_shrink_0()
                 .font_family(mono.clone())
-                .text_size(size(theme::SUBAGENT_COUNTS_TEXT))
+                .text_size(theme::code(theme::SUBAGENT_COUNTS_TEXT))
                 .text_color(color(theme::MUTED))
                 .child(agent.counts(now))
                 .aria_label(agent.counts(now))
@@ -564,7 +565,7 @@ pub(crate) fn block(
                             .id(eid("subagent-all-steps", ix))
                             .mt(size(theme::SPACE_2))
                             .cursor_pointer()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .hover(|s| s.text_color(color(theme::FOREGROUND_BRIGHT)))
                             .child(format!("Show all {} steps", agent.steps.len()))
@@ -590,7 +591,7 @@ pub(crate) fn block(
                     .map(|e| {
                         div()
                             .pt(size(theme::SPACE_4))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::DANGER))
                             .child(e.clone())
                     }),
@@ -617,7 +618,7 @@ pub(crate) fn block(
                 .bg(color(theme::SUBAGENT_BLOCK))
                 .flex()
                 .flex_col()
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::text(theme::TEXT_BASE))
                 .child(header)
                 .children(body),
         );
@@ -634,7 +635,7 @@ pub(crate) fn block(
             .px(size(theme::SPACE_10))
             .border_l_2()
             .border_color(color(theme::SELECTED))
-            .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
+            .text_size(theme::text(theme::SUBAGENT_RETURNED_TEXT))
             .text_color(color(theme::MUTED));
         if agent.open {
             return returned
@@ -779,7 +780,7 @@ pub(crate) fn pane(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
+                    .text_size(theme::text(theme::SUBAGENT_RETURNED_TEXT))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(answer(
                         ElementId::Name(format!("subagent-pane-{}-{n}", agent.id).into()),
@@ -803,7 +804,7 @@ pub(crate) fn pane(
             .gap(size(theme::SPACE_8))
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::SUBTLE))
                     .child(format!("Started at {started} \u{b7} own context")),
             )
@@ -818,11 +819,11 @@ pub(crate) fn pane(
                         .flex()
                         .flex_col()
                         .gap(size(theme::SPACE_4))
-                        .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
+                        .text_size(theme::text(theme::SUBAGENT_RETURNED_TEXT))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(
                             div()
-                                .text_size(size(theme::TEXT_XS))
+                                .text_size(theme::text(theme::TEXT_XS))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color(theme::MUTED))
                                 .child("TASK FROM THE MAIN AGENT"),
@@ -849,7 +850,7 @@ pub(crate) fn pane(
             .children(messages)
             .children(agent.error.as_ref().map(|e| {
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .child(e.clone())
             }));
@@ -858,7 +859,7 @@ pub(crate) fn pane(
         .size_full()
         .flex()
         .flex_col()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .child(header)
         .child(body)
         .child(
@@ -873,7 +874,7 @@ pub(crate) fn pane(
                 .border_1()
                 .border_dashed()
                 .border_color(color(theme::BORDER_STRONG))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::SUBTLE))
                 .child(
                     "Subagents take instructions only from the main agent. Ask the main \

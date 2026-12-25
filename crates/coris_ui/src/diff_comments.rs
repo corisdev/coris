@@ -228,7 +228,7 @@ fn card(tab: DiffId, comment: &Comment, file: usize, cx: &mut Context<Shell>) ->
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
         .bg(color(theme::PANEL))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .when(sent, |d| d.opacity(0.55))
         .child(
             div()
@@ -354,7 +354,7 @@ pub(crate) fn foot_bar(
         .flex()
         .items_center()
         .gap(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .bg(color(theme::PANEL))
         .border_t_1()
         .border_color(color(theme::BORDER))

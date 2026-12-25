@@ -178,7 +178,7 @@ fn view_button(
                     .rounded_full()
                     .bg(color(theme::fill(theme::PRIMARY)))
                     .text_color(color(theme::ON_FILL))
-                    .text_size(size(theme::TEXT_SIDEBAR_BADGE))
+                    .text_size(theme::text(theme::TEXT_SIDEBAR_BADGE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(count.to_string()),
             )

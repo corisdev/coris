@@ -536,7 +536,7 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
                             .bg(color(theme::ELEVATED))
                             .hover(|s| s.bg(color(theme::SELECTED)))
                             .cursor_pointer()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .child(format!("Turn on for {name}"))
@@ -678,7 +678,7 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
                         div()
                             .id("problems-heading")
                             .flex_shrink_0()
-                            .text_size(size(theme::TEXT_XS))
+                            .text_size(theme::text(theme::TEXT_XS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(color(theme::MUTED))
                             .aria_label(heading.clone())
@@ -743,7 +743,7 @@ fn filter_field(shell: &Shell, cx: &mut Context<Shell>) -> impl gpui_kit::IntoEl
             Input::new(&shell.problems_view.input)
                 .appearance(false)
                 .px_0()
-                .text_size(size(theme::TEXT_SM)),
+                .text_size(theme::text(theme::TEXT_SM)),
         )
         .test_support()
 }
@@ -873,7 +873,7 @@ fn first_shown() -> impl gpui_kit::IntoElement {
     let text = "First 1,000 shown";
     div()
         .id("problems-more")
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .text_color(color(theme::MUTED))
         .aria_label(text)
         .child(text)
@@ -927,7 +927,7 @@ fn file_row(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(dir),
         )

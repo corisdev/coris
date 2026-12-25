@@ -493,7 +493,7 @@ impl TerminalPane {
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(coris_workspace::palette::binding_label(key)),
                 );
@@ -578,7 +578,7 @@ impl TerminalPane {
             .shadow_lg()
             .occlude()
             .font_family(cx.global::<Fonts>().ui.clone())
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
             .children(rows)
             .test_support();

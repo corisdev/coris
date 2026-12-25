@@ -392,7 +392,7 @@ impl Toasts {
                     .children(toast.detail.clone().map(|detail| {
                         div()
                             .when(!toast.wrap, |el| el.truncate())
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(detail)
                     })),
@@ -432,7 +432,7 @@ impl Toasts {
                         .flex()
                         .justify_center()
                         .cursor_pointer()
-                        .text_size(size(theme::TEXT_TITLE))
+                        .text_size(theme::text(theme::TEXT_TITLE))
                         .text_color(color(theme::MUTED))
                         .child("\u{d7}")
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -467,7 +467,7 @@ impl Render for Toasts {
             .flex()
             .flex_col()
             .gap(size(theme::SPACE_8))
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .when(hidden > 0, |el| {
                 el.child(
                     div()
@@ -476,7 +476,7 @@ impl Render for Toasts {
                         .flex()
                         .justify_end()
                         .px(size(theme::SPACE_12))
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(format!("+{hidden} more"))
                         .test_support(),

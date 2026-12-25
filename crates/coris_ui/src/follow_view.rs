@@ -246,7 +246,7 @@ pub(crate) fn follow_bar(bar: FollowBar, cx: &mut Context<Shell>) -> AnyElement 
         .bg(color(theme::APPROVAL_BACKGROUND))
         .border_b_1()
         .border_color(color(theme::APPROVAL_BORDER))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::AGENT))
         .child(codicon(
             Codicon::Target,
@@ -270,6 +270,7 @@ pub(crate) fn follow_bar(bar: FollowBar, cx: &mut Context<Shell>) -> AnyElement 
                     div()
                         .id("follow-place")
                         .font_family(mono)
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND))
                         .aria_label(bar.place.clone())
                         .child(bar.place.clone())

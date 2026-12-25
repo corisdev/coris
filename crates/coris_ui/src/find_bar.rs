@@ -441,7 +441,7 @@ fn field(
                     .appearance(false)
                     .px_0()
                     .h(size(theme::SEARCH_INPUT_HEIGHT - 4.))
-                    .text_size(size(theme::TEXT_SM)),
+                    .text_size(theme::text(theme::TEXT_SM)),
             ),
         )
 }
@@ -695,7 +695,7 @@ impl Render for FindBar {
             .shadow_lg()
             .occlude()
             .font_family(cx.global::<Fonts>().ui.clone())
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(|this, _: &IndentInline, window, cx| this.tab(window, cx)))
             .on_action(cx.listener(|this, _: &OutdentInline, window, cx| this.tab(window, cx)))

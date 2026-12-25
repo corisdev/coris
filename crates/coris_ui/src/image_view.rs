@@ -537,7 +537,7 @@ pub fn render(
         .relative()
         .overflow_hidden()
         .font_family(cx.global::<crate::widgets::Fonts>().ui.clone())
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .bg(color(match id {
             PictureId::File(_) => theme::BACKGROUND,
             // The background a diagram is drawn on, so it has no edge.

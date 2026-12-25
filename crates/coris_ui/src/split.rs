@@ -64,7 +64,7 @@ impl Render for DraggedSession {
             .border_1()
             .border_color(color(theme::PRIMARY))
             .text_color(color(theme::FOREGROUND_BRIGHT))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(self.title.clone())
     }
 }
@@ -420,7 +420,7 @@ impl Shell {
                         .px(size(theme::SPACE_18))
                         .bg(color(theme::BACKGROUND))
                         .font_family(Fonts::mono(cx))
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::code(theme::TEXT_BASE))
                         .line_height(size(theme::LINE_HEIGHT_CODE))
                         .child(tab.pane.clone())
                         .into_any_element(),
@@ -478,7 +478,7 @@ fn header(
         .bg(color(theme::PANEL))
         .border_b_1()
         .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .whitespace_nowrap();
     let Some(info) = info else {
         return row
@@ -520,6 +520,7 @@ fn header(
                 ))
                 .flex_shrink_0()
                 .font_family(Fonts::mono(cx))
+                .text_size(theme::code(theme::TEXT_XS))
                 .aria_label(branch.clone())
                 .child(branch)
                 .test_support()

@@ -206,7 +206,7 @@ fn row(inset: f32) -> Div {
         .gap(size(theme::SPACE_5))
         .pl(size(inset))
         .pr(size(theme::SPACE_10))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .whitespace_nowrap()
 }
 
@@ -214,7 +214,7 @@ fn muted(text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
         .truncate()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(text.into())
 }
@@ -225,7 +225,7 @@ fn command_text(text: impl Into<SharedString>, cx: &App) -> Div {
         .min_w_0()
         .truncate()
         .font_family(cx.global::<Fonts>().mono.clone())
-        .text_size(size(theme::TEXT_BRANCH))
+        .text_size(theme::code(theme::TEXT_BRANCH))
         .text_color(color(theme::MUTED))
         .child(text.into())
 }
@@ -451,7 +451,7 @@ fn problem_number(run: &TaskRun, count: usize, cx: &mut Context<Shell>) -> AnyEl
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(text.clone())
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .hover(|style| style.text_color(color(theme::FOREGROUND_BRIGHT)))
         .child(text)
@@ -486,7 +486,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
             ))
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(state),
             )
@@ -506,7 +506,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
                 .gap(size(theme::SPACE_5))
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::DANGER))
                         .child(state),
                 )
@@ -521,7 +521,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
                         .rounded(size(theme::RADIUS_CHIP))
                         .border_1()
                         .border_color(color(theme::APPROVAL_BORDER))
-                        .text_size(size(theme::TEXT_BRANCH))
+                        .text_size(theme::text(theme::TEXT_BRANCH))
                         .text_color(color(theme::AGENT))
                         .role(Role::Button)
                         .aria_label("Send to agent")
@@ -546,7 +546,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
         }
         RunState::Passed { .. } => div()
             .flex_shrink_0()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::SUCCESS))
             .child(state)
             .into_any_element(),
@@ -561,7 +561,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
             .into_any_element(),
         RunState::Stopped { .. } | RunState::Waiting | RunState::NotRun => div()
             .flex_shrink_0()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .child(state)
             .into_any_element(),
@@ -644,7 +644,7 @@ fn recent_section(shell: &Shell, cx: &mut Context<Shell>) -> Option<Div> {
             .flex_shrink_0()
             .items_center()
             .pl(size(theme::SPACE_12))
-            .text_size(size(theme::TEXT_XS))
+            .text_size(theme::text(theme::TEXT_XS))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color(theme::MUTED))
             .child("RUNNING AND RECENT")
@@ -819,7 +819,7 @@ pub(crate) fn render_menu(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyE
         .bg(color(theme::ELEVATED))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND));
     for (n, (element_id, label, item, enabled)) in items.into_iter().enumerate() {
         if n == 2 {
@@ -956,7 +956,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                         Input::new(input)
                             .appearance(false)
                             .px_0()
-                            .text_size(size(theme::TEXT_BASE)),
+                            .text_size(theme::text(theme::TEXT_BASE)),
                     )
                     .test_support(),
             )
@@ -998,7 +998,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 .py(size(theme::SPACE_8))
                 .border_t_1()
                 .border_color(color(theme::BORDER))
-                .text_size(size(theme::TEXT_XS))
+                .text_size(theme::text(theme::TEXT_XS))
                 .text_color(color(theme::MUTED))
                 .aria_label(FOOTER)
                 .child(FOOTER)

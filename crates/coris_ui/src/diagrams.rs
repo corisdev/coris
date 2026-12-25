@@ -500,7 +500,7 @@ impl Block {
                 .child(
                     div()
                         .flex()
-                        .text_size(size(theme::TEXT_TAB))
+                        .text_size(theme::text(theme::TEXT_TAB))
                         .line_height(size(LINK_LINE))
                         .child(back.test_support()),
                 )
@@ -555,7 +555,7 @@ impl Block {
             .flex()
             .items_start()
             .gap(size(theme::SPACE_7))
-            .text_size(size(theme::TEXT_TAB))
+            .text_size(theme::text(theme::TEXT_TAB))
             .line_height(size(REASON_LINE))
             .text_color(color(theme::MUTED))
             .child(

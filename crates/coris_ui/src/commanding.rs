@@ -560,7 +560,7 @@ impl Shell {
             .gap(size(theme::SPACE_8))
             .px(size(theme::SPACE_12))
             .bg(color(theme::WAITING_BAR))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::FOREGROUND_BRIGHT))
             .child(codicon(
                 Codicon::Watch,
@@ -573,7 +573,12 @@ impl Shell {
                     .flex()
                     .gap(size(theme::SPACE_4))
                     .when_some(name, |el, name| {
-                        el.child(div().font_family(mono).child(name))
+                        el.child(
+                            div()
+                                .font_family(mono)
+                                .text_size(theme::code(theme::TEXT_SM))
+                                .child(name),
+                        )
                     })
                     .child(text),
             )

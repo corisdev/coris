@@ -317,7 +317,7 @@ impl Render for FindBar {
             .shadow_lg()
             .occlude()
             .font_family(cx.global::<Fonts>().ui.clone())
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .on_key_down(cx.listener(Self::key_down))
             .child(row)
             .when_some(error, |el, error| {

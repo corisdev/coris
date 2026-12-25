@@ -810,7 +810,7 @@ impl Shell {
             .bg(color(theme::ELEVATED))
             .shadow_lg()
             .occlude()
-            .text_size(size(theme::TEXT_BASE));
+            .text_size(theme::text(theme::TEXT_BASE));
         for (location, value, label) in [
             (TabsLocation::Left, "left", "Move Tabs Left"),
             (TabsLocation::Right, "right", "Move Tabs Right"),
@@ -950,7 +950,7 @@ pub fn render(
             }),
         )
         .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(chips)
         .child(div().flex_1())
@@ -1125,7 +1125,7 @@ fn panes(list: &TerminalList, group: &Group, cx: &mut Context<Shell>) -> AnyElem
         .min_h_0()
         .flex()
         .font_family(Fonts::mono(cx))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::code(theme::TEXT_BASE))
         .line_height(size(theme::LINE_HEIGHT_CODE))
         .on_drag_move(cx.listener(Shell::drag_divider));
     if group.ids().len() > 1 {

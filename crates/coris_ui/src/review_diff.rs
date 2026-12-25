@@ -51,7 +51,7 @@ pub(crate) fn review_header(tab: DiffId, items: &[ReviewItem], cx: &Context<Shel
         .flex()
         .items_center()
         .gap(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .bg(color(theme::PANEL))
         .border_b_1()
         .border_color(color(theme::BORDER))

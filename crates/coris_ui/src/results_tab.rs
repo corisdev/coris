@@ -640,7 +640,7 @@ impl ResultsTab {
                             Input::new(state)
                                 .appearance(false)
                                 .px_0()
-                                .text_size(size(theme::TEXT_BASE)),
+                                .text_size(theme::text(theme::TEXT_BASE)),
                         )
                         .test_support(),
                 )
@@ -696,7 +696,7 @@ impl ResultsTab {
             .items_center()
             .gap(size(theme::SPACE_4))
             .min_h(size(theme::ICON_BUTTON_SIZE_SMALL))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED));
         let row = row.child(match self.counts() {
             Some((text, error)) => div()
@@ -770,7 +770,7 @@ impl ResultsTab {
             .flex()
             .items_center()
             .gap(size(theme::SPACE_4))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "enter" => this.step_find(!event.keystroke.modifiers.shift, cx),
@@ -926,7 +926,7 @@ impl ResultsTab {
         let count = format!("{} {word}", coris_project::listing::group(count));
         let small = || {
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
         };
         let label = format!("{name}, {dir}, {count}");

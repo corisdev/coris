@@ -257,7 +257,7 @@ fn lockup(mark: &Arc<Image>, mono: &SharedString) -> impl IntoElement {
         .child(
             div()
                 .font_family(mono.clone())
-                .text_size(size(theme::TEXT_WELCOME_LOCKUP))
+                .text_size(theme::code(theme::TEXT_WELCOME_LOCKUP))
                 .line_height(size(theme::TEXT_WELCOME_LOCKUP))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -274,7 +274,7 @@ fn title() -> impl IntoElement {
         .gap(size(theme::WELCOME_TITLE_GAP))
         .child(
             div()
-                .text_size(size(theme::TEXT_WELCOME_TITLE))
+                .text_size(theme::text(theme::TEXT_WELCOME_TITLE))
                 .line_height(size(theme::WELCOME_TITLE_LINE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -282,7 +282,7 @@ fn title() -> impl IntoElement {
         )
         .child(
             div()
-                .text_size(size(theme::TEXT_MESSAGE))
+                .text_size(theme::text(theme::TEXT_MESSAGE))
                 .line_height(size(theme::WELCOME_LINE_HEIGHT))
                 .text_color(color(theme::MUTED))
                 .child(
@@ -324,7 +324,7 @@ fn button(
         .bg(color(bg))
         .border_1()
         .border_color(color(border))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
         .text_color(color(fg))
         .whitespace_nowrap()
@@ -378,7 +378,7 @@ fn label(text: &'static str) -> impl IntoElement {
     div()
         .h(size(theme::WELCOME_LABEL_HEIGHT))
         .mb(size(theme::WELCOME_LABEL_GAP))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .line_height(size(theme::WELCOME_LABEL_HEIGHT))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
@@ -438,7 +438,7 @@ fn recent_card(
                         div()
                             .truncate()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::code(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(row.detail),
                     ),
@@ -519,7 +519,7 @@ fn agents_card(
                     .min_w_0()
                     .truncate()
                     .font_family(mono.clone())
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::code(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(agent.command),
             )
@@ -535,7 +535,7 @@ fn agents_card(
             div()
                 .id("welcome-agents-note")
                 .mt(size(theme::WELCOME_NOTE_GAP))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .line_height(size(theme::WELCOME_NOTE_LINE))
                 .text_color(color(theme::MUTED))
                 .child("Each agent signs in through its own CLI. Coris stores no API keys.")
@@ -572,7 +572,7 @@ fn guide_page(id: &str, cx: &mut Context<Shell>) -> impl IntoElement {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .text_size(size(theme::TEXT_MESSAGE))
+                .text_size(theme::text(theme::TEXT_MESSAGE))
                 .line_height(size(theme::LINE_HEIGHT_MESSAGE))
                 .child(
                     gpui_kit::component::text::TextView::markdown(

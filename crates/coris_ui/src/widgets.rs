@@ -80,7 +80,7 @@ pub fn chip() -> Div {
         .bg(color(theme::ELEVATED))
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .text_color(color(theme::FOREGROUND))
         .whitespace_nowrap()
 }
@@ -198,7 +198,7 @@ pub fn key_cap(text: impl Into<SharedString>, cx: &App) -> Div {
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
         .font_family(Fonts::mono(cx))
-        .text_size(size(theme::TEXT_KEY_CAP))
+        .text_size(theme::code(theme::TEXT_KEY_CAP))
         .text_color(color(theme::FOREGROUND))
         .child(text.into())
 }
@@ -278,7 +278,7 @@ pub fn progress_bar(id: &'static str) -> gpui_kit::AnyElement {
 /// Panel heading: 11 px, semibold, muted, in capitals.
 pub fn heading(text: impl Into<SharedString>) -> impl IntoElement {
     div()
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text.into())

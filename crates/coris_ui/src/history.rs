@@ -432,7 +432,7 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                     div()
                         .max_w(relative(0.4))
                         .truncate()
-                        .text_size(size(theme::TEXT_BRANCH))
+                        .text_size(theme::text(theme::TEXT_BRANCH))
                         .text_color(color(theme::MUTED))
                         .child(tag),
                 )
@@ -440,7 +440,7 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                     div()
                         .flex_shrink_0()
                         .text_right()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(if waiting { theme::AGENT } else { theme::MUTED }))
                         .child(age(now, row.at)),
                 )
@@ -465,7 +465,7 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
         .rounded(size(theme::RADIUS_POPOVER))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .font_weight(FontWeight::NORMAL)
         .text_color(color(theme::FOREGROUND))
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -512,7 +512,7 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                                     Input::new(&history.query)
                                         .appearance(false)
                                         .px_0()
-                                        .text_size(size(theme::TEXT_BASE)),
+                                        .text_size(theme::text(theme::TEXT_BASE)),
                                 )
                                 .test_support(),
                         ),
@@ -526,7 +526,7 @@ fn popover(shell: &Shell, history: &History, cx: &mut Context<Shell>) -> AnyElem
                 .pb(size(theme::SPACE_10))
                 .border_t_1()
                 .border_color(color(theme::BORDER_STRONG))
-                .text_size(size(theme::TEXT_BRANCH))
+                .text_size(theme::text(theme::TEXT_BRANCH))
                 .text_color(color(theme::MUTED))
                 .child(footer),
         )

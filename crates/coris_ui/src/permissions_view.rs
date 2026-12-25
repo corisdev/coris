@@ -441,7 +441,7 @@ impl Shell {
                     .child(self.rules_card(&layers, inherited.is_some(), cx))
                     .child(
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(RULES_NOTE),
                     ),
@@ -455,7 +455,7 @@ impl Shell {
                     .rounded(size(theme::RADIUS_BUTTON))
                     .bg(color(theme::SUNKEN))
                     .font_family(Fonts::mono(cx))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::code(theme::TEXT_SM))
                     .line_height(size(theme::GIT_URL_LINE_HEIGHT))
                     .text_color(color(theme::MUTED))
                     .overflow_hidden()
@@ -485,7 +485,7 @@ impl Shell {
                     .child(self.scope_row(cx))
                     .child(
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(
                                 "A folder's setting overrides the workspace, which overrides the \
@@ -500,7 +500,7 @@ impl Shell {
             ))
             .children(error.into_iter().chain(problems).map(|text| {
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .child(text)
             }))
@@ -571,7 +571,7 @@ impl Shell {
                         div()
                             .id("perm-mode-hint")
                             .mt(size(theme::SPACE_2))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .aria_label(mode_hint(mode))
                             .child(mode_hint(mode))
@@ -641,7 +641,7 @@ impl Shell {
                     )
                     .children(action_hint(action).map(|hint| {
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(hint)
                     }))
@@ -702,7 +702,7 @@ impl Shell {
                     .px(size(theme::SPACE_10))
                     .flex()
                     .items_center()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .whitespace_nowrap()
                     .when(i > 0, |s| {
                         s.border_l_1().border_color(color(theme::BORDER_STRONG))
@@ -764,7 +764,7 @@ impl Shell {
                             .id(SharedString::from(format!("perm-rule-{n}-kind")))
                             .w(size(theme::PERM_RULE_KIND_WIDTH))
                             .flex_shrink_0()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(color(if listed.ignored {
                                 theme::SUBTLE
@@ -783,6 +783,7 @@ impl Shell {
                             .flex_1()
                             .min_w_0()
                             .font_family(Fonts::mono(cx))
+                            .text_size(theme::code(theme::TEXT_BASE))
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -792,7 +793,7 @@ impl Shell {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(listed.label.clone()),
                     )
@@ -803,7 +804,7 @@ impl Shell {
                             .flex_shrink_0()
                             .flex()
                             .justify_center()
-                            .text_size(size(theme::PERM_REMOVE_SIZE))
+                            .text_size(theme::text(theme::PERM_REMOVE_SIZE))
                             .text_color(color(if removable {
                                 theme::MUTED
                             } else {
@@ -943,7 +944,7 @@ impl Shell {
                             .id(SharedString::from(format!("perm-trust-{n}-description")))
                             .flex_1()
                             .min_w_0()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -959,7 +960,7 @@ impl Shell {
                             .flex_shrink_0()
                             .flex()
                             .justify_end()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .aria_label(state)
                             .child(state)
@@ -1073,7 +1074,7 @@ fn dot(id: impl Into<SharedString>, left: f32, top: f32) -> impl IntoElement {
 fn from_label(id: impl Into<SharedString>, text: &'static str) -> impl IntoElement {
     div()
         .id(id.into())
-        .text_size(size(theme::GENERAL_FROM_SIZE))
+        .text_size(theme::text(theme::GENERAL_FROM_SIZE))
         .text_color(color(theme::SUBTLE))
         .aria_label(text)
         .child(text)

@@ -127,7 +127,7 @@ impl Shell {
                 .unwrap_or_default();
             let cell = |text: String| {
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .whitespace_nowrap()
                     .child(text)
@@ -147,6 +147,7 @@ impl Shell {
                             .flex_shrink_0()
                             .truncate()
                             .font_family(mono.clone())
+                            .text_size(theme::code(theme::TEXT_BASE))
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .child(name),
                     )
@@ -284,7 +285,7 @@ impl Shell {
                         c.child(
                             div()
                                 .id(SharedString::from(format!("lsp-page-error-{name}")))
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::DANGER))
                                 .whitespace_nowrap()
                                 .aria_label(error.clone())
@@ -308,7 +309,7 @@ impl Shell {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .font_family(Fonts::mono(cx))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::code(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .aria_label(servers.clone())
                     .child(servers)
@@ -316,7 +317,7 @@ impl Shell {
             )
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(label),
             )
@@ -401,6 +402,7 @@ impl Shell {
                     .child(
                         div()
                             .font_family(mono.clone())
+                            .text_size(theme::code(theme::TEXT_BASE))
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .child(server.clone()),
                     )
@@ -408,7 +410,7 @@ impl Shell {
                         div()
                             .id(id("state"))
                             .flex_1()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(tint))
                             .aria_label(text.clone())
                             .child(text)
@@ -491,7 +493,7 @@ impl Shell {
             .rounded(size(theme::RADIUS_BUTTON))
             .bg(color(theme::SUNKEN))
             .font_family(Fonts::mono(cx))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::code(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .whitespace_normal()
             .aria_label(text.clone())

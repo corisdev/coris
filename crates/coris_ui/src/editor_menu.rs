@@ -39,11 +39,11 @@ fn row(label: &'static str, enabled: bool, keys: &str) -> impl IntoElement + use
         .items_center()
         .justify_between()
         .gap(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .child(label)
         .child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(keys.to_owned()),
         )

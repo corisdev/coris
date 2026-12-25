@@ -503,7 +503,7 @@ impl Render for CardFor {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(text.clone()),
             );
@@ -546,7 +546,7 @@ impl Render for CardFor {
             .bg(color(theme::ELEVATED))
             .shadow_lg()
             .font_family(cx.global::<Fonts>().ui.clone())
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .text_color(color(theme::FOREGROUND))
             .child(head)
             .children(failure.map(|failure| {
@@ -559,7 +559,7 @@ impl Render for CardFor {
                     .px(size(theme::SPACE_12))
                     .py(size(9.))
                     .font_family(Fonts::mono(cx))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::code(theme::TEXT_SM))
                     .child(
                         div()
                             .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -619,7 +619,7 @@ impl Render for CardFor {
                     )
                     .children(target.and_then(|t| t.err()).map(|why| {
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(why)
                     }))

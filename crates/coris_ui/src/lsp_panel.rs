@@ -804,7 +804,7 @@ fn render(
                 .id("lsp-search")
                 .appearance(false)
                 .px_0()
-                .text_size(size(theme::TEXT_BASE)),
+                .text_size(theme::text(theme::TEXT_BASE)),
         )
         .test_support();
     let footer = div()
@@ -816,7 +816,7 @@ fn render(
         .py(size(theme::SPACE_5))
         .border_t_1()
         .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_BRANCH))
+        .text_size(theme::text(theme::TEXT_BRANCH))
         .text_color(color(theme::MUTED))
         .child(footer_button(
             "lsp-restart-all",
@@ -859,7 +859,7 @@ fn render(
         .rounded(size(theme::RADIUS_CARD))
         .shadow_lg()
         .overflow_hidden()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .whitespace_nowrap()
         // The field has these keys as actions, which come before key events.
         .capture_action(
@@ -1028,7 +1028,7 @@ fn text_button(
         .rounded(size(theme::RADIUS_CHIP))
         .border_1()
         .border_color(color(border))
-        .text_size(size(theme::TEXT_BRANCH))
+        .text_size(theme::text(theme::TEXT_BRANCH))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .hover(|s| s.bg(color(theme::SELECTED)))
         .role(Role::Button)
@@ -1110,7 +1110,7 @@ fn folder_row(
     .children(folder.language.clone().map(|language| {
         div()
             .flex_shrink_0()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .child(language)
     }))
@@ -1127,7 +1127,7 @@ fn folder_row(
         div()
             .id(format!("lsp-folder-summary-{name}"))
             .flex_shrink_0()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .aria_label(summary.clone())
             .child(summary)
@@ -1216,7 +1216,7 @@ fn server_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .aria_label(text.clone())
                 .child(text)

@@ -1184,7 +1184,7 @@ impl Shell {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(detail.clone()),
                     )
@@ -1245,7 +1245,7 @@ impl Shell {
             .border_y_1()
             .border_color(color(theme::PRIMARY))
             .bg(color(theme::BACKGROUND))
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.peek_key(tab, event, window, cx)
             }))

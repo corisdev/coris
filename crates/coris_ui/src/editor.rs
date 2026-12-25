@@ -2184,7 +2184,7 @@ pub fn file_view(view: &FileView, peek: Option<AnyElement>, cx: &mut Context<She
         .items_center()
         .gap(size(theme::SPACE_6))
         .px(size(theme::SPACE_16))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED));
     for (index, part) in view.crumbs.iter().enumerate() {
         if index > 0 {
@@ -2306,7 +2306,7 @@ pub fn file_view(view: &FileView, peek: Option<AnyElement>, cx: &mut Context<She
             .bg(color(theme::BANNER_WARNING))
             .border_b_1()
             .border_color(color(theme::BORDER))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::WARNING))
             .child(text)
             .child(div().flex_1());
@@ -2350,7 +2350,7 @@ pub fn file_view(view: &FileView, peek: Option<AnyElement>, cx: &mut Context<She
             .bg(color(theme::APPROVAL_BACKGROUND))
             .border_b_1()
             .border_color(color(theme::APPROVAL_BORDER))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::AGENT))
             .child(format!("Agent change {current} of {total}"))
             .child(div().flex_1())
@@ -2398,7 +2398,7 @@ pub fn file_view(view: &FileView, peek: Option<AnyElement>, cx: &mut Context<She
                 .flex_1()
                 .min_h_0()
                 .font_family(mono)
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::code(theme::TEXT_BASE))
                 // A click or a caret key far from the last place is a new
                 // place for Go Back (`008`, R17).
                 .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.record_place(cx)))
@@ -2640,7 +2640,7 @@ fn preview_style(mono: SharedString) -> gpui_kit::base::text::TextViewStyle {
                 theme::FOREGROUND_BRIGHT
             };
             let heading = StyleRefinement::default()
-                .text_size(size(theme::TEXT_MESSAGE * em))
+                .text_size(theme::text(theme::TEXT_MESSAGE) * em)
                 .text_color(c(text))
                 .font_weight(FontWeight::SEMIBOLD);
             if !line {
@@ -2659,7 +2659,7 @@ fn preview_style(mono: SharedString) -> gpui_kit::base::text::TextViewStyle {
                 .border_0()
                 .p(size(MD_BLOCK_GAP))
                 .font_family(mono.clone())
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::code(theme::TEXT_BASE))
                 .line_height(size(20.)),
         )
         .with_inline_code_style(markdown_inline_code(mono))
@@ -2708,7 +2708,7 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         .overflow_y_scroll()
         .track_scroll(&view.preview_scroll)
         .font_family(cx.global::<Fonts>().ui.clone())
-        .text_size(size(theme::TEXT_MESSAGE))
+        .text_size(theme::text(theme::TEXT_MESSAGE))
         .line_height(size(theme::LINE_HEIGHT_MESSAGE))
         .text_color(color(theme::FOREGROUND))
         .child(

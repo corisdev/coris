@@ -674,6 +674,7 @@ impl Shell {
                         .min_w_0()
                         .truncate()
                         .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_SM))
                         .child(row.path.display().to_string()),
                 );
             for (i, size_of) in row.sizes.iter().enumerate() {
@@ -732,6 +733,7 @@ impl Shell {
                                 .overflow_scroll()
                                 .p(size(theme::SPACE_8))
                                 .font_family(mono.clone())
+                                .text_size(theme::code(theme::TEXT_SM))
                                 .whitespace_nowrap()
                                 .children(text.lines().map(|l| div().child(l.to_owned())))
                                 .test_support(),
@@ -746,6 +748,7 @@ impl Shell {
                 .child(
                     div()
                         .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(file.path.display().to_string()),
                 )
@@ -760,7 +763,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(size(theme::SPACE_16))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::FOREGROUND))
             .child(columns)
             .children(picker)

@@ -197,7 +197,7 @@ pub fn menu(menu: &MentionMenu, id: &SessionId, cx: &mut Context<Shell>) -> AnyE
                     .aria_label(heading(row.kind))
                     .px(size(theme::SPACE_12))
                     .py(size(theme::SPACE_6))
-                    .text_size(size(theme::TEXT_XS))
+                    .text_size(theme::text(theme::TEXT_XS))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(theme::MUTED))
                     .child(heading(row.kind))
@@ -230,7 +230,7 @@ pub fn menu(menu: &MentionMenu, id: &SessionId, cx: &mut Context<Shell>) -> AnyE
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(row.detail.clone()),
                 )

@@ -279,7 +279,7 @@ pub(crate) fn card(
                         div()
                             .id(eid("plan-drafts", ix))
                             .aria_label(text.clone())
-                            .text_size(size(theme::TEXT_TAB))
+                            .text_size(theme::text(theme::TEXT_TAB))
                             .text_color(color(theme::WARNING))
                             .child(text)
                             .test_support(),
@@ -369,7 +369,7 @@ fn header(at: &Place, plan: &PlanReview, state: &CardState, copied: bool) -> Any
                 .id(eid("plan-number", ix))
                 .aria_label(place.clone())
                 .flex_shrink_0()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(place)
                 .test_support(),
@@ -425,7 +425,7 @@ fn change_row(at: &Place, plan: &PlanReview, state: &CardState) -> Option<AnyEle
             .flex_wrap()
             .items_center()
             .gap(size(theme::SPACE_8))
-            .text_size(size(theme::TEXT_TAB))
+            .text_size(theme::text(theme::TEXT_TAB))
             .child(
                 div()
                     .id(eid("plan-change-line", ix))
@@ -456,7 +456,7 @@ fn all_link(at: &Place, lines: usize, expanded: bool) -> AnyElement {
     };
     div()
         .flex()
-        .text_size(size(theme::TEXT_TAB))
+        .text_size(theme::text(theme::TEXT_TAB))
         .child(
             link(eid("plan-all", ix), label.clone())
                 .aria_label(label)
@@ -597,7 +597,7 @@ fn answered_line(at: &Place, plan: &PlanReview, state: &CardState) -> AnyElement
                         )
                         .children(details.map(|text| {
                             div()
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(text)
                         })),
@@ -695,7 +695,7 @@ pub(crate) fn answer_buttons(
                 .flex()
                 .flex_wrap()
                 .gap(size(theme::SPACE_8))
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::text(theme::TEXT_BASE))
                 .children(approve)
                 .child(
                     div()
@@ -742,7 +742,7 @@ fn choice_menu(
         .bg(color(theme::ELEVATED))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .on_mouse_down_out(move |_, _, cx| {
             let (shell, sid) = &close;
             shell
@@ -788,7 +788,7 @@ fn choice_menu(
                         .child(div().text_color(color(text)).child(choice.label.clone()))
                         .children(choice.detail.map(|detail| {
                             div()
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(detail)
                         })),

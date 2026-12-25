@@ -938,7 +938,7 @@ impl Shell {
                 div()
                     .id("general-scope-note")
                     .mt(size(-theme::GENERAL_GAP + theme::SPACE_8))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .aria_label(note.clone())
                     .child(note)
@@ -951,7 +951,7 @@ impl Shell {
             .children(error.map(|text| {
                 div()
                     .id("general-error")
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .aria_label(text.clone())
                     .child(text)
@@ -1010,7 +1010,7 @@ impl Shell {
             .gap(size(theme::SPACE_8))
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child("Editing"),
             )
@@ -1022,7 +1022,7 @@ impl Shell {
                     .h(size(theme::FIELD_HEIGHT))
                     .px(size(theme::SPACE_10))
                     .rounded(size(theme::RADIUS_BUTTON))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .when(selected, |c| {
                         c.border_color(color(theme::PRIMARY))
                             .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -1084,7 +1084,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(size(theme::SPACE_6))
-                    .text_size(size(theme::TEXT_XS))
+                    .text_size(theme::text(theme::TEXT_XS))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(theme::MUTED))
                     .child(caption)
@@ -1100,7 +1100,7 @@ impl Shell {
                         .child(
                             div()
                                 .id(SharedString::from(format!("general-change-in-user-{id}")))
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(color(theme::PRIMARY))
                                 .cursor_pointer()
@@ -1181,7 +1181,7 @@ impl Shell {
                             .children(from.map(|text| {
                                 div()
                                     .id(SharedString::from(format!("general-from-{id}")))
-                                    .text_size(size(theme::GENERAL_FROM_SIZE))
+                                    .text_size(theme::text(theme::GENERAL_FROM_SIZE))
                                     .text_color(color(theme::SUBTLE))
                                     .aria_label(text)
                                     .child(text)
@@ -1191,7 +1191,7 @@ impl Shell {
                     .child(match spec.hint_element {
                         Some(element) => element,
                         None => div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -1241,7 +1241,7 @@ impl Shell {
                     .px(size(theme::SPACE_10))
                     .flex()
                     .items_center()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .whitespace_nowrap()
                     .when(i > 0, |s| {
                         s.border_l_1().border_color(color(theme::BORDER_STRONG))
@@ -1284,7 +1284,7 @@ impl Shell {
             .gap(size(theme::SPACE_8))
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(label),
             )
@@ -1351,7 +1351,7 @@ impl Shell {
             .border_1()
             .border_color(color(theme::BORDER_STRONG))
             .overflow_hidden()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(step(
                 "\u{2212}",
                 "Decrease",
@@ -1370,6 +1370,7 @@ impl Shell {
                     .border_r_1()
                     .border_color(color(theme::BORDER_STRONG))
                     .font_family(Fonts::mono(cx))
+                    .text_size(theme::code(theme::TEXT_SM))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .aria_label(px.to_string())
                     .child(px.to_string())
@@ -1418,7 +1419,7 @@ impl Shell {
                         .bg(color(theme::ELEVATED))
                         .shadow_lg()
                         .occlude()
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::text(theme::TEXT_BASE))
                         .children(entries.into_iter().map(|entry| {
                             let id = entry.definition.id.clone();
                             let missing =
@@ -1517,7 +1518,7 @@ impl Shell {
                         .bg(color(theme::ELEVATED))
                         .shadow_lg()
                         .occlude()
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::text(theme::TEXT_BASE))
                         .children(CHOICES.iter().map(|&(when, json_value, text)| {
                             let checked = when == value;
                             div()
@@ -1576,7 +1577,7 @@ impl Shell {
             .children(state.map(|text| {
                 div()
                     .id("general-command-state")
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::SUCCESS))
                     .aria_label(text)
                     .child(text)
@@ -1588,7 +1589,7 @@ impl Shell {
                     .h(size(theme::FIELD_HEIGHT))
                     .px(size(theme::SPACE_10))
                     .rounded(size(theme::RADIUS_BUTTON))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .aria_label(label)
                     .child(label)
                     .when(enabled, |c| {
@@ -1622,7 +1623,7 @@ impl Shell {
         let hint = div()
             .flex()
             .gap(size(theme::SPACE_4))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .whitespace_nowrap()
             .overflow_hidden();
@@ -1649,7 +1650,7 @@ impl Shell {
                 .h(size(theme::FIELD_HEIGHT))
                 .px(size(theme::SPACE_10))
                 .rounded(size(theme::RADIUS_BUTTON))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .child(label)
                 .when(enabled, |c| {
                     c.cursor_pointer()
@@ -1782,7 +1783,7 @@ pub(crate) fn dropdown_chip(
         .h(size(theme::FIELD_HEIGHT))
         .px(size(theme::SPACE_10))
         .rounded(size(theme::RADIUS_BUTTON))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .aria_label(text.clone())
         .child(text)
@@ -1809,7 +1810,7 @@ pub(crate) fn field(
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
         .font_family(mono)
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::code(theme::TEXT_SM))
         .children(state.map(|state| Input::new(state).appearance(false).px_0()))
         .test_support()
         .into_any_element()

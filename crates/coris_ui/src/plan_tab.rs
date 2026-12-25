@@ -465,7 +465,7 @@ impl RowState {
                 .aria_label(self.title.clone())
                 .pt(size(theme::SPACE_16))
                 .pb(size(theme::SPACE_6))
-                .text_size(size(theme::PLAN_TITLE_TEXT))
+                .text_size(theme::text(theme::PLAN_TITLE_TEXT))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child(self.title.clone())
@@ -585,7 +585,7 @@ impl RowState {
                 div()
                     .flex()
                     .gap(size(theme::SPACE_8))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .child(
                         div()
                             .id(count_id("plan-note-who", id))
@@ -712,7 +712,7 @@ fn foot_bar(id: PlanTabId, drafts: usize, waits: bool, shell: &WeakEntity<Shell>
             .rounded(size(theme::RADIUS_BUTTON))
             .border_1()
             .cursor_pointer()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
     };
     let fill = color(theme::fill(theme::AGENT));
     div()
@@ -732,7 +732,7 @@ fn foot_bar(id: PlanTabId, drafts: usize, waits: bool, shell: &WeakEntity<Shell>
                 .id("plan-bar-count")
                 .flex_1()
                 .aria_label(text.clone())
-                .text_size(size(theme::TEXT_TAB))
+                .text_size(theme::text(theme::TEXT_TAB))
                 .text_color(color(theme::MUTED))
                 .child(text)
                 .test_support(),

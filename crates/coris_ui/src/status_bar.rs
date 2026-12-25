@@ -201,6 +201,7 @@ pub fn render(
                 .id("status-branch")
                 .cursor_pointer()
                 .font_family(Fonts::mono(cx))
+                .text_size(theme::code(theme::TEXT_SM))
                 .aria_label(branch.clone())
                 .child(branch)
                 .on_click(
@@ -224,6 +225,7 @@ pub fn render(
                 .children(branches.into_iter().map(|b| {
                     div()
                         .font_family(Fonts::mono(cx))
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(b)
                 }))
@@ -411,7 +413,7 @@ fn bar() -> gpui_kit::Stateful<gpui_kit::Div> {
         .bg(color(theme::PANEL))
         .border_t_1()
         .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND))
         .whitespace_nowrap()
 }

@@ -671,7 +671,7 @@ impl Shell {
                 .items_center()
                 .gap(size(theme::SPACE_8))
                 .cursor_pointer()
-                .text_size(size(theme::TEXT_MCP_ADD))
+                .text_size(theme::text(theme::TEXT_MCP_ADD))
                 .text_color(color(theme::MUTED))
                 .hover(|s| s.bg(color(theme::ELEVATED)))
                 .child(codicon(Codicon::Add, theme::ICON_SIZE_SMALL, theme::MUTED))
@@ -679,7 +679,7 @@ impl Shell {
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .child("MCP: Add Server"),
                 )
                 .on_click(
@@ -699,7 +699,7 @@ impl Shell {
             .children(self.mcp_page.saved.clone().map(|saved| {
                 div()
                     .id("mcp-saved")
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(saved.clone())
                     .aria_label(saved)
@@ -736,7 +736,7 @@ impl Shell {
                             .border_color(color(theme::BORDER_STRONG))
                             .bg(color(theme::ELEVATED))
                             .cursor_pointer()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::PRIMARY))
                             .child(codicon(Codicon::Add, theme::ICON_SIZE_SMALL, theme::PRIMARY))
                             .child("Add server")
@@ -748,14 +748,14 @@ impl Shell {
             )
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child("Servers from every level are merged; a folder can turn one off."),
             )
             .children(errors.into_iter().enumerate().map(|(i, e)| {
                 div()
                     .id(SharedString::from(format!("mcp-file-error-{i}")))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .child(e.clone())
                     .aria_label(e)
@@ -835,13 +835,13 @@ impl Shell {
                             .child(
                                 chip()
                                     .id(id("level"))
-                                    .text_size(size(theme::TEXT_XS))
+                                    .text_size(theme::text(theme::TEXT_XS))
                                     .child(row.server.level.label())
                                     .test_support(),
                             )
                             .child(
                                 div()
-                                    .text_size(size(theme::TEXT_SM))
+                                    .text_size(theme::text(theme::TEXT_SM))
                                     .text_color(color(theme::MUTED))
                                     .child(row.server.entry.transport_label()),
                             ),
@@ -851,7 +851,7 @@ impl Shell {
                             .min_w_0()
                             .truncate()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_MCP_MONO))
+                            .text_size(theme::code(theme::TEXT_MCP_MONO))
                             .text_color(color(theme::MUTED))
                             .child(row.server.entry.target()),
                     ),
@@ -865,7 +865,7 @@ impl Shell {
                     .child(
                         div()
                             .id(id("status"))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(tint))
                             .child(label.clone())
                             .aria_label(label)
@@ -875,7 +875,7 @@ impl Shell {
                         div()
                             .id(id("detail"))
                             .truncate()
-                            .text_size(size(theme::TEXT_MCP_MONO))
+                            .text_size(theme::text(theme::TEXT_MCP_MONO))
                             .text_color(color(theme::MUTED))
                             .child(detail.clone())
                             .aria_label(detail)
@@ -978,7 +978,7 @@ impl Shell {
                 .border_color(color(theme::BORDER_STRONG))
                 .bg(color(theme::ELEVATED))
                 .cursor_pointer()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::FOREGROUND_BRIGHT))
         };
         let (r_main, r_restart, r_del) = (row.clone(), row.clone(), row.clone());
@@ -1067,7 +1067,7 @@ impl Shell {
                 .rounded(size(theme::RADIUS_BUTTON))
                 .bg(color(theme::SUNKEN))
                 .font_family(mono.clone())
-                .text_size(size(theme::TEXT_MCP_MONO))
+                .text_size(theme::code(theme::TEXT_MCP_MONO))
                 .text_color(color(theme::MUTED))
                 .aria_label(log.join("\n"))
                 .when(log.is_empty(), |d| d.child("No output yet."))
@@ -1150,7 +1150,7 @@ impl Shell {
                             .flex_shrink_0()
                             .truncate()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::code(theme::TEXT_SM))
                             .text_color(color(if ticked {
                                 theme::FOREGROUND_BRIGHT
                             } else {
@@ -1163,7 +1163,7 @@ impl Shell {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(tool.description.clone()),
                     )
@@ -1224,7 +1224,7 @@ impl Shell {
                             .child(
                                 div()
                                     .id("mcp-detail-name")
-                                    .text_size(size(theme::TEXT_MCP_NAME))
+                                    .text_size(theme::text(theme::TEXT_MCP_NAME))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(color(theme::FOREGROUND_BRIGHT))
                                     .child(entry.name.clone())
@@ -1233,7 +1233,7 @@ impl Shell {
                             .child(
                                 div()
                                     .id("mcp-detail-status")
-                                    .text_size(size(theme::TEXT_SM))
+                                    .text_size(theme::text(theme::TEXT_SM))
                                     .text_color(color(tint))
                                     .child(label.clone())
                                     .aria_label(label)
@@ -1243,7 +1243,7 @@ impl Shell {
                     .child(
                         div()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_MCP_MONO))
+                            .text_size(theme::code(theme::TEXT_MCP_MONO))
                             .text_color(color(theme::MUTED))
                             .child(format!(
                                 "{} \u{b7} {}",
@@ -1260,7 +1260,7 @@ impl Shell {
                             .py(size(theme::SPACE_6))
                             .rounded(size(theme::RADIUS_BUTTON))
                             .bg(color(theme::MCP_ERROR_BACKGROUND))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::DANGER))
                             .child(e.clone())
                             .aria_label(e)
@@ -1295,7 +1295,7 @@ impl Shell {
                                     .id("mcp-tools-empty")
                                     .px(size(theme::SPACE_12))
                                     .py(size(theme::SPACE_10))
-                                    .text_size(size(theme::TEXT_SM))
+                                    .text_size(theme::text(theme::TEXT_SM))
                                     .text_color(color(theme::MUTED))
                                     .child(e)
                                     .aria_label(e)
@@ -1305,7 +1305,7 @@ impl Shell {
                     .child(
                         div()
                             .id("mcp-agents")
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(agents.clone())
                             .aria_label(agents)
@@ -1326,7 +1326,7 @@ impl Shell {
                             .rounded(size(theme::RADIUS_BUTTON))
                             .bg(color(theme::SUNKEN))
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::code(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .children(saved.lines().map(|l| div().child(l.to_owned())))
                             .aria_label(saved.clone())

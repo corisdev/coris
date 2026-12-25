@@ -111,7 +111,7 @@ fn agent_map(
             .child(
                 div()
                     .truncate()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(second),
             )
@@ -122,7 +122,7 @@ fn agent_map(
             .flex()
             .flex_col()
             .items_end()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(
                 div()
                     .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -223,7 +223,7 @@ fn agent_map(
                     .child(
                         div()
                             .flex_1()
-                            .text_size(size(theme::AGENT_MAP_TITLE))
+                            .text_size(theme::text(theme::AGENT_MAP_TITLE))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .child("Agent map"),
@@ -246,7 +246,7 @@ fn agent_map(
                     .id("agent-map-subtitle")
                     .px(size(theme::SPACE_14))
                     .pb(size(theme::SPACE_6))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(if n == 1 {
                         "Main agent and 1 subagent running".to_owned()
@@ -438,7 +438,7 @@ pub fn reopen_notice(info: &SessionInfo) -> Option<impl IntoElement + use<>> {
             .items_center()
             .gap(size(theme::SPACE_2))
             .text_center()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .child(codicon(Codicon::Dashboard, theme::TEXT_BASE, theme::SUBTLE))
             .child(first)
@@ -467,7 +467,7 @@ pub fn context_notice(
             .flex()
             .items_center()
             .gap(size(theme::SPACE_8))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(if fill >= 95 {
                 theme::DANGER
             } else {
@@ -591,7 +591,7 @@ pub fn attachments(
                 div()
                     .id("attachment-reason")
                     .aria_label(reason.clone())
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::WARNING))
                     .child(reason)
                     .test_support()
@@ -640,7 +640,7 @@ pub fn queue(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .when(!sending, |b| {
                             // Editing takes the row back into the composer.
                             b.cursor_pointer().on_click(cx.listener(
@@ -728,7 +728,7 @@ pub fn queue(
                     .flex()
                     .items_center()
                     .gap(size(theme::SPACE_8))
-                    .text_size(size(theme::TEXT_XS))
+                    .text_size(theme::text(theme::TEXT_XS))
                     .text_color(color(theme::SUBTLE))
                     .child(
                         div()
@@ -1146,7 +1146,7 @@ pub fn render(
             .rounded_full()
             .whitespace_nowrap()
             .bg(color(theme::fill(theme::AGENT)))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::ON_FILL))
             .aria_label("Remote Control")
             .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
@@ -1228,7 +1228,7 @@ pub fn render(
                         .pt(size(theme::SPACE_6))
                         .px(size(theme::SPACE_8))
                         .pb(size(theme::SPACE_8))
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::text(theme::TEXT_BASE))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(attach_control)
                         .children(commands_control)
@@ -1258,7 +1258,7 @@ pub fn render(
                             div()
                                 .id("composer-hint")
                                 .aria_label(hint)
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(hint)
                                 .test_support()
@@ -1404,7 +1404,7 @@ pub(crate) fn popup(id: &'static str, width: f32) -> gpui_kit::Stateful<gpui_kit
         .bg(color(theme::ELEVATED))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND))
 }
 
@@ -1441,7 +1441,7 @@ fn menu_row(
                 )
                 .children(hint.map(|hint| {
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(hint)
                 })),
@@ -1458,7 +1458,7 @@ fn menu_heading(text: &'static str) -> gpui_kit::Div {
     div()
         .px(size(theme::SPACE_12))
         .py(size(theme::SPACE_6))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text)
@@ -1473,7 +1473,7 @@ fn menu_footer(text: String) -> gpui_kit::Div {
         .items_center()
         .border_t_1()
         .border_color(color(theme::BORDER_STRONG))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(text)
 }
@@ -1625,7 +1625,7 @@ fn agent_menu(
                 )
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(if card.found {
                             theme::MUTED
                         } else {
@@ -1684,7 +1684,7 @@ fn mode_menu(info: &SessionInfo, cx: &mut Context<Shell>) -> gpui_kit::Div {
             .child(
                 div()
                     .flex_1()
-                    .text_size(size(theme::TEXT_XS))
+                    .text_size(theme::text(theme::TEXT_XS))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(theme::MUTED))
                     .child("MODE"),
@@ -1693,7 +1693,7 @@ fn mode_menu(info: &SessionInfo, cx: &mut Context<Shell>) -> gpui_kit::Div {
             .child(keycap("Tab"))
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child("to switch"),
             ),
@@ -1801,7 +1801,7 @@ pub(crate) fn commands_menu(
                     r.child(
                         div()
                             .truncate()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(command.description.clone()),
                     )
@@ -1828,7 +1828,7 @@ pub(crate) fn keycap(text: &'static str) -> gpui_kit::Div {
         .bg(color(theme::PANEL))
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .child(text)
 }
 
@@ -1844,7 +1844,7 @@ fn letter(text: String, token: u32) -> gpui_kit::Div {
         .rounded_full()
         .border(gpui_kit::px(theme::MODE_LETTER_BORDER))
         .border_color(color(token))
-        .text_size(size(theme::MODE_LETTER_TEXT))
+        .text_size(theme::text(theme::MODE_LETTER_TEXT))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }

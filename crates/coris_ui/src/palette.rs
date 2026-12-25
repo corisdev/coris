@@ -1575,7 +1575,7 @@ impl Palette {
             .rounded(size(theme::RADIUS_CHIP))
             .cursor_pointer()
             .whitespace_nowrap()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .text_color(color(theme::FOREGROUND))
             .when(highlighted, |this| this.bg(color(theme::SELECTED)))
             .when(!highlighted, |this| {
@@ -1600,7 +1600,7 @@ impl Palette {
         .child(
             div()
                 .font_family(Fonts::mono(cx))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::code(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(row.hint),
         )
@@ -1653,7 +1653,7 @@ impl Palette {
                 .id(ElementId::Name(format!("quick-pick-detail-{at}").into()))
                 .min_w_0()
                 .truncate()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .aria_label(row.detail.clone())
                 .child(row.detail)
@@ -1664,7 +1664,7 @@ impl Palette {
             div()
                 .id(ElementId::Name(format!("quick-pick-tag-{at}").into()))
                 .flex_shrink_0()
-                .text_size(size(theme::TEXT_BRANCH))
+                .text_size(theme::text(theme::TEXT_BRANCH))
                 .text_color(color(theme::MUTED))
                 .aria_label(tag)
                 .child(tag)
@@ -1721,7 +1721,7 @@ impl Palette {
                 .min_w_0()
                 .truncate()
                 .font_family(Fonts::mono(cx))
-                .text_size(size(theme::TEXT_BRANCH))
+                .text_size(theme::code(theme::TEXT_BRANCH))
                 .text_color(color(theme::MUTED))
                 .aria_label(row.parent.clone())
                 .child(row.parent.clone())
@@ -1732,7 +1732,7 @@ impl Palette {
             div()
                 .id(ElementId::Name(format!("quick-pick-tag-{at}").into()))
                 .flex_shrink_0()
-                .text_size(size(theme::TEXT_BRANCH))
+                .text_size(theme::text(theme::TEXT_BRANCH))
                 .text_color(color(theme::MUTED))
                 .aria_label(tag)
                 .child(tag)
@@ -1845,7 +1845,7 @@ impl Palette {
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(detail),
         )
@@ -1881,7 +1881,7 @@ impl Palette {
                 .child(
                     div()
                         .id("mcp-add-step")
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(format!("Step {} of 4", add.step))
                         .aria_label(format!("Step {} of 4", add.step))
@@ -1923,7 +1923,7 @@ impl Palette {
                 .py(size(theme::SPACE_5))
                 .border_t_1()
                 .border_color(color(theme::BORDER))
-                .text_size(size(theme::TEXT_BRANCH))
+                .text_size(theme::text(theme::TEXT_BRANCH))
                 .text_color(color(theme::MUTED))
                 .children(add.hint().map(|hint| {
                     div()
@@ -2118,7 +2118,7 @@ impl Render for Palette {
             .rounded(size(theme::RADIUS_CARD))
             .shadow_lg()
             .overflow_hidden()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .capture_key_down(
                 cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     this.on_key(event, window, cx)
@@ -2152,7 +2152,7 @@ impl Render for Palette {
                                         Input::new(&self.query)
                                             .appearance(false)
                                             .px_0()
-                                            .text_size(size(theme::TEXT_BASE)),
+                                            .text_size(theme::text(theme::TEXT_BASE)),
                                     ),
                             )
                             .test_support(),
@@ -2163,7 +2163,7 @@ impl Render for Palette {
                     .id("mcp-add-error")
                     .px(size(theme::SPACE_14))
                     .pb(size(theme::SPACE_6))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .child(error.clone())
                     .aria_label(error)
@@ -2225,7 +2225,7 @@ impl Render for Palette {
                         .py(size(theme::SPACE_5))
                         .border_t_1()
                         .border_color(color(theme::BORDER))
-                        .text_size(size(theme::TEXT_BRANCH))
+                        .text_size(theme::text(theme::TEXT_BRANCH))
                         .text_color(color(theme::MUTED))
                         .child(self.footer_button(
                             "quick-pick-footer-files",

@@ -273,7 +273,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 .when(folded && !sessions.is_empty(), |b| {
                     b.child(
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(color(theme::MUTED))
                             .child(sessions.len().to_string()),
@@ -324,7 +324,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 div()
                     .px(size(theme::SPACE_12))
                     .py(size(theme::SPACE_4))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child("No sessions. Start one to work in this folder.")
                     .into_any_element(),
@@ -519,7 +519,7 @@ fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_4))
-                .text_size(size(theme::TEXT_XS))
+                .text_size(theme::text(theme::TEXT_XS))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color(theme::FOREGROUND))
                 .child(dot(theme::AGENT, theme::DOT_SIZE))
@@ -554,7 +554,7 @@ fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
                 .rounded_full()
                 .border_1()
                 .border_color(color(theme::APPROVAL_BORDER))
-                .text_size(size(theme::TEXT_XS))
+                .text_size(theme::text(theme::TEXT_XS))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color(theme::AGENT))
                 .cursor_pointer()
@@ -685,7 +685,7 @@ fn session_row(
                     .items_center()
                     .gap(size(theme::SPACE_7))
                     .cursor_pointer()
-                    .text_size(size(theme::SUBAGENT_RETURNED_TEXT))
+                    .text_size(theme::text(theme::SUBAGENT_RETURNED_TEXT))
                     .text_color(color(theme::FOREGROUND))
                     .child(crate::subagents::state_icon(agent.state))
                     .child(div().min_w_0().truncate().child(agent.line()))
@@ -780,7 +780,7 @@ fn failed_attempt_row(
                 )
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::DANGER))
                         .child("Failed"),
                 ),
@@ -791,9 +791,14 @@ fn failed_attempt_row(
                 .gap(size(theme::SPACE_4))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
-                .child(div().font_family(mono.clone()).child(failed.branch.clone()))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_SM))
+                        .child(failed.branch.clone()),
+                )
                 .child("\u{b7}")
                 .child(
                     div()
@@ -909,7 +914,7 @@ fn attempt_group_row(
                     .px(size(theme::SPACE_6))
                     .rounded(size(theme::RADIUS_ICON_BUTTON))
                     .cursor_pointer()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::PRIMARY))
                     .hover(|b| b.bg(color(theme::ELEVATED)))
                     .child("Compare")
@@ -938,7 +943,7 @@ fn tasks(session: &Row) -> Option<AnyElement> {
             .flex()
             .items_center()
             .gap(size(theme::SPACE_4))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .child(codicon(
                 Codicon::Terminal,
@@ -957,7 +962,7 @@ fn state(session: &Row) -> AnyElement {
     let text = |label: String, token: u32| {
         div()
             .flex_shrink_0()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(token))
             .child(label)
             .into_any_element()
@@ -987,7 +992,7 @@ fn state(session: &Row) -> AnyElement {
         return div()
             .id(row_id("session-attempt-state", &session.info.id))
             .flex_shrink_0()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(if *failed { theme::DANGER } else { theme::MUTED }))
             .aria_label(note.clone())
             .child(note.clone())
@@ -1004,7 +1009,7 @@ fn state(session: &Row) -> AnyElement {
             .flex()
             .items_center()
             .gap(size(theme::SPACE_5))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::FOREGROUND))
             .child(dot(theme::AGENT, theme::DOT_SIZE))
             .child(session.running_since.map(elapsed).unwrap_or_default())
@@ -1045,14 +1050,14 @@ fn draft_row(detail: String, shown: bool, cx: &mut Context<Shell>) -> AnyElement
                 )
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child("Draft"),
                 ),
         )
         .child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .truncate()
                 .child(detail),
@@ -1167,7 +1172,7 @@ fn done_row(
         )
         .child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::SUBTLE))
                 .truncate()
                 .child(format!(
@@ -1193,7 +1198,7 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
         .gap(size(theme::SPACE_4))
         .overflow_hidden()
         .whitespace_nowrap()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .when(session.info.attempt.is_none(), |row| {
             row.child(session.info.agent_name.clone()).child("\u{b7}")
@@ -1207,6 +1212,7 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
                     .min_w_0()
                     .truncate()
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_SM))
                     .child(branch.clone()),
             ),
         SessionWorkdir::Project(_) if session.info.run_mode == RunMode::Terminal => {
@@ -1302,7 +1308,7 @@ pub(crate) fn row_menu(
         .border_color(color(theme::BORDER_STRONG))
         .bg(color(theme::ELEVATED))
         .shadow_lg()
-        .text_size(size(theme::TEXT_SM));
+        .text_size(theme::text(theme::TEXT_SM));
     for (element, label, action) in items {
         let id = id.clone();
         menu = menu.child(

@@ -58,7 +58,7 @@ pub(crate) fn list(id: &'static str) -> Stateful<Div> {
         .bg(color(theme::ELEVATED))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND))
 }
 
@@ -99,7 +99,7 @@ fn row(
             div()
                 .flex_none()
                 .pl(size(theme::SPACE_16))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(keys.to_owned()),
         )

@@ -204,7 +204,7 @@ pub fn destructive_with(
                         div()
                             .mt(size(theme::SPACE_12))
                             .mb(size(theme::SPACE_6))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child("Type the branch name to confirm"),
                     )
@@ -732,7 +732,7 @@ pub fn agent_permission(d: AgentPermission, window: &mut Window, cx: &mut App) {
                     .border_color(color(theme::BORDER))
                     .bg(color(theme::SUNKEN))
                     .font_family(mono)
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::code(theme::TEXT_SM))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(text)
             }));
@@ -742,7 +742,7 @@ pub fn agent_permission(d: AgentPermission, window: &mut Window, cx: &mut App) {
             .id("dialog-open-session")
             .track_focus(&open_focus)
             .cursor_pointer()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::PRIMARY))
             .child("Open session")
             .on_click(move |_, window, cx| {
@@ -1145,7 +1145,7 @@ pub fn trust_mcp(d: TrustMcp, window: &mut Window, cx: &mut App) {
                         .border_color(color(theme::BORDER))
                         .bg(color(theme::SUNKEN))
                         .font_family(mono)
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(target.clone())
                         .aria_label(target.clone())
@@ -1160,7 +1160,7 @@ pub fn trust_mcp(d: TrustMcp, window: &mut Window, cx: &mut App) {
                 .id("dialog-open-config")
                 .track_focus(&config_focus)
                 .cursor_pointer()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::PRIMARY))
                 .child("Open config")
                 .on_click(move |_, window, cx| {
@@ -1386,6 +1386,7 @@ pub fn switch_refused(d: SwitchRefused, window: &mut Window, cx: &mut App) {
                 list = list.child(
                     div()
                         .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_BASE))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(file.clone()),
                 );
@@ -1508,7 +1509,7 @@ pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
                     .px(size(theme::SPACE_10))
                     .flex()
                     .items_center()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .when(is_open, |this| {
                         this.border_b_1().border_color(color(theme::BORDER))
                     })
@@ -1553,7 +1554,7 @@ pub fn failure(f: Failure, window: &mut Window, cx: &mut App) {
                         .px(size(theme::SPACE_10))
                         .py(size(theme::SPACE_8))
                         .font_family(Fonts::mono(cx))
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND))
                         .children(details.lines().map(|line| {
                             div()
@@ -1679,7 +1680,7 @@ pub fn add_tag(d: AddTag, window: &mut Window, cx: &mut App) {
                     .id("dialog-tag-error")
                     .aria_label(error.clone().unwrap_or_default())
                     .min_h(size(theme::TEXT_SM))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .children(error)
                     .test_support(),
@@ -1791,7 +1792,7 @@ pub fn rename_branch(d: RenameBranch, window: &mut Window, cx: &mut App) {
                     .id("dialog-branch-error")
                     .aria_label(error.clone().unwrap_or_default())
                     .min_h(size(theme::TEXT_SM))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .children(error)
                     .test_support(),
@@ -1934,7 +1935,7 @@ pub fn remote_form(d: RemoteForm, window: &mut Window, cx: &mut App) {
                     .gap(size(theme::SPACE_4))
                     .child(
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(label),
                     )
@@ -2012,6 +2013,7 @@ pub fn merge(d: Merge, window: &mut Window, cx: &mut App) {
                 .child(
                     div()
                         .font_family(Fonts::mono(cx))
+                        .text_size(theme::code(theme::TEXT_BASE))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child(summary.clone()),
                 )
@@ -2301,7 +2303,7 @@ pub fn restore_checkpoint(d: RestoreCheckpoint, window: &mut Window, cx: &mut Ap
                         .p(size(theme::SPACE_8))
                         .rounded(size(theme::RADIUS_BUTTON))
                         .bg(color(theme::WARNING_TINT))
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::WARNING))
                         .child(codicon(Codicon::Warning, theme::ICON_SIZE_SMALL, theme::WARNING))
                         .child(if running {
@@ -2384,7 +2386,7 @@ pub fn approve_commands(
                         .rounded(size(theme::RADIUS_BUTTON))
                         .bg(color(theme::SUNKEN))
                         .font_family(mono)
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::code(theme::TEXT_SM))
                         .children(commands.iter().map(|c| div().child(c.clone())))
                         .test_support(),
                 );
@@ -2490,6 +2492,7 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
             let code = |text: &SharedString| {
                 div()
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_BASE))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(text.clone())
             };
@@ -2595,7 +2598,7 @@ fn file_list(files: &[RestoreFile], tint: u32, mono: &SharedString) -> AnyElemen
         .flex()
         .flex_wrap()
         .gap_x(size(theme::SPACE_6))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .children(files.iter().enumerate().map(|(i, f)| {
             div()
                 .flex()
@@ -2606,6 +2609,7 @@ fn file_list(files: &[RestoreFile], tint: u32, mono: &SharedString) -> AnyElemen
                 .child(
                     div()
                         .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(tint))
                         .child(f.path.clone()),
                 )
@@ -2678,7 +2682,7 @@ fn tick(
                 )
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(note),
                 ),
@@ -2797,7 +2801,7 @@ pub fn fork_session(d: ForkSession, window: &mut Window, cx: &mut App) {
                         div()
                             .w(size(64.))
                             .flex_shrink_0()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(label),
                     )
@@ -2824,7 +2828,7 @@ pub fn fork_session(d: ForkSession, window: &mut Window, cx: &mut App) {
                             theme::BORDER_STRONG
                         }))
                         .bg(color(if on { theme::ELEVATED } else { theme::SUNKEN }))
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(if on {
                             theme::FOREGROUND_BRIGHT
                         } else {
@@ -2859,7 +2863,7 @@ pub fn fork_session(d: ForkSession, window: &mut Window, cx: &mut App) {
                     div()
                         .id("dialog-fork-from")
                         .aria_label(from.clone())
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND))
                         .child(from.clone())
                         .test_support()
@@ -2880,7 +2884,7 @@ pub fn fork_session(d: ForkSession, window: &mut Window, cx: &mut App) {
                             div()
                                 .id("dialog-fork-branch-note")
                                 .aria_label(error.clone().unwrap_or_default())
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(if error.is_some() {
                                     theme::DANGER
                                 } else {
@@ -2966,11 +2970,12 @@ pub fn pull_request(
             .flex()
             .items_center()
             .gap(size(theme::SPACE_6))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(
                 div()
                     .id("pr-head")
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_SM))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(pr.form.head.clone())
                     .test_support(),
@@ -2989,6 +2994,7 @@ pub fn pull_request(
                     .border_color(color(theme::BORDER_STRONG))
                     .cursor_pointer()
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_SM))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(format!("{base_label} \u{25BE}"))
                     .on_click(move |_, _, cx| {
@@ -3017,7 +3023,7 @@ pub fn pull_request(
                         .py(size(theme::SPACE_4))
                         .cursor_pointer()
                         .font_family(mono.clone())
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::code(theme::TEXT_SM))
                         .hover(|s| s.bg(color(theme::ELEVATED)))
                         .when(*base == pr.form.base, |this| {
                             this.text_color(color(theme::FOREGROUND_BRIGHT))
@@ -3032,7 +3038,7 @@ pub fn pull_request(
         let note = pr.note.clone().map(|note| {
             div()
                 .id("pr-note")
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::SUBTLE))
                 .child(note)
                 .test_support()
@@ -3212,7 +3218,7 @@ fn check_box(flag: &Rc<Cell<bool>>, focus: &FocusHandle) -> AnyElement {
         .items_center()
         .gap(size(theme::SPACE_8))
         .cursor_pointer()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(
             div()
@@ -3292,7 +3298,7 @@ fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
                 .id("dialog-box")
                 .flex()
                 .flex_col()
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::text(theme::TEXT_BASE))
                 .text_color(color(theme::FOREGROUND))
                 .child(
                     div()
@@ -3322,7 +3328,7 @@ fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
                                 .child(
                                     div()
                                         .mt(size(theme::SPACE_4))
-                                        .text_size(size(theme::TEXT_DIALOG_TITLE))
+                                        .text_size(theme::text(theme::TEXT_DIALOG_TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(color(theme::FOREGROUND_BRIGHT))
                                         .child(title),
@@ -3400,7 +3406,7 @@ fn button(id: &'static str, label: SharedString, fill: u32) -> Button {
         .border_color(color(theme::fill(fill)))
         .bg(color(theme::fill(fill)))
         .text_color(color(theme::ON_FILL))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
 }
 

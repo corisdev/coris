@@ -126,7 +126,7 @@ pub(crate) fn render(
         .bg(color(theme::ELEVATED))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND));
     let groups = ITEMS.iter().filter(|group| match group[0] {
         Item::CopyPath => has_path,
@@ -158,7 +158,7 @@ pub(crate) fn render(
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(keys),
                     )

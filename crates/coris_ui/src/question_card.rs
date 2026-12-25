@@ -127,7 +127,7 @@ pub fn question_element(
                 .rounded(size(theme::RADIUS_CHIP))
                 .border_1()
                 .cursor_pointer()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .border_color(color(if on {
                     theme::PRIMARY
                 } else {
@@ -179,7 +179,7 @@ pub fn question_element(
                         .rounded(size(theme::RADIUS_CHIP))
                         .bg(color(theme::SUNKEN))
                         .text_color(color(theme::MUTED))
-                        .text_size(size(theme::TEXT_XS))
+                        .text_size(theme::text(theme::TEXT_XS))
                         .child(format!("{}", n + 1)),
                 )
                 .child(
@@ -197,7 +197,7 @@ pub fn question_element(
                                 .when(option.recommended, |d| {
                                     d.child(
                                         div()
-                                            .text_size(size(theme::TEXT_XS))
+                                            .text_size(theme::text(theme::TEXT_XS))
                                             .text_color(color(theme::PRIMARY))
                                             .child("Recommended"),
                                     )
@@ -205,7 +205,7 @@ pub fn question_element(
                         )
                         .children(option.description.clone().map(|text| {
                             div()
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(text)
                         })),
@@ -246,7 +246,7 @@ pub fn question_element(
             .rounded(size(theme::RADIUS_BUTTON))
             .border_1()
             .cursor_pointer()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .font_weight(FontWeight::MEDIUM)
             .when(primary, |b| {
                 b.bg(color(theme::fill(theme::PRIMARY)))
@@ -261,7 +261,7 @@ pub fn question_element(
             .child(label.to_owned())
             .child(
                 div()
-                    .text_size(size(theme::TEXT_XS))
+                    .text_size(theme::text(theme::TEXT_XS))
                     .opacity(0.7)
                     .child(hint.to_owned()),
             )
@@ -351,7 +351,7 @@ pub fn question_element(
                         .when(q.several, |d| {
                             d.child(
                                 div()
-                                    .text_size(size(theme::TEXT_SM))
+                                    .text_size(theme::text(theme::TEXT_SM))
                                     .text_color(color(theme::MUTED))
                                     .child("Choose any"),
                             )
@@ -380,7 +380,7 @@ pub fn question_element(
                                 .rounded(size(theme::RADIUS_BUTTON))
                                 .bg(color(theme::SUNKEN))
                                 .font_family(mono.clone())
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::code(theme::TEXT_SM))
                                 .child(SharedString::from(text))
                                 .test_support()
                         })),
@@ -405,7 +405,7 @@ pub fn question_element(
                             div()
                                 .flex()
                                 .gap(size(theme::SPACE_8))
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(format!("{} of {count}", current + 1))
                                 .child(note),
@@ -527,7 +527,7 @@ fn folded(ix: usize, request: &QuestionRequest) -> gpui_kit::Stateful<gpui_kit::
             .flex()
             .flex_col()
             .gap(size(theme::SPACE_4))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .child(title)
             .children(lines.into_iter().map(|l| {
@@ -558,7 +558,7 @@ fn action(
         .gap(size(theme::SPACE_6))
         .rounded(size(theme::RADIUS_BUTTON))
         .border_1()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
         .when(on, |b| b.cursor_pointer())
         .when(!on, |b| b.opacity(0.4))
@@ -575,7 +575,7 @@ fn action(
         .child(label.to_owned())
         .child(
             div()
-                .text_size(size(theme::TEXT_XS))
+                .text_size(theme::text(theme::TEXT_XS))
                 .opacity(0.7)
                 .child(hint.to_owned()),
         )
@@ -623,7 +623,7 @@ fn server_card(
     if signs_in.is_some() {
         body = body.child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(
                     "Its tools stay off in this session until you do. \
@@ -638,7 +638,7 @@ fn server_card(
             for field in fields {
                 let mut row = div().flex().flex_col().gap(size(theme::SPACE_4)).child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(format!(
                             "{}{}",
@@ -649,7 +649,7 @@ fn server_card(
                 if let Some(text) = &field.description {
                     row = row.child(
                         div()
-                            .text_size(size(theme::TEXT_XS))
+                            .text_size(theme::text(theme::TEXT_XS))
                             .text_color(color(theme::SUBTLE))
                             .child(text.clone()),
                     );
@@ -736,7 +736,7 @@ fn server_card(
                             .id(ElementId::Name(
                                 format!("form-error-{ix}-{}", field.key).into(),
                             ))
-                            .text_size(size(theme::TEXT_XS))
+                            .text_size(theme::text(theme::TEXT_XS))
                             .text_color(color(theme::DANGER))
                             .child(why.clone())
                             .test_support(),
@@ -766,7 +766,7 @@ fn server_card(
                     .rounded(size(theme::RADIUS_BUTTON))
                     .bg(color(theme::SUNKEN))
                     .font_family("monospace")
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::code(theme::TEXT_SM))
                     .child(url.clone())
                     .test_support(),
             );

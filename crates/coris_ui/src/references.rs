@@ -484,7 +484,7 @@ impl ReferencesPanel {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(dir),
                     )
@@ -554,7 +554,7 @@ impl ReferencesPanel {
                     .pt(size(theme::SPACE_2))
                     .px(size(theme::SPACE_12))
                     .pb(size(theme::SPACE_6))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .line_height(size(theme::REFERENCES_LINE_HEIGHT))
                     .text_color(color(theme::MUTED))
                     .child(
@@ -569,6 +569,7 @@ impl ReferencesPanel {
                                     .min_w_0()
                                     .truncate()
                                     .font_family(mono)
+                                    .text_size(theme::code(theme::TEXT_SM))
                                     .text_color(color(theme::FOREGROUND_BRIGHT))
                                     .child(name.clone()),
                             )
@@ -657,7 +658,7 @@ impl ReferencesPanel {
                     .flex_shrink_0()
                     .px(size(theme::SPACE_12))
                     .pb(size(theme::SPACE_6))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(
                         div()
@@ -813,7 +814,7 @@ impl ReferencesPanel {
                 div()
                     .flex_shrink_0()
                     .font_family(mono)
-                    .text_size(size(theme::TEXT_REFERENCE_NAME))
+                    .text_size(theme::code(theme::TEXT_REFERENCE_NAME))
                     .text_color(color(match again {
                         true => theme::MUTED,
                         false => theme::FOREGROUND_BRIGHT,
@@ -825,7 +826,7 @@ impl ReferencesPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(match again {
                         true => "again".to_owned(),
@@ -835,7 +836,7 @@ impl ReferencesPanel {
             .children(letter.map(|(letter, kind)| {
                 div()
                     .flex_shrink_0()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(kind_color(kind)))
                     .child(letter.to_string())
             }))
@@ -876,7 +877,7 @@ impl ReferencesPanel {
                     .pt(size(theme::SPACE_2))
                     .px(size(theme::SPACE_12))
                     .pb(size(theme::SPACE_8))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .line_height(size(theme::REFERENCES_LINE_HEIGHT))
                     .text_color(color(theme::MUTED))
                     .child("No results. Run an earlier search again:"),
@@ -907,7 +908,7 @@ impl ReferencesPanel {
                         div()
                             .flex_shrink_0()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_REFERENCE_NAME))
+                            .text_size(theme::code(theme::TEXT_REFERENCE_NAME))
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .child(asked.name.clone()),
                     )
@@ -915,7 +916,7 @@ impl ReferencesPanel {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(format!("{file}:{}", asked.line + 1)),
                     )

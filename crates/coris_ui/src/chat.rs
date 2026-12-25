@@ -177,7 +177,7 @@ fn tab_bar(
         .bg(color(theme::PANEL))
         .border_b_1()
         .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_TAB))
+        .text_size(theme::text(theme::TEXT_TAB))
         .map(|bar| crate::groups_view::bar_drop(bar, ix, cx))
         .when(main, |bar| {
             bar.child(
@@ -443,7 +443,7 @@ fn file_tab(
                         div()
                             .id(ElementId::Name(format!("tab-status-{}", id.0).into()))
                             .aria_label(letter.clone())
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(crate::git_panel::kind_color(kind)))
                             .child(letter)
                             .test_support(),
@@ -1048,6 +1048,7 @@ fn chat_view(
         chips = chips.child(
             chip()
                 .font_family(mono.clone())
+                .text_size(theme::code(theme::TEXT_XS))
                 .child(worktree_icon("chat-worktree"))
                 .child(branch.to_owned()),
         );
@@ -1657,7 +1658,7 @@ fn chat_view(
                             .id("chat-title")
                             .min_w_0()
                             .truncate()
-                            .text_size(size(theme::TEXT_TITLE))
+                            .text_size(theme::text(theme::TEXT_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(info.title.clone())
                             .test_support(),
@@ -1926,7 +1927,7 @@ fn side_header(
                 .id("side-chat-intro")
                 .px(size(theme::SPACE_12))
                 .pt(size(theme::SPACE_12))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .aria_label(intro.clone())
                 .child(intro)
@@ -2296,7 +2297,7 @@ fn status_line(
                 .items_center()
                 .gap(size(theme::SPACE_8))
                 .whitespace_nowrap()
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::text(theme::TEXT_BASE))
                 .text_color(color(theme::MUTED))
                 .child(
                     div()
@@ -2359,7 +2360,7 @@ fn servers_notice(
             .flex_wrap()
             .items_center()
             .gap(size(theme::SPACE_8))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .child("Servers changed:")
             .children(
@@ -2371,6 +2372,7 @@ fn servers_notice(
                         div()
                             .id(eid("servers-changed-name", i))
                             .font_family(Fonts::mono(cx))
+                            .text_size(theme::code(theme::TEXT_SM))
                             .text_color(color(tint))
                             .child(text.clone())
                             .aria_label(text)
@@ -2422,7 +2424,7 @@ fn notice_box(id: &'static str, border: u32) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .border_color(color(border))
 }
 
@@ -2627,7 +2629,7 @@ fn entry_element(
                     b.child(
                         div()
                             .id(eid("sending", ix))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::SUBTLE))
                             .child("Sending\u{2026}")
                             .test_support(),
@@ -2638,7 +2640,7 @@ fn entry_element(
                         div()
                             .flex()
                             .gap(size(theme::SPACE_12))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .child(
                                 div()
                                     .id(eid("not-sent", ix))
@@ -2726,7 +2728,7 @@ fn entry_element(
                         .items_center()
                         .gap(size(theme::SPACE_6))
                         .cursor_pointer()
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::text(theme::TEXT_BASE))
                         .text_color(color(theme::MUTED))
                         .child(format!("Thought for {secs}s"))
                         .child(chevron(item.expanded))
@@ -2758,7 +2760,7 @@ fn entry_element(
                 .border_1()
                 .border_color(color(theme::BORDER_STRONG))
                 .rounded(size(theme::RADIUS_CARD))
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::text(theme::TEXT_BASE))
                 .line_height(size(theme::TIMELINE_LINE_HEIGHT));
             for (n, p) in items.iter().enumerate() {
                 let done = p.status == PlanStatus::Done;
@@ -2793,7 +2795,7 @@ fn entry_element(
                                 .when(done, |b| {
                                     b.bg(color(theme::fill(theme::SUCCESS)))
                                         .text_color(color(theme::ON_FILL))
-                                        .text_size(size(theme::TEXT_PLAN_TICK))
+                                        .text_size(theme::text(theme::TEXT_PLAN_TICK))
                                         .font_weight(FontWeight::BOLD)
                                         .child("\u{2713}")
                                 }),
@@ -2883,7 +2885,7 @@ fn entry_element(
                 .flex()
                 .justify_end()
                 .gap(size(theme::SPACE_6))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::SUBTLE))
                 .child(
                     div()
@@ -2988,7 +2990,7 @@ fn turn_header(
         .gap(size(theme::SPACE_6))
         .min_h(size(theme::TIMELINE_LINE_HEIGHT))
         .cursor_pointer()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::MUTED))
         .child(text)
         .child(chevron(!header.folded))
@@ -3160,7 +3162,7 @@ fn selection_overlay(
         .border_color(color(theme::BORDER_STRONG))
         .rounded(size(theme::RADIUS_CARD))
         .shadow_lg()
-        .text_size(size(theme::TEXT_BASE));
+        .text_size(theme::text(theme::TEXT_BASE));
     // An agent reply's selection can be asked about beside the session.
     if menu.quotable && side_offered {
         let (sid, text) = (sid.clone(), menu.text.clone());
@@ -3324,7 +3326,7 @@ fn toolbar(
                         .flex()
                         .items_center()
                         .gap(size(theme::SPACE_4))
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::SUBTLE))
                         .when(checkpoint.is_some(), |b| {
                             b.child(codicon(
@@ -3459,7 +3461,7 @@ fn text_button(id: ElementId, label: &'static str, primary: bool) -> Stateful<Di
         .flex()
         .items_center()
         .rounded(size(theme::RADIUS_ICON_BUTTON))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
         .when(primary, |b| {
             b.bg(color(theme::fill(theme::PRIMARY)))
@@ -3499,7 +3501,7 @@ fn inline_editor(
             .items_center()
             .gap(size(theme::SPACE_6))
             .cursor_pointer()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .child(
                 div()
@@ -3579,7 +3581,7 @@ fn inline_editor(
         .children(hint.map(|hint| {
             div()
                 .id(eid("edit-hint", ix))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::SUBTLE))
                 .child(hint)
                 .test_support()
@@ -3592,7 +3594,7 @@ fn inline_editor(
                 .child(
                     div()
                         .flex_1()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::SUBTLE))
                         .children(later.map(|later| {
                             div().id(eid("edit-later", ix)).child(later).test_support()
@@ -3637,7 +3639,7 @@ fn restore_element(
         .flex()
         .items_center()
         .gap(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::SUBTLE))
         .child(rule())
         .child(
@@ -3723,7 +3725,7 @@ fn restore_element(
                             .items_center()
                             .gap(size(theme::SPACE_4))
                             .cursor_pointer()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(codicon(
                                 if open {
@@ -3743,7 +3745,7 @@ fn restore_element(
                     .when(restore.code.is_some() && !item.side, |b| {
                         b.child(
                             link(eid("attempt-fork", ix), "Fork it")
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .on_click(act(shell, move |this, window, cx| {
                                     this.fork_from(
                                         &fork_sid,
@@ -3904,7 +3906,7 @@ fn self_started_element(ix: usize, reason: Option<&str>) -> AnyElement {
         .flex()
         .items_center()
         .gap(size(theme::SPACE_10))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(rule())
         .child(
@@ -3955,7 +3957,7 @@ fn compaction_element(
         .flex()
         .items_center()
         .gap(size(theme::SPACE_8))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(div().flex_1().h(size(1.)).bg(color(theme::BORDER_STRONG)))
         .child(text)
@@ -4018,7 +4020,7 @@ fn group_line(
         .gap(size(theme::SPACE_6))
         .whitespace_nowrap()
         .cursor_pointer()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .on_click(act(shell, move |this, _, cx| {
             this.toggle_group(&sid, ix, cx)
@@ -4027,14 +4029,21 @@ fn group_line(
         Some(running) => {
             line = line
                 .child(running.kind.verb_ing())
-                .child(div().min_w_0().truncate().font_family(mono.clone()).child({
-                    let target = tool_target(running, &item.workdir);
-                    if target.ends_with('\u{2026}') {
-                        target
-                    } else {
-                        target + "\u{2026}"
-                    }
-                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_BASE))
+                        .child({
+                            let target = tool_target(running, &item.workdir);
+                            if target.ends_with('\u{2026}') {
+                                target
+                            } else {
+                                target + "\u{2026}"
+                            }
+                        }),
+                )
                 .when(item.waiting, |l| {
                     l.child(
                         div()
@@ -4119,7 +4128,7 @@ fn tool_row(
         .gap(size(theme::SPACE_8))
         .rounded(size(theme::RADIUS_ICON_BUTTON))
         .whitespace_nowrap()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .when(has_body, |r| {
             r.cursor_pointer()
                 .hover(|r| r.bg(color(theme::ELEVATED)))
@@ -4142,6 +4151,7 @@ fn tool_row(
                 .min_w_0()
                 .truncate()
                 .font_family(mono.clone())
+                .text_size(theme::code(theme::TEXT_BASE))
                 .text_color(color(theme::MUTED))
                 .child(tool_target(call, &item.workdir)),
         )
@@ -4190,7 +4200,7 @@ fn tool_row(
             .rounded(size(theme::RADIUS_BUTTON))
             .bg(color(theme::SUNKEN))
             .font_family(mono.clone())
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::code(theme::TEXT_SM))
             .line_height(size(theme::TIMELINE_CODE_LINE_HEIGHT))
     };
     let code_line = |text: String, token: u32, bg: Option<u32>| {
@@ -4310,7 +4320,7 @@ fn permission_element(
             .rounded(size(theme::RADIUS_BUTTON))
             .border_1()
             .cursor_pointer()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .font_weight(FontWeight::MEDIUM)
             .child(
                 div()
@@ -4321,7 +4331,7 @@ fn permission_element(
                     .rounded(size(theme::RADIUS_CHIP))
                     .bg(color(theme::SUNKEN))
                     .text_color(color(theme::MUTED))
-                    .text_size(size(theme::TEXT_XS))
+                    .text_size(theme::text(theme::TEXT_XS))
                     .child(format!("{}", n + 1)),
             )
             .child(option.label.clone())
@@ -4394,7 +4404,7 @@ fn permission_element(
                         .rounded(size(theme::RADIUS_BUTTON))
                         .bg(color(theme::SUNKEN))
                         .font_family(mono.clone())
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::code(theme::TEXT_BASE))
                         .child(text)
                 }))
                 .child(buttons)
@@ -4606,7 +4616,7 @@ fn summary_element(
         .px(size(theme::SPACE_14))
         .rounded(size(theme::RADIUS_CARD))
         .bg(color(theme::ELEVATED))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .child(
             div()
                 .id("changes-count")

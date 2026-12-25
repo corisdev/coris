@@ -90,7 +90,7 @@ pub(crate) fn width_label(shell: &Shell, side: Side, cx: &Context<Shell>) -> Opt
         .border_1()
         .border_color(color(theme::BORDER_STRONG))
         .bg(color(theme::ELEVATED))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::code(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .font_family(crate::widgets::Fonts::mono(cx))
         .child(format!("{} px", shell.panel_width(side).round()))

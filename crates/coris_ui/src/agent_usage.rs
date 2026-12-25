@@ -215,7 +215,7 @@ pub fn section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     .map(|r| match (row.installed, row.tightest) {
                         (false, _) => r.child(
                             div()
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::SUBTLE))
                                 .child("Not installed"),
                         ),
@@ -226,7 +226,7 @@ pub fn section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                                     .w(size(theme::AGENTS_PERCENT_WIDTH))
                                     .flex()
                                     .justify_end()
-                                    .text_size(size(theme::TEXT_SM))
+                                    .text_size(theme::text(theme::TEXT_SM))
                                     .text_color(color(if percent >= 70 {
                                         meter_color(percent)
                                     } else {
@@ -388,7 +388,7 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
                 )
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child("Usage appears here once the agent is installed and signed in."),
                 )
@@ -453,7 +453,7 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
                             )
                             .child(
                                 div()
-                                    .text_size(size(theme::TEXT_SM))
+                                    .text_size(theme::text(theme::TEXT_SM))
                                     .text_color(color(theme::MUTED))
                                     .child("used"),
                             ),
@@ -462,7 +462,7 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
                     .when_some(reset, |r, at| {
                         r.child(
                             div()
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(resets_in(now, at)),
                         )
@@ -482,7 +482,7 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
             .child(div().flex_1().child(name))
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(note),
             )
@@ -549,7 +549,7 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
             .pb(size(theme::SPACE_10))
             .border_t_1()
             .border_color(color(theme::BORDER_STRONG))
-            .text_size(size(theme::TEXT_XS))
+            .text_size(theme::text(theme::TEXT_XS))
             .text_color(color(theme::MUTED))
             .child(foot)
             .test_support(),
@@ -575,7 +575,7 @@ fn frame(tabs: Div, body: Div) -> AnyElement {
         .rounded(size(theme::RADIUS_POPOVER))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND))
         .child(tabs)
         .child(body)

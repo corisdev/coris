@@ -230,7 +230,7 @@ pub(crate) fn section_head(title: &'static str, description: &'static str) -> im
         .child(
             div()
                 .mb(size(theme::SPACE_6))
-                .text_size(size(theme::SETTINGS_HEADING_SIZE))
+                .text_size(theme::text(theme::SETTINGS_HEADING_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child(title),
@@ -296,7 +296,7 @@ impl Shell {
                 .border_1()
                 .border_color(color(theme::BORDER_STRONG))
                 .bg(color(theme::ELEVATED))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .cursor_pointer()
@@ -369,7 +369,7 @@ impl Shell {
                         .bg(color(theme::ELEVATED))
                         .shadow_lg()
                         .occlude()
-                        .text_size(size(theme::TEXT_BASE))
+                        .text_size(theme::text(theme::TEXT_BASE))
                         .children(options.into_iter().map(|(name, id)| {
                             let checked = id == chosen;
                             let key = id.clone().unwrap_or_else(|| "default".into());
@@ -430,7 +430,7 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child("Writes commit messages and pull requests. Runs read only."),
                     ),
@@ -469,7 +469,7 @@ impl Shell {
                 )
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child("for newer adapters of Claude Code and Codex"),
                 )
@@ -477,7 +477,7 @@ impl Shell {
                     let text = format!("Could not check: {error}");
                     div()
                         .id("adapters-check-error")
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::DANGER))
                         .aria_label(text.clone())
                         .child(text)
@@ -551,7 +551,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(size(theme::SPACE_6))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(
                     div()
@@ -573,6 +573,7 @@ impl Shell {
                     div()
                         .id(ElementId::Name(format!("adapter-{id}-error").into()))
                         .font_family(Fonts::mono(cx))
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(theme::DANGER))
                         .aria_label(error.clone())
                         .child(error)
@@ -718,7 +719,7 @@ fn agent_row(entry: &AgentEntry, mono: gpui_kit::SharedString) -> gpui_kit::Stat
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .font_family(mono.clone())
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::code(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .aria_label(chat.clone())
                 .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
@@ -733,7 +734,7 @@ fn agent_row(entry: &AgentEntry, mono: gpui_kit::SharedString) -> gpui_kit::Stat
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .font_family(mono)
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::code(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(cli),
         )

@@ -890,6 +890,7 @@ fn stash_chip(name: &str, mono: &SharedString) -> impl IntoElement {
         .border_color(color(theme::STASH_LANE))
         .text_color(color(theme::STASH_LANE))
         .font_family(mono.clone())
+        .text_size(theme::code(theme::TEXT_XS))
         .child(codicon(Codicon::Archive, 11., theme::STASH_LANE))
         .child(name.to_owned())
         .test_support()
@@ -911,7 +912,7 @@ fn render_header(lanes_width: f32) -> impl IntoElement {
         .gap(size(theme::GRAPH_ROW_PADDING))
         .border_b_1()
         .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_GRAPH_HEADER))
+        .text_size(theme::text(theme::TEXT_GRAPH_HEADER))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(header_cell("Graph").w(size(lanes_width)))
@@ -989,7 +990,7 @@ fn render_row(
         .items_center()
         .gap(size(theme::GRAPH_ROW_PADDING))
         .cursor_pointer()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::FOREGROUND))
         .relative()
         .when(selected, |this| this.bg(color(theme::SELECTED)))
@@ -1057,6 +1058,7 @@ fn render_row(
                 .w(size(theme::GRAPH_COMMIT_WIDTH))
                 .flex_shrink_0()
                 .font_family(mono.clone())
+                .text_size(theme::code(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(row.commit.short_id.clone()),
         )
@@ -1136,6 +1138,7 @@ fn render_details(
                 .child(
                     div()
                         .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_BASE))
                         .child(row.commit.id.0.clone()),
                 ),
         )
@@ -1149,7 +1152,10 @@ fn render_details(
                         .text_color(color(theme::MUTED))
                         .child("none (root commit)")
                 } else {
-                    div().font_family(mono.clone()).child(parents.join(", "))
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_BASE))
+                        .child(parents.join(", "))
                 }),
         )
         .child(
@@ -1271,7 +1277,7 @@ fn render_details(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(dir),
                 )
@@ -1280,7 +1286,7 @@ fn render_details(
                 div()
                     .flex()
                     .gap(size(theme::SPACE_4))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child("(")
                     .child(
@@ -1383,7 +1389,7 @@ fn render_details(
         .border_t_1()
         .border_b_1()
         .border_color(color(theme::BORDER))
-        .text_size(size(theme::TEXT_TAB))
+        .text_size(theme::text(theme::TEXT_TAB))
         .text_color(color(theme::FOREGROUND))
         .child(
             div()
@@ -1570,7 +1576,7 @@ fn menu_frame(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
         .border_color(color(theme::BORDER_STRONG))
         .rounded(size(theme::RADIUS_CARD))
         .shadow_lg()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
 }
 
 fn menu_rule() -> impl IntoElement {
@@ -2331,7 +2337,7 @@ impl Shell {
                 .pr(size(theme::SPACE_10))
                 .border_b_1()
                 .border_color(color(theme::BORDER))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     match event.keystroke.key.as_str() {
                         "enter" => {
@@ -2528,7 +2534,7 @@ impl Shell {
                 .id(id)
                 .aria_label(aria)
                 .h(size(theme::DIFF_CHIP_HEIGHT))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .when(open == Some(menu), |this| {
                     this.border_color(color(theme::PRIMARY))
@@ -2563,7 +2569,7 @@ impl Shell {
             .pr(size(theme::SPACE_10))
             .border_b_1()
             .border_color(color(theme::BORDER))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(div().text_color(color(theme::MUTED)).child("Repo:"))
             .child(toolbar_chip(
                 "graph-repo",
@@ -2885,7 +2891,7 @@ impl Shell {
             .border_color(color(theme::BORDER_STRONG))
             .rounded(size(theme::RADIUS_CARD))
             .shadow_lg()
-            .text_size(size(theme::TEXT_TAB))
+            .text_size(theme::text(theme::TEXT_TAB))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => {
@@ -2925,7 +2931,7 @@ impl Shell {
                                 .appearance(false)
                                 .px_0()
                                 .h(size(theme::GRAPH_FILTER_HEIGHT - 4.))
-                                .text_size(size(theme::TEXT_TAB)),
+                                .text_size(theme::text(theme::TEXT_TAB)),
                         ),
                     )
                     .test_support(),
@@ -2938,7 +2944,7 @@ impl Shell {
                 .pt(size(theme::SPACE_8))
                 .pb(size(theme::SPACE_4))
                 .px(size(theme::SPACE_12))
-                .text_size(size(theme::TEXT_XS))
+                .text_size(theme::text(theme::TEXT_XS))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::MUTED))
                 .child(count)
@@ -2989,7 +2995,7 @@ impl Shell {
                         div()
                             .w(size(theme::SPACE_12))
                             .flex_shrink_0()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::SUCCESS))
                             .child(if check { "\u{2713}" } else { "" }),
                     )
@@ -2998,7 +3004,7 @@ impl Shell {
                         div()
                             .flex_shrink_0()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::code(theme::TEXT_SM))
                             .text_color(color(tint))
                             .child(name),
                     )
@@ -3013,7 +3019,7 @@ impl Shell {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(size(theme::TEXT_GRAPH_HINT))
+                            .text_size(theme::text(theme::TEXT_GRAPH_HINT))
                             .text_color(color(theme::MUTED))
                             .child(when),
                     )
@@ -3035,7 +3041,7 @@ impl Shell {
                     .px(size(theme::SPACE_12))
                     .pt(size(3.))
                     .pb(size(theme::SPACE_4))
-                    .text_size(size(theme::TEXT_GRAPH_HINT))
+                    .text_size(theme::text(theme::TEXT_GRAPH_HINT))
                     .line_height(gpui_kit::relative(1.45))
                     .text_color(color(theme::MUTED))
                     .child(spec.hint),

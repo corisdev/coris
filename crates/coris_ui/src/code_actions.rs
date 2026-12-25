@@ -352,13 +352,13 @@ pub(crate) fn row(title: SharedString, reason: Option<SharedString>) -> impl Int
         .flex_col()
         .justify_center()
         .overflow_hidden()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .when(reason.is_some(), |row| {
             row.py(size(theme::SPACE_4))
                 .text_color(color(theme::SUBTLE))
         })
         .child(div().text_ellipsis().child(title))
-        .children(reason.map(|r| div().text_size(size(theme::TEXT_SM)).child(r)))
+        .children(reason.map(|r| div().text_size(theme::text(theme::TEXT_SM)).child(r)))
 }
 
 fn heading(group: Group) -> &'static str {
@@ -375,7 +375,7 @@ fn caption(text: impl Into<SharedString>) -> PopupMenuItem {
         let text = text.clone();
         move |_, _| {
             div()
-                .text_size(size(theme::TEXT_XS))
+                .text_size(theme::text(theme::TEXT_XS))
                 .text_color(color(theme::MUTED))
                 .child(text.clone())
         }

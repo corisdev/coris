@@ -870,7 +870,7 @@ fn status_of(shown: Shown, dot: bool) -> Div {
         .flex()
         .items_center()
         .gap(size(theme::SPACE_6))
-        .text_size(size(theme::TEXT_TAB))
+        .text_size(theme::text(theme::TEXT_TAB))
         .text_color(color(if shown.token == theme::PRIMARY {
             theme::PRIMARY
         } else {
@@ -889,7 +889,7 @@ fn button(id: String, label: &str, primary: bool) -> Stateful<Div> {
         .items_center()
         .rounded(size(theme::RADIUS_BUTTON))
         .cursor_pointer()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .when(primary, |b| {
             b.bg(color(theme::PRIMARY)).text_color(color(theme::PANEL))
         })
@@ -908,7 +908,7 @@ fn heading(text: String, count: usize) -> Div {
         .px(size(theme::SPACE_14))
         .pt(size(theme::SPACE_8))
         .pb(size(theme::SPACE_2))
-        .text_size(size(theme::TEXT_TAB))
+        .text_size(theme::text(theme::TEXT_TAB))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .flex()
@@ -1090,7 +1090,7 @@ fn list_page(
                     div()
                         .flex_1()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(size(theme::TEXT_MESSAGE))
+                        .text_size(theme::text(theme::TEXT_MESSAGE))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .child("MCP servers"),
                 )
@@ -1101,7 +1101,7 @@ fn list_page(
                         .items_center()
                         .gap(size(theme::SPACE_4))
                         .mr(size(theme::SPACE_6))
-                        .text_size(size(theme::TEXT_TAB))
+                        .text_size(theme::text(theme::TEXT_TAB))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .cursor_pointer()
                         .child(codicon(Codicon::Add, 14., theme::FOREGROUND_BRIGHT))
@@ -1148,7 +1148,7 @@ fn list_page(
                     Input::new(&input)
                         .appearance(false)
                         .px_0()
-                        .text_size(size(theme::TEXT_TAB)),
+                        .text_size(theme::text(theme::TEXT_TAB)),
                 )
         }))
         .child(list)
@@ -1161,7 +1161,7 @@ fn list_page(
                 .py(size(9.))
                 .border_t_1()
                 .border_color(color(theme::BORDER_STRONG))
-                .text_size(size(theme::TEXT_TAB))
+                .text_size(theme::text(theme::TEXT_TAB))
                 .child(
                     div()
                         .id("mcp-footer")
@@ -1246,7 +1246,7 @@ fn server_page(
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(size(theme::TEXT_MESSAGE))
+                .text_size(theme::text(theme::TEXT_MESSAGE))
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child(SharedString::from(name.to_owned())),
         );
@@ -1279,7 +1279,7 @@ fn server_page(
         .flex()
         .items_center()
         .gap(size(theme::SPACE_6))
-        .text_size(size(theme::TEXT_TAB))
+        .text_size(theme::text(theme::TEXT_TAB))
         .text_color(color(theme::MUTED))
         .child(status_dot(&status))
         .child(div().text_color(color(status.token)).child(status.label))
@@ -1316,14 +1316,14 @@ fn server_page(
         .child(
             div()
                 .font_family(Fonts::mono(cx))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::code(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(what),
         );
     if let LiveSource::ClaudeCode(from) = server.source {
         body = body.child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .line_height(gpui_kit::relative(1.5))
                 .text_color(color(theme::MUTED))
                 .child(match from {
@@ -1334,7 +1334,7 @@ fn server_page(
     }
     let note = |text: SharedString| {
         div()
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .line_height(gpui_kit::relative(1.5))
             .text_color(color(theme::MUTED))
             .child(text)
@@ -1384,7 +1384,7 @@ fn server_page(
                 };
                 body = body.child(
                     div()
-                        .text_size(size(theme::TEXT_XS))
+                        .text_size(theme::text(theme::TEXT_XS))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color(theme::MUTED))
                         .child(shown),
@@ -1393,6 +1393,7 @@ fn server_page(
                     server.tools.iter().map(|t| {
                         crate::widgets::chip()
                             .font_family(Fonts::mono(cx))
+                            .text_size(theme::code(theme::TEXT_XS))
                             .when(server.tools_off.contains(t), |c| {
                                 c.line_through().text_color(color(theme::SUBTLE))
                             })
@@ -1448,7 +1449,7 @@ fn server_page(
                         .rounded(size(theme::RADIUS_BUTTON))
                         .bg(color(theme::SUNKEN))
                         .font_family("monospace")
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::code(theme::TEXT_SM))
                         .child(SharedString::from(url))
                         .test_support(),
                 );
@@ -1492,7 +1493,7 @@ fn server_page(
                     .py(size(theme::SPACE_8))
                     .rounded(size(theme::RADIUS_BUTTON))
                     .bg(color(theme::PANEL))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child("Reconnecting in this session\u{2026} If it fails again, the error comes back here.")
                     .test_support(),
@@ -1506,7 +1507,7 @@ fn server_page(
                     .py(size(theme::SPACE_8))
                     .rounded(size(theme::RADIUS_BUTTON))
                     .bg(color(theme::MCP_ERROR_BACKGROUND))
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::DANGER))
                     .child(SharedString::from(
                         server
@@ -1602,7 +1603,7 @@ fn add_page(
         div()
             .w(size(theme::MCP_ADD_LABEL_WIDTH))
             .flex_none()
-            .text_size(size(theme::TEXT_MCP_ADD))
+            .text_size(theme::text(theme::TEXT_MCP_ADD))
             .text_color(color(theme::MUTED))
             .child(text)
     };
@@ -1628,7 +1629,7 @@ fn add_page(
             .bg(color(theme::SUNKEN))
             .text_color(color(theme::FOREGROUND_BRIGHT))
             .when_some(mono, |d, font| {
-                d.font_family(font).text_size(size(theme::TEXT_SM))
+                d.font_family(font).text_size(theme::code(theme::TEXT_SM))
             })
             .child(Input::new(input).appearance(false).px_0())
     };
@@ -1640,7 +1641,7 @@ fn add_page(
             .flex()
             .items_center()
             .cursor_pointer()
-            .text_size(size(theme::TEXT_MCP_ADD))
+            .text_size(theme::text(theme::TEXT_MCP_ADD))
             .when(left, |d| {
                 d.border_l_1().border_color(color(theme::BORDER_STRONG))
             })
@@ -1690,7 +1691,7 @@ fn add_page(
             div()
                 .flex_1()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(size(theme::TEXT_MESSAGE))
+                .text_size(theme::text(theme::TEXT_MESSAGE))
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child("Add server"),
         )
@@ -1738,7 +1739,7 @@ fn add_page(
             div()
                 .id("mcp-add-more")
                 .cursor_pointer()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::PRIMARY))
                 .child("npm, pip, Docker, registry\u{2026}")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1769,7 +1770,7 @@ fn add_page(
                     .border_color(color(theme::BORDER_STRONG))
                     .bg(color(theme::PANEL))
                     .cursor_pointer()
-                    .text_size(size(theme::TEXT_MCP_ADD))
+                    .text_size(theme::text(theme::TEXT_MCP_ADD))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(SharedString::from(
                         chosen.map(|p| p.label.clone()).unwrap_or_default(),
@@ -1780,7 +1781,7 @@ fn add_page(
             )
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(file),
             ),
@@ -1802,7 +1803,7 @@ fn add_page(
                     .rounded(size(theme::RADIUS_BUTTON))
                     .cursor_pointer()
                     .hover(|b| b.bg(color(theme::SELECTED)))
-                    .text_size(size(theme::TEXT_MCP_ADD))
+                    .text_size(theme::text(theme::TEXT_MCP_ADD))
                     .child(
                         div()
                             .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -1847,7 +1848,7 @@ fn add_page(
                         .id("mcp-add-error")
                         .px(size(theme::SPACE_14))
                         .pb(size(theme::SPACE_8))
-                        .text_size(size(theme::TEXT_MCP_ADD))
+                        .text_size(theme::text(theme::TEXT_MCP_ADD))
                         .text_color(color(theme::DANGER))
                         .aria_label(error.clone())
                         .child(SharedString::from(error))
@@ -1862,7 +1863,7 @@ fn add_page(
                     .py(size(theme::SPACE_8))
                     .rounded(size(theme::RADIUS_BUTTON))
                     .bg(color(theme::PANEL))
-                    .text_size(size(theme::TEXT_MCP_ADD))
+                    .text_size(theme::text(theme::TEXT_MCP_ADD))
                     .line_height(gpui_kit::relative(1.45))
                     .text_color(color(theme::MUTED))
                     .child(if http {
@@ -1883,7 +1884,7 @@ fn add_page(
                     .child(
                         div()
                             .flex_1()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child("Joins new sessions; reload this one to use it."),
                     )
@@ -2015,7 +2016,7 @@ fn slash_heading(text: &'static str) -> Div {
         .px(size(theme::SPACE_14))
         .pt(size(theme::SPACE_8))
         .pb(size(theme::SPACE_4))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text)
@@ -2201,7 +2202,7 @@ pub(crate) fn mcp_notice_card(
             .gap(size(theme::SPACE_6))
             .rounded(size(theme::RADIUS_BUTTON))
             .bg(color(theme::MCP_ERROR_BACKGROUND))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)

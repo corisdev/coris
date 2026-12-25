@@ -118,7 +118,7 @@ pub(crate) fn button(
             .bg(color(theme::ELEVATED))
             .shadow_lg()
             .occlude()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .text_color(color(theme::FOREGROUND));
         if let Some(input) = renaming {
             list = list.child(

@@ -193,7 +193,7 @@ impl Render for TaskPrompt {
             .rounded(size(theme::RADIUS_CARD))
             .shadow_lg()
             .overflow_hidden()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .capture_key_down(
                 cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     this.on_key(event, window, cx)
@@ -228,7 +228,7 @@ impl Render for TaskPrompt {
                                 Field::new(&self.field)
                                     .appearance(false)
                                     .px_0()
-                                    .text_size(size(theme::TEXT_BASE)),
+                                    .text_size(theme::text(theme::TEXT_BASE)),
                             )
                             .test_support(),
                     ),

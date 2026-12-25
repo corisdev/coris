@@ -167,7 +167,7 @@ fn entry_row(
         .gap(size(theme::SPACE_6))
         .pl(size(theme::SPACE_12))
         .pr(size(theme::SPACE_10))
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .whitespace_nowrap()
         .cursor_pointer()
         .when(selected, |this| this.bg(color(theme::SELECTED)))
@@ -191,7 +191,7 @@ fn entry_row(
                 .min_w_0()
                 .flex_shrink(100.)
                 .truncate()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(entry.detail(&shell.timeline.place.0)),
         )
@@ -199,7 +199,7 @@ fn entry_row(
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(relative_time(entry.at, now)),
         )
@@ -285,7 +285,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             .gap(size(theme::SPACE_6))
             .pl(size(theme::SPACE_12))
             .pr(size(theme::SPACE_10))
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .whitespace_nowrap()
             .child(codicon(Codicon::File, 13., theme::MUTED))
             .child(
@@ -298,7 +298,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(muted),
             )
@@ -324,7 +324,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 .id("timeline-empty")
                 .px(size(theme::SPACE_12))
                 .py(size(theme::SPACE_8))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(text)
                 .test_support()
@@ -340,7 +340,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 .flex()
                 .items_center()
                 .pl(size(theme::SPACE_12))
-                .text_size(size(theme::TEXT_BASE))
+                .text_size(theme::text(theme::TEXT_BASE))
                 .text_color(color(theme::PRIMARY))
                 .cursor_pointer()
                 .hover(|style| style.text_color(color(theme::LINK_HOVER)))
@@ -382,7 +382,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 .py(size(theme::SPACE_8))
                 .border_t_1()
                 .border_color(color(theme::BORDER))
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .line_height(px(theme::TEXT_SM * 1.45))
                 .text_color(color(theme::MUTED))
                 .aria_label(FOOTER)
@@ -446,7 +446,7 @@ pub(crate) fn menu_list(element_id: &'static str) -> Stateful<Div> {
         .bg(color(theme::ELEVATED))
         .shadow_lg()
         .occlude()
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::FOREGROUND))
 }
 

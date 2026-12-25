@@ -394,7 +394,7 @@ impl BranchPicker {
             .when_some(time, |this, time| {
                 this.child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(age(time, now)),
                 )
@@ -421,7 +421,7 @@ fn section(text: &'static str) -> impl IntoElement {
         .px(size(theme::SPACE_10))
         .flex()
         .items_center()
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
         .child(text)
 }
@@ -474,7 +474,7 @@ impl Render for BranchPicker {
             .rounded(size(theme::RADIUS_CARD))
             .shadow_lg()
             .overflow_hidden()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::code(theme::TEXT_BASE))
             .capture_key_down(
                 cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     this.on_key(event, window, cx)
@@ -488,7 +488,7 @@ impl Render for BranchPicker {
                         .px(size(theme::SPACE_10))
                         .flex()
                         .justify_center()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .aria_label(title.clone())
                         .child(div().min_w_0().truncate().child(title))
@@ -517,7 +517,7 @@ impl Render for BranchPicker {
                                 Input::new(&self.query)
                                     .appearance(false)
                                     .px_0()
-                                    .text_size(size(theme::TEXT_BASE)),
+                                    .text_size(theme::code(theme::TEXT_BASE)),
                             )
                             .test_support(),
                     )
@@ -526,7 +526,7 @@ impl Render for BranchPicker {
                             div()
                                 .id("branch-picker-error")
                                 .mt(size(theme::SPACE_6))
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::code(theme::TEXT_SM))
                                 .text_color(color(theme::DANGER))
                                 .child(error)
                                 .test_support(),
@@ -538,7 +538,7 @@ impl Render for BranchPicker {
                                 .id("branch-picker-hint")
                                 .mt(size(theme::SPACE_6))
                                 .px(size(theme::SPACE_2))
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::code(theme::TEXT_SM))
                                 .text_color(color(theme::FOREGROUND))
                                 .child(
                                     "Optional stash message (Press 'Enter' to confirm or \

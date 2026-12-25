@@ -1591,7 +1591,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(size(theme::SPACE_8))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .bg(color(theme::PANEL))
             .border_b_1()
             .border_color(color(theme::BORDER))
@@ -1600,13 +1600,14 @@ impl Shell {
                     .min_w_0()
                     .truncate()
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_SM))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(title),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(compared),
             )
@@ -1772,7 +1773,7 @@ fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoEleme
             .flex()
             .items_center()
             .gap(size(theme::SPACE_8))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
     };
     div()
@@ -1811,7 +1812,7 @@ pub(crate) fn row_base(mono: &SharedString) -> Div {
         .flex()
         .items_center()
         .font_family(mono.clone())
-        .text_size(size(theme::TEXT_BASE))
+        .text_size(theme::code(theme::TEXT_BASE))
         .whitespace_nowrap()
         .overflow_hidden()
 }
@@ -2060,7 +2061,7 @@ fn gap_row(
         .id(element_id(format!("diff-gap-{suffix}")))
         .bg(color(theme::PANEL))
         .text_color(color(theme::MUTED))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::code(theme::TEXT_SM))
         .cursor_pointer()
         .hover(|s| s.text_color(color(theme::FOREGROUND)));
     match mode {

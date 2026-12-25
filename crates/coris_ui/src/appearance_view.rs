@@ -113,7 +113,7 @@ const CODE: &[(&str, &str)] = {
 fn caption(text: &'static str) -> Div {
     div()
         .mb(size(theme::GENERAL_CAPTION_GAP))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text)
@@ -243,7 +243,7 @@ fn card(
                 .border_color(color(theme::BORDER))
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .line_height(size(16.))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .truncate()
@@ -251,7 +251,7 @@ fn card(
                 )
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_XS))
+                        .text_size(theme::text(theme::TEXT_XS))
                         .line_height(size(14.))
                         .text_color(color(theme::MUTED))
                         .truncate()
@@ -278,7 +278,7 @@ fn chip(theme: ColorTheme, on: bool, cx: &mut Context<Shell>) -> impl IntoElemen
         .items_center()
         .gap(size(theme::SPACE_7))
         .rounded(size(theme::RADIUS_BUTTON))
-        .text_size(size(theme::TEXT_SM))
+        .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(if on {
             theme::FOREGROUND_BRIGHT
         } else {
@@ -427,7 +427,7 @@ impl Shell {
                             )
                             .child(
                                 div()
-                                    .text_size(size(theme::TEXT_SM))
+                                    .text_size(theme::text(theme::TEXT_SM))
                                     .text_color(color(theme::MUTED))
                                     .child(if on { "On" } else { "Off" }),
                             )
@@ -445,7 +445,7 @@ impl Shell {
                     .child(
                         div()
                             .mt(size(theme::SPACE_2))
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .line_height(size(16.))
                             .text_color(color(theme::MUTED))
                             .truncate()
@@ -522,7 +522,7 @@ impl Shell {
                     .child(
                         div()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::code(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child("src/routes/orders.rs"),
                     ),
@@ -586,8 +586,14 @@ impl Shell {
                             .gap(size(theme::SPACE_12))
                             .border_t_1()
                             .bg(color(theme::PANEL))
-                            .text_size(size(theme::TEXT_SM))
-                            .child(div().flex_1().font_family(mono).child("agent/refund"))
+                            .text_size(theme::text(theme::TEXT_SM))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .font_family(mono)
+                                    .text_size(theme::code(theme::TEXT_SM))
+                                    .child("agent/refund"),
+                            )
                             .child(self.appearance.theme.name()),
                     )
                     .aria_label(self.appearance.theme.name())

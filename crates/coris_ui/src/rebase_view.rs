@@ -66,7 +66,7 @@ impl Render for DraggedRebaseRow {
             .border_1()
             .border_color(color(theme::PRIMARY))
             .text_color(color(theme::FOREGROUND_BRIGHT))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(self.label.clone())
     }
 }
@@ -589,7 +589,7 @@ fn notice(name: &str, glyph: Codicon, tint: u32, text: impl Into<SharedString>) 
         .rounded(size(theme::RADIUS_BUTTON))
         .bg(color(theme::REBASE_NOTICE))
         .text_color(color(theme::FOREGROUND_BRIGHT))
-        .text_size(size(theme::TEXT_TAB))
+        .text_size(theme::text(theme::TEXT_TAB))
         .child(codicon(glyph, theme::ICON_SIZE_SMALL, tint))
         .aria_label(text.clone())
         .child(div().min_w_0().child(text))
@@ -601,6 +601,7 @@ fn label_chip(name: &str, mono: &SharedString) -> impl IntoElement {
     chip()
         .h(size(theme::REBASE_LABEL_CHIP))
         .font_family(mono.clone())
+        .text_size(theme::code(theme::TEXT_XS))
         .border_color(color(theme::PRIMARY))
         .text_color(color(theme::PRIMARY))
         .child(name.to_owned())
@@ -640,14 +641,14 @@ fn button(
         base.bg(color(theme::fill(theme::SUCCESS)))
             .text_color(color(theme::ON_FILL))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(size(theme::TEXT_TAB))
+            .text_size(theme::text(theme::TEXT_TAB))
     } else {
         base.border_1()
             .border_color(color(theme::BORDER_STRONG))
             .bg(color(theme::ELEVATED))
             .text_color(color(theme::FOREGROUND_BRIGHT))
             .font_weight(FontWeight::MEDIUM)
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
     };
     if enabled {
         base.cursor_pointer()
@@ -694,6 +695,7 @@ impl RebaseScreen {
                 div()
                     .id("rebase-head")
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_BASE))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(head.unwrap_or_default())
                     .test_support(),
@@ -708,6 +710,7 @@ impl RebaseScreen {
                 div()
                     .id("rebase-onto")
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_BASE))
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child(onto.unwrap_or_default())
                     .test_support(),
@@ -740,7 +743,7 @@ impl RebaseScreen {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(size(theme::TEXT_TITLE))
+                    .text_size(theme::text(theme::TEXT_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .child("Interactive Rebase"),
@@ -759,7 +762,7 @@ impl RebaseScreen {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .aria_label(a.clone())
                     .child(a)
@@ -810,7 +813,7 @@ impl RebaseScreen {
                     div()
                         .id("rebase-reason")
                         .aria_label(reason.clone())
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(match progress.reason {
                             StopReason::Conflict | StopReason::Message(_) => theme::WARNING,
                             _ => theme::MUTED,
@@ -864,6 +867,7 @@ impl RebaseScreen {
             .border_color(color(theme::BORDER_STRONG))
             .bg(color(theme::ELEVATED))
             .font_family(mono.clone())
+            .text_size(theme::code(theme::TEXT_BASE))
             .text_color(color(tint))
             .aria_label(action.label())
             .child(action.label())
@@ -923,14 +927,14 @@ impl RebaseScreen {
             )
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(tint))
                     .child(action.note()),
             )
             .child(div().flex_1())
             .child(
                 div()
-                    .text_size(size(theme::TEXT_SM))
+                    .text_size(theme::text(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .child(age(commit.time)),
             )
@@ -938,6 +942,7 @@ impl RebaseScreen {
                 div()
                     .w(size(theme::REBASE_ID_WIDTH))
                     .font_family(mono.clone())
+                    .text_size(theme::code(theme::TEXT_BASE))
                     .text_color(color(theme::MUTED))
                     .child(commit.short_id.clone()),
             )
@@ -982,7 +987,7 @@ impl RebaseScreen {
                 .child(
                     div()
                         .pt(size(theme::SPACE_4))
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child("Message"),
                 )
@@ -999,7 +1004,7 @@ impl RebaseScreen {
                         .child(
                             Textarea::new(&field.input)
                                 .appearance(false)
-                                .text_size(size(theme::TEXT_TAB)),
+                                .text_size(theme::text(theme::TEXT_TAB)),
                         ),
                 )
                 .test_support()
@@ -1043,14 +1048,14 @@ impl RebaseScreen {
         }
         row.child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child("base, not changed"),
         )
         .child(div().flex_1())
         .child(
             div()
-                .text_size(size(theme::TEXT_SM))
+                .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child(age(plan.onto.time)),
         )
@@ -1058,6 +1063,7 @@ impl RebaseScreen {
             div()
                 .w(size(theme::REBASE_ID_WIDTH))
                 .font_family(mono.clone())
+                .text_size(theme::code(theme::TEXT_BASE))
                 .text_color(color(theme::MUTED))
                 .child(plan.onto.short_id.clone()),
         )
@@ -1143,6 +1149,7 @@ impl RebaseScreen {
                 .child(
                     div()
                         .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .underline()
                         .child(letter.to_owned()),
@@ -1157,7 +1164,7 @@ impl RebaseScreen {
                     .child(
                         div()
                             .font_family(mono.clone())
-                            .text_size(size(theme::TEXT_XS))
+                            .text_size(theme::code(theme::TEXT_XS))
                             .font_weight(FontWeight::NORMAL)
                             .opacity(0.75)
                             .child(crate::git_panel::COMMIT_HINT),
@@ -1187,7 +1194,7 @@ impl RebaseScreen {
             .border_t_1()
             .border_color(color(theme::BORDER))
             .bg(color(theme::PANEL))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .text_color(color(theme::MUTED))
             .whitespace_nowrap()
             .child(key("p", "ick"))
@@ -1203,6 +1210,7 @@ impl RebaseScreen {
                     .child(
                         div()
                             .font_family(mono.clone())
+                            .text_size(theme::code(theme::TEXT_SM))
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .child("alt \u{2191}\u{2193}"),
                     )
@@ -1236,7 +1244,7 @@ impl Render for RebaseScreen {
             .flex()
             .flex_col()
             .bg(color(theme::BACKGROUND))
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .child(self.header(&mono, cx))
             .children(self.stop_line(cx))
             .child(self.list(&mono, cx))

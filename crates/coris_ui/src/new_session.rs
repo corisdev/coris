@@ -1059,7 +1059,7 @@ fn two_line(
                 .child(name)
                 .child(
                     div()
-                        .text_size(size(theme::TEXT_SM))
+                        .text_size(theme::text(theme::TEXT_SM))
                         .text_color(color(theme::MUTED))
                         .child(sub),
                 ),
@@ -1071,7 +1071,7 @@ fn caption(text: &'static str) -> impl IntoElement {
         .px(size(theme::SPACE_12))
         .pt(size(theme::SPACE_6))
         .pb(size(theme::SPACE_2))
-        .text_size(size(theme::TEXT_XS))
+        .text_size(theme::text(theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text)
@@ -1098,7 +1098,7 @@ impl NewSession {
             .bg(color(theme::ELEVATED))
             .shadow_lg()
             .occlude()
-            .text_size(size(theme::TEXT_BASE));
+            .text_size(theme::text(theme::TEXT_BASE));
         let filter = |placeholder: &'static str| {
             div()
                 .id("draft-filter")
@@ -1136,7 +1136,7 @@ impl NewSession {
                                 .min_w_0()
                                 .truncate()
                                 .font_family(mono.clone())
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::code(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(crate::settings_view::short_path(&folder.root)),
                         )
@@ -1237,12 +1237,12 @@ impl NewSession {
                             div()
                                 .flex_1()
                                 .font_family(mono.clone())
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::code(theme::TEXT_SM))
                                 .child(name),
                         )
                         .child(
                             div()
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::MUTED))
                                 .child(tag),
                         )
@@ -1274,7 +1274,7 @@ impl NewSession {
                     .child(div().flex_1().child(card.name.clone()))
                     .child(
                         div()
-                            .text_size(size(theme::TEXT_SM))
+                            .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .child(tag),
                     )
@@ -1290,7 +1290,7 @@ impl NewSession {
                                 .id(ElementId::Name(
                                     format!("draft-agent-{}-update", card.id).into(),
                                 ))
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::text(theme::TEXT_SM))
                                 .text_color(color(theme::PRIMARY))
                                 .child("Update available")
                                 .test_support(),
@@ -1319,7 +1319,7 @@ impl NewSession {
                                 .id("agent-install-error")
                                 .px(size(theme::SPACE_12))
                                 .font_family(mono.clone())
-                                .text_size(size(theme::TEXT_SM))
+                                .text_size(theme::code(theme::TEXT_SM))
                                 .text_color(color(theme::DANGER))
                                 .child(output.clone())
                                 .test_support(),
@@ -1426,7 +1426,7 @@ impl Render for NewSession {
             .border_b_0()
             .border_color(color(theme::BORDER_STRONG))
             .rounded_t(size(theme::RADIUS_CARD))
-            .text_size(size(theme::TEXT_TAB))
+            .text_size(theme::text(theme::TEXT_TAB))
             .child(
                 pill("draft-folder", self.open == Some(Picker::Folder))
                     .child(codicon(
@@ -1648,7 +1648,7 @@ impl Render for NewSession {
                     .flex()
                     .items_center()
                     .gap(size(theme::SPACE_6))
-                    .text_size(size(theme::TEXT_TAB))
+                    .text_size(theme::text(theme::TEXT_TAB))
                     .whitespace_nowrap()
                     .child(
                         div()
@@ -1738,7 +1738,7 @@ impl Render for NewSession {
             .flex_col()
             .items_center()
             .gap(size(theme::SPACE_4))
-            .text_size(size(theme::TEXT_SM))
+            .text_size(theme::text(theme::TEXT_SM))
             .child(
                 div()
                     .id("new-session-summary")
@@ -1810,14 +1810,14 @@ impl Render for NewSession {
             .flex_col()
             .items_center()
             .px(size(theme::DRAFT_SIDE_PADDING))
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .text_color(color(theme::FOREGROUND))
             .child(div().flex_1())
             .child(
                 div()
                     .id("draft-heading")
                     .mb(size(theme::DRAFT_HEADING_GAP))
-                    .text_size(size(theme::DRAFT_HEADING_SIZE))
+                    .text_size(theme::text(theme::DRAFT_HEADING_SIZE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color(theme::FOREGROUND_BRIGHT))
                     .whitespace_nowrap()

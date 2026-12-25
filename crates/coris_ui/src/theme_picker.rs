@@ -211,7 +211,7 @@ impl Render for ThemePicker {
             .rounded(size(theme::RADIUS_CARD))
             .shadow_lg()
             .overflow_hidden()
-            .text_size(size(theme::TEXT_BASE))
+            .text_size(theme::text(theme::TEXT_BASE))
             .capture_key_down(
                 cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)),
             )
@@ -231,7 +231,7 @@ impl Render for ThemePicker {
                             Input::new(&self.query)
                                 .appearance(false)
                                 .px_0()
-                                .text_size(size(theme::TEXT_BASE)),
+                                .text_size(theme::text(theme::TEXT_BASE)),
                         )
                         .test_support(),
                 ),
