@@ -72,7 +72,8 @@
 - [X] T022 [P] `docs/ARCHITECTURE.md`: the Registry paragraph and the `coris_agent` row (versioned folders, one version kept, the registry check, the pin as minimum, `adapter_state`), and `semver` now also used by `coris_agent`; fix the comments on `CLAUDE_AGENT_ACP_VERSION` in `crates/coris_agent/src/lib.rs` and on `semver` in `Cargo.toml`
 - [X] T023 [P] Note in `specs/027-agent-sessions/spec.md` FR-002 and `specs/045-auto-update/spec.md` FR-002 that 061 changes them (spec Deviations)
 - [X] T024 Run the quality gates of `CLAUDE.md`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T025 Walk through `specs/061-adapter-updates/quickstart.md` with the real registry and record the result there, including whether the new adapter offers Opus 5.6
+- [X] T025 Walk through `specs/061-adapter-updates/quickstart.md` with the real registry and record the result there, including whether the new adapter offers Opus 5.6
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

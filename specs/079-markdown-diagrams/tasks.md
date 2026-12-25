@@ -94,7 +94,8 @@ preview again: the new name shows before saving.
 
 - [X] T030 Add the ignored release test `fifty_boxes` to `crates/coris_ui/src/diagrams/tests.rs` for SC-003, from the request to the picture, also with the longest time the UI thread was busy; the times in `specs/079-markdown-diagrams/quickstart.md`
 - [X] T031 [P] FR-014: `docs/ARCHITECTURE.md` (`merman` in the table of dependencies, `diagram` in the row of `coris_project`, how diagrams are drawn and kept, the release profile), and Out of scope in `specs/050-media-preview/spec.md`; in `README.md`, the planned "Diagrams" line moved to what Coris does
-- [ ] T032 Add the views `diagrams` and `diagrams=tab` to `crates/coris_ui/src/visual.rs` and the list in `crates/coris_ui/examples/shot.rs`, compare them with `coris/screens/Diagrams.dc.html`, cards 1 to 5, in the default theme and another one (Coris has no light theme), and walk through "By hand" of `specs/079-markdown-diagrams/quickstart.md`
+- [X] T032 Add the views `diagrams` and `diagrams=tab` to `crates/coris_ui/src/visual.rs` and the list in `crates/coris_ui/examples/shot.rs`, compare them with `coris/screens/Diagrams.dc.html`, cards 1 to 5, in the default theme and another one (Coris has no light theme), and walk through "By hand" of `specs/079-markdown-diagrams/quickstart.md`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T033 Measure SC-005 again on the finished feature, as in T002, and write it into `specs/079-markdown-diagrams/quickstart.md`. **Above 10 MB: stop and ask the user**
 - [X] T034 [P] Check that the licenses of the new crates in `Cargo.lock` allow shipping them in Coris (none under EPL-2.0), and write the result into `specs/079-markdown-diagrams/research.md`, R1
 - [X] T035 Full gates (SC-001): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; set the status in `specs/079-markdown-diagrams/spec.md`

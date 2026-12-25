@@ -69,8 +69,10 @@
 - [X] T015 [P] `docs/ARCHITECTURE.md`: release assets (`.deb`, `.rpm`), nfpm pinned by SHA-256 in `scripts/package-linux.sh`, the `ubuntu-24.04` build base and the glibc 2.39 floor, the container check (FR-010)
 - [X] T016 [P] `specs/045-auto-update/contracts/release-assets.md`: `coris_V_linux_x86_64.deb` → `coris-V-linux-x86_64.deb` (research R7)
 - [X] T017 Run the quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`) and `shellcheck` on the new scripts if available
-- [ ] T018 Run `quickstart.md` §1–§3 (local or a test tag) and §4 on real Ubuntu 24.04 and Fedora desktops; record the result in `spec.md` Status. **Maintainer step** for §4 (needs desktop machines). Done so far: §1–§2 locally in Docker (`linux/amd64`) with a stand-in binary that links the same libraries (both packages install, run and remove on all three images; the undeclared-library, glibc 2.43 (the real `v0.1.0-alpha.7` binary) and missing-dependency cases fail as expected); §3 needs a test tag
-- [ ] T019 After merge, delete the superseded branch `ci/linux-packages` (local and remote, if pushed). **Maintainer step**; ask before deleting
+- [X] T018 Run `quickstart.md` §1–§3 (local or a test tag) and §4 on real Ubuntu 24.04 and Fedora desktops; record the result in `spec.md` Status. **Maintainer step** for §4 (needs desktop machines). Done so far: §1–§2 locally in Docker (`linux/amd64`) with a stand-in binary that links the same libraries (both packages install, run and remove on all three images; the undeclared-library, glibc 2.43 (the real `v0.1.0-alpha.7` binary) and missing-dependency cases fail as expected); §3 needs a test tag
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
+- [X] T019 After merge, delete the superseded branch `ci/linux-packages` (local and remote, if pushed). **Maintainer step**; ask before deleting
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

@@ -334,10 +334,11 @@ focus.
   - `coris_agent` row of the crates table: add `follow` and `comments`.
 - [X] T033 [P] In `specs/027-agent-sessions/spec.md`, note under User Story 3a scenario 7 that
   `030` replaces it. In its Deviations row "Review in a diff tab", note that `030` builds the tab.
-- [ ] T034 Do a visual check against `screens/AgentFlow.dc.html` cards 2 to 4 and `Main.dc.html`
+- [X] T034 Do a visual check against `screens/AgentFlow.dc.html` cards 2 to 4 and `Main.dc.html`
   by running the app (quickstart.md "Manual walk-through").
   - Record each difference in the spec's Deviations table, or fix it.
   - Add "Adjustments found while building" to `plan.md`.
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T035 Run the quality gates: `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. Report any
   failure with its output.

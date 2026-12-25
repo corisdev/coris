@@ -53,7 +53,8 @@
 - [X] T019 [P] `docs/ARCHITECTURE.md`: the `git` CLI row gains clone; `coris_agent` holds bundled install guides; `coris_ui` has the welcome view
 - [X] T020 [P] `specs/009-welcome/spec.md`: Status, and the Deviations table (title-bar mark, research R3; install guide page without a design, research R7; agents are the registry's built-ins, research R8)
 - [X] T021 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T022 Run `cargo run -p coris_ui --features visual-test --example shot -- /tmp /tmp/welcome.png welcome` and compare with `Welcome.dc.html` within 1 px (SC-002); walk `specs/009-welcome/quickstart.md` in the app
+- [X] T022 Run `cargo run -p coris_ui --features visual-test --example shot -- /tmp /tmp/welcome.png welcome` and compare with `Welcome.dc.html` within 1 px (SC-002); walk `specs/009-welcome/quickstart.md` in the app
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

@@ -73,7 +73,8 @@
 - [X] T022 [P] `docs/ARCHITECTURE.md` Workspace section: several windows, one workspace each; the shared state connection; the `open_window` table; agent processes per window (research R3)
 - [X] T023 [P] Spec updates (plan.md "Spec updates"): `specs/001-app-shell/spec.md` Assumptions; `specs/035-menu-bar/spec.md` (New Window binding and owner, Close Window closes the focused window); `specs/009-welcome/spec.md` Deviations (the running chip shows real data); `specs/027-agent-sessions/spec.md` US5.6 (counts every window's sessions); `specs/036-multi-window/spec.md` Status
 - [X] T024 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T025 Walk `specs/036-multi-window/quickstart.md` on macOS and Linux (Dock reopen, the no-window menu bar, Linux quitting on the last close)
+- [X] T025 Walk `specs/036-multi-window/quickstart.md` on macOS and Linux (Dock reopen, the no-window menu bar, Linux quitting on the last close)
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

@@ -102,7 +102,8 @@ first; ↓ shows the next.
 - [X] T033 Create `crates/coris_lsp/tests/real_calls.rs`, ignored by default, for SC-004 as `quickstart.md` and R12 describe; run it with a real rust-analyzer, and write the result into `specs/078-peek-call-hierarchy/quickstart.md`
 - [X] T034 Add the ignored release test `five_mebibytes` to `crates/coris_ui/src/peek.rs` for SC-003, in a file and a diff; the times in `specs/078-peek-call-hierarchy/quickstart.md`
 - [X] T035 [P] FR-012: `docs/ARCHITECTURE.md` (callers, peek, lent files, a place in diffs), `specs/019-lsp/spec.md` (the References tab), `specs/021-source-control-review/spec.md` (the right-click menu), `specs/035-menu-bar/spec.md` with `specs/035-menu-bar/contracts/menus.md` (Go), `specs/075-lsp-code-edits/spec.md` (the group and the note), `specs/084-editor-context-menu/spec.md` (its items are built)
-- [ ] T036 Add the views `peek` and `calls` to `crates/coris_ui/src/visual.rs` and the list in `crates/coris_ui/examples/shot.rs`, compare them and the Quick Fix menu with `screens/PeekCalls.dc.html`, and walk through "By hand" of `quickstart.md`
+- [X] T036 Add the views `peek` and `calls` to `crates/coris_ui/src/visual.rs` and the list in `crates/coris_ui/examples/shot.rs`, compare them and the Quick Fix menu with `screens/PeekCalls.dc.html`, and walk through "By hand" of `quickstart.md`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T037 Full gates (SC-001): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; set the status in `specs/078-peek-call-hierarchy/spec.md`
 
 ## Dependencies

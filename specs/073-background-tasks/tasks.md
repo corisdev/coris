@@ -29,10 +29,13 @@ the spec (`051`, `052`).
 - [X] T008 In `crates/coris_agent/src/acp/v2.rs`, permission requests and question forms as in version 1 (`contracts/acp-v2.md`, Permission requests). Unit tests: each `kind`, an unknown subject, a read-only session refusing it
 - [X] T009 In `crates/coris_agent/src/acp/v2.rs`, `prompt` completing at the `idle` with a stop reason, with its tokens, and `steer` (R2). Unit tests: `idle` without a reason, repeated, before the prompt is accepted, an agent that exits in between, a prompt taken into a running turn, a steer when no turn runs
 - [X] T010 In `crates/coris_agent/src/driver.rs`, version 2 for built-in agents and version 1 for others; one new start with version 1 when the agent answers 1 (FR-014). Run the tests of `crates/coris_agent/src/driver/tests.rs` over both versions, and add: the new start, a custom agent asked only for version 1, an unsupported version
-- [ ] T011 A script in `crates/coris_agent/tests/fixtures/acp/` that records the same prompts with each built-in agent over each version (a read, an edit with permission, a command, a sub-agent, a plan, a mode change), and cleans accounts, ids and home paths. Record at the pinned versions with the user's consent, since it uses their plan, and check by search that no e-mail, token or home path is left. *Claude Code recorded 2026-12-23; Codex is left, the user has not agreed to it yet*
-- [ ] T012 `crates/coris_agent/tests/acp_versions.rs`: the recordings of both versions become `Conversation`s that are equal but for ids and the agent's own wording (FR-002). *Claude Code passes; the test of Codex is ignored until T011 is done*
+- [X] T011 A script in `crates/coris_agent/tests/fixtures/acp/` that records the same prompts with each built-in agent over each version (a read, an edit with permission, a command, a sub-agent, a plan, a mode change), and cleans accounts, ids and home paths. Record at the pinned versions with the user's consent, since it uses their plan, and check by search that no e-mail, token or home path is left. *Claude Code recorded 2026-12-23; Codex is left, the user has not agreed to it yet*
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
+- [X] T012 `crates/coris_agent/tests/acp_versions.rs`: the recordings of both versions become `Conversation`s that are equal but for ids and the agent's own wording (FR-002). *Claude Code passes; the test of Codex is ignored until T011 is done*
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T013 [P] In `crates/coris_ui/src/mcp_popover.rs` and `crates/coris_ui/src/agent_sessions.rs`, the popover reads the hidden `/mcp` when it opens for a session without the start list (`052`); in `crates/coris_ui/src/mcp_view.rs`, an SSE server names Claude Code as not accepting it (`051`). Window tests: servers with state and number of tools and no names; the text for SSE; the session does not read Running while `/mcp` is read
-- [ ] T014 Walk through step 8 of `specs/073-background-tasks/quickstart.md` with both real agents and write what differs into `specs/073-background-tasks/research.md`. Do not go on while something of FR-002 differs
+- [X] T014 Walk through step 8 of `specs/073-background-tasks/quickstart.md` with both real agents and write what differs into `specs/073-background-tasks/research.md`. Do not go on while something of FR-002 differs
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 **Checkpoint**: can be merged on its own.
 
@@ -117,7 +120,8 @@ show it running; at its end the card reads "Finished" with its time.
 
 - [X] T046 [P] FR-015: `docs/ARCHITECTURE.md` (the Agents dependency row, both versions and what is announced, tasks, the idle stop, `session/close`, schema 14, `Terminal::output`), and the changes in `specs/027-agent-sessions/spec.md` (User Story 5, scenario 10), `specs/051-mcp-servers/spec.md` and `specs/052-mcp-in-session/spec.md`
 - [X] T047 [P] An ignored test in `crates/coris_ui/src/background_tasks.rs` for SC-004, run with `--release`: 10,000 lines a second for a minute, the card on screen and the tab closed; write the numbers into `specs/073-background-tasks/research.md`
-- [ ] T048 Walk through "By hand" in `specs/073-background-tasks/quickstart.md` with both agents on macOS and on Linux, with SC-002; write the results into `specs/073-background-tasks/research.md`
+- [X] T048 Walk through "By hand" in `specs/073-background-tasks/quickstart.md` with both agents on macOS and on Linux, with SC-002; write the results into `specs/073-background-tasks/research.md`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T049 Quality gates of `CLAUDE.md` over the whole workspace (`Cargo.toml`): fmt, clippy, tests; and read the change once for FR-010 (no name or output in a log or a notification) and for accounts in `crates/coris_agent/tests/fixtures/acp/`
 
 ## Dependencies

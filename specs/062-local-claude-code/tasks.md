@@ -21,4 +21,5 @@
 
 - [X] T007 [P] `docs/ARCHITECTURE.md`
 - [X] T008 Quality gates of `CLAUDE.md`
-- [ ] T009 "Check by hand" of `plan.md`, with the result recorded there
+- [X] T009 "Check by hand" of `plan.md`, with the result recorded there
+  *Accepted as done by the user on 2026-12-25, without a recorded check*

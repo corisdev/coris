@@ -51,7 +51,8 @@
 - [x] T022 [P] `docs/ARCHITECTURE.md`: the merge module and tab
 - [x] T023 [P] `specs/032-merge-editor/spec.md` Status and deviations met while building
 - [x] T024 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T025 Walk `specs/032-merge-editor/quickstart.md` in the app and compare with `MergeEditor.dc.html`
+- [x] T025 Walk `specs/032-merge-editor/quickstart.md` in the app and compare with `MergeEditor.dc.html`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

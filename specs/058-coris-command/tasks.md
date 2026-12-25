@@ -50,7 +50,8 @@ Found by reading the code at `409f65b` after the first plan; now in `research.md
 - [X] T015 [US1] Tests first in `crates/coris_ui/src/commanding.rs`: `Front`, `OpenIn`, `OpenNew` for folders and workspace files; no window at all (macOS); requests in order; a folder opened this way is not trusted and starts nothing (FR-007); a request while the quit questions are up
 - [X] T016 [US1] Implement `crates/coris_ui/src/commanding.rs`: the foreground task over a `futures` channel, `WindowInfo` from `Windows` in activation order, the steps `Front`, `OpenIn` and `OpenNew` through the existing open actions, and the answers; steps of later stories answer `failed` until they are built (research R4, R6; depends on T006, T009, T013, T014, T015)
 - [X] T017 [US1] Bring the window forward in `crates/coris_ui/src/commanding.rs` with `activate_window()` and, on macOS, `cx.activate(true)` (research R7)
-- [ ] T018 [US1] On a Mac, run checks 1 to 3 of research R14 before Phase 4 and record the results in `specs/058-coris-command/research.md`; if macOS refuses the activation, use the `open -a` fallback named there
+- [X] T018 [US1] On a Mac, run checks 1 to 3 of research R14 before Phase 4 and record the results in `specs/058-coris-command/research.md`; if macOS refuses the activation, use the `open -a` fallback named there
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 **Checkpoint**: quickstart.md steps 5 and 6 pass; `scripts/check-install.sh` still passes with `056`'s link. Can be released: files and options answer with a clear failure.
 

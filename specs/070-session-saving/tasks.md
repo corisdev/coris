@@ -80,7 +80,8 @@ The core can store and load the new form; the window still saves the old way.
 - [X] T024 [P] `docs/ARCHITECTURE.md` (FR-012): the `coris_workspace` and `coris_agent` rows, "Session state" in Dependencies, the paragraph on `StateStore` in Workspace (a second connection per window, WAL, the new tables), "Saved sessions" in Agents (when, where, both forms)
 - [X] T025 [P] The deviation "Saving" in `specs/027-agent-sessions/spec.md` points to this spec (FR-012)
 - [X] T026 Quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T027 Manual walk-through of quickstart §3 on macOS, results written in `specs/070-session-saving/quickstart.md`: the alpha.20 copy (SC-005), 20 kills of a real turn (SC-003), typing while turns end, going back to alpha.20 (US4.4). Say plainly what was not walked through (depends on T026)
+- [X] T027 Manual walk-through of quickstart §3 on macOS, results written in `specs/070-session-saving/quickstart.md`: the alpha.20 copy (SC-005), 20 kills of a real turn (SC-003), typing while turns end, going back to alpha.20 (US4.4). Say plainly what was not walked through (depends on T026)
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

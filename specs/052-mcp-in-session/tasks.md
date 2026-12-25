@@ -70,7 +70,8 @@
 - [X] T022 Edge cases: names and errors shown as plain text (a name with Markdown and a URL stays literal); a server passed by Coris and also from Claude Code listed once with “Also loaded by Claude Code”; the open popover following a new init within a second; a reloaded session replays no `/mcp` turn; in `crates/coris_ui/src/mcp_popover.rs` tests
 - [X] T023 `docs/ARCHITECTURE.md`: Agents › MCP servers › “In a session” (hidden `/mcp`, `system/init` through `emitRawSDKMessages`, sign-in through URL elicitation, Coris never reads `.mcp.json`, titles dropped)
 - [X] T024 Visual: `shot` example gains a `/mcp` popover view in `crates/coris_ui/examples/shot.rs` and `crates/coris_ui/src/visual.rs`; compare with `Main.dc.html` @ `78be485` (again at `7c0beff` in T029)
-- [ ] T025 Quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`); walk `quickstart.md` with the real adapter, recording in research R1 whether `.mcp.json` still loads without approval
+- [X] T025 Quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`); walk `quickstart.md` with the real adapter, recording in research R1 whether `.mcp.json` still loads without approval
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Phase 10: Design sync `7c0beff` (MCP panel: add, sign in, reconnect)
 

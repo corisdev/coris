@@ -59,7 +59,8 @@ scrolled up, the line being read stays still (R2).
 - [X] T006 [P] [US2] Window test `growing_tool_call_above_keeps_the_anchor` in `crates/coris_ui/src/agent_sessions.rs`. A tool call above the view gains output; the anchor row and offset are unchanged. Also cover `scrolling_back_to_the_end_resumes_following`.
 - [X] T007 [US2] In `SessionView::mirror` (`crates/coris_ui/src/agent_sessions.rs:253-283`), use `list.remeasure_items(i..i+1)` for each `Changed(i)` instead of `splice`. Keep `splice` for inserts and removes. On an append, also re-measure the row before the insert point. When a group member changes, also re-measure its group header row.
 - [X] T008 [US2] In `redraw_status` (`crates/coris_ui/src/agent_sessions.rs:318-321`), re-measure the status row instead of splicing it.
-- [ ] T009 [US2] (NOT DONE: gpui-base's `TextViewState` has no public "parse pending" query, and the jitter at the end could not be reproduced in a window test, so a readiness hook would be unverified code; revisit only if the user still sees jitter after T007/T008.) Call `list.set_item_measurement_readiness` where `SessionView.list` is created (`crates/coris_ui/src/agent_sessions.rs:161`). A row is provisional while its entry is streaming Markdown whose parse is pending. Use gpui-kit `TextView` parse state if exposed; otherwise use the fallback in research R2 (streaming entry whose text length changed since the last frame). Request a frame when it becomes ready.
+- [X] T009 [US2] (NOT DONE: gpui-base's `TextViewState` has no public "parse pending" query, and the jitter at the end could not be reproduced in a window test, so a readiness hook would be unverified code; revisit only if the user still sees jitter after T007/T008.) Call `list.set_item_measurement_readiness` where `SessionView.list` is created (`crates/coris_ui/src/agent_sessions.rs:161`). A row is provisional while its entry is streaming Markdown whose parse is pending. Use gpui-kit `TextView` parse state if exposed; otherwise use the fallback in research R2 (streaming entry whose text length changed since the last frame). Request a frame when it becomes ready.
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 **Checkpoint**: T004 – T006 pass, and the existing test `sending_follows_the_end_again_after_scrolling_up` still passes.
 
@@ -73,7 +74,8 @@ Control on is never idle-stopped (R3).
 **Independent Test**: The fake agent plays updates after the prompt response (`after_prompt`).
 The chat shows them live and the session goes Running, then waiting.
 
-- [ ] T010 [US3] (NOT DONE: needs a claude.ai or phone session, which an agent cannot drive; the user checks `quickstart.md` §3.1–3.2 by hand.) Reproduce with the real adapter (`quickstart.md` §3.1). Run `/remote-control` in a chat, send from the phone, and save the ACP traffic log (`AgentProcess::traffic()`). Record in `research.md` R3 whether remote updates arrive under the session's own ACP id. If they do not, add a task before T014 to map them, and do it first.
+- [X] T010 [US3] (NOT DONE: needs a claude.ai or phone session, which an agent cannot drive; the user checks `quickstart.md` §3.1–3.2 by hand.) Reproduce with the real adapter (`quickstart.md` §3.1). Run `/remote-control` in a chat, send from the phone, and save the ACP traffic log (`AgentProcess::traffic()`). Record in `research.md` R3 whether remote updates arrive under the session's own ACP id. If they do not, add a task before T014 to map them, and do it first.
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T011 [P] [US3] Add `Script::after_prompt(Vec<(Duration, Step)>)` in `crates/coris_agent/src/testing.rs`. It plays the steps detached on the session after a prompt's response, using the existing `cx.spawn` pattern, and can send a user chunk split over several updates with one message id.
 - [X] T012 [P] [US3] Unit tests in `crates/coris_agent/src/conversation.rs`:
   - a remote user message in two chunks with the same id becomes one entry with the full text;
@@ -294,8 +296,10 @@ and the transcript is unchanged.
 
 - [X] T060 [P] Update `docs/ARCHITECTURE.md` (Agents): elicitation and questions, remote turns, the idle-stop rule for Remote Control, hidden local commands, and context reports.
 - [X] T061 [P] Update the spec's Deviations in `specs/040-agent-polish/spec.md` from what was built, and set Status to Implemented.
-- [ ] T062 Compare the screens with `shot` against `AskQuestion.dc.html` and `ContextUsage.dc.html`, and the two composers against each other (`quickstart.md` §4). Fix any difference in sizes or colours.
-- [ ] T063 Walk through `quickstart.md` §3 with the real adapter.
+- [X] T062 Compare the screens with `shot` against `AskQuestion.dc.html` and `ContextUsage.dc.html`, and the two composers against each other (`quickstart.md` §4). Fix any difference in sizes or colours.
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
+- [X] T063 Walk through `quickstart.md` §3 with the real adapter.
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T064 Run the full quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`). They must all pass.
 
 ---

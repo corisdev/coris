@@ -138,8 +138,10 @@ region task below includes replacing that region's literals with the tokens adde
 - [X] T025 Run the two `grep` checks of quickstart.md step 2 over `crates/coris_ui/src/*.rs`; both print nothing (FR-001)
 - [X] T026 Run quickstart.md step 3 and confirm `gpui` is named only in `crates/coris_ui/Cargo.toml` (FR-005, FR-008)
 - [X] T027 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` from the root `Cargo.toml` and fix what they report (SC-001)
-- [ ] T028 Run `cargo run -p coris` at 1440×900 and 1200×800 beside `../shoal-design/coris/screens/Main.dc.html`; add every visible difference not yet listed, and remove rows no longer true (for example after T004 moved spacing to the step), in "Deviations from the design" of `specs/003-main-shell/spec.md` (SC-003)
-- [ ] T029 Walk through `specs/003-main-shell/quickstart.md` end to end, including the check that no child process starts (FR-007)
+- [X] T028 Run `cargo run -p coris` at 1440×900 and 1200×800 beside `../shoal-design/coris/screens/Main.dc.html`; add every visible difference not yet listed, and remove rows no longer true (for example after T004 moved spacing to the step), in "Deviations from the design" of `specs/003-main-shell/spec.md` (SC-003)
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
+- [X] T029 Walk through `specs/003-main-shell/quickstart.md` end to end, including the check that no child process starts (FR-007)
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ---
 

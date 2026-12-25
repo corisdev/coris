@@ -118,7 +118,8 @@ Branch `feat/005-git-graph` from `feat/021-source-control-review` (`f1897f7`, di
 - [X] T030 [P] Update `docs/ARCHITECTURE.md`: M5 **done** (`005-git-graph`); the Commit graph section says the actions are on the action bar (the context menu is not designed) and that 3-way merge is a separate spec
 - [X] T031 [P] Fill the Deviations table of `specs/005-git-graph/spec.md`: agent attribution and the "agent is running" checkout confirm wait for M6 (FR-012), lane colors by order rather than by agent, the diff pane's header text for a commit, the menus' look, anything the walk shows differently from the design
 - [X] T032 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo test -p coris_git --test graph -- --ignored` (SC-001, SC-004)
-- [ ] T033 Walk quickstart.md steps 2 to 6 at 1440×900 against `../shoal-design/coris/screens/SourceControl.dc.html`; record every visible difference in the Deviations table and set the spec's Status to Implemented (SC-002)
+- [X] T033 Walk quickstart.md steps 2 to 6 at 1440×900 against `../shoal-design/coris/screens/SourceControl.dc.html`; record every visible difference in the Deviations table and set the spec's Status to Implemented (SC-002)
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ---
 

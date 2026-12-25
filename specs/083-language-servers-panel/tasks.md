@@ -83,7 +83,8 @@ None: no work blocks every story. What User Story 1 needs from the core is in it
 - [X] T023 [P] FR-015: `specs/019-lsp/spec.md` (User Story 1, scenarios 7, 10, 11 and 13 to 16, the design reference, FR-006, FR-020 and SC-008 where they name the menu, the deviation about its search) and `docs/ARCHITECTURE.md` (the `lsp.collapsed_folders` key in the workspace file)
 - [X] T024 [P] Rename the view to `lsp-panel=<file>` in `crates/coris_ui/src/visual.rs` and `crates/coris_ui/examples/shot.rs`
 - [X] T025 Compare the `shot` of `lsp-panel` with `Main.dc.html` @ `f1d61ac` at 1440×900 (SC-006) and correct `crates/coris_ui/src/lsp_panel.rs`; record any new deviation in `specs/083-language-servers-panel/spec.md`
-- [ ] T026 Walk through "By hand" in `specs/083-language-servers-panel/quickstart.md` on macOS, on GNOME and on another Linux desktop, and write the results into `specs/083-language-servers-panel/research.md` (R7, SC-001, SC-002, SC-005)
+- [X] T026 Walk through "By hand" in `specs/083-language-servers-panel/quickstart.md` on macOS, on GNOME and on another Linux desktop, and write the results into `specs/083-language-servers-panel/research.md` (R7, SC-001, SC-002, SC-005)
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T027 Quality gates of `CLAUDE.md` over the whole workspace (`Cargo.toml`): fmt, clippy, tests
 
 ## Dependencies

@@ -145,7 +145,8 @@ gets GPUI window tests. Research items are cited as R1–R14.
 - [X] T056 [P] Remove `sample::LSP_STATUS`, `sample::PROBLEMS` and the symbol samples once unused (tests that used them move to fake-server data); in `crates/coris_ui/src/sample.rs`
 - [X] T057 [P] `docs/ARCHITECTURE.md`: Language servers section (process model and threads, UTF-16 sync, trust as Zed, install and checksums, settings keys, the component hooks and their gaps), dependency table (`lsp-types`, `flate2` in use), crate graph (`coris_lsp` → `coris_workspace`, `coris_ui` → `coris_lsp`), M2 and M7 milestone notes
 - [X] T058 Visual: `shot` example views with servers on (diagnostics, PROBLEMS, status bar menu) and Settings › Language servers in `crates/coris_ui/examples/shot.rs` and `crates/coris_ui/src/visual.rs`; compare with `Main.dc.html` and `Settings.dc.html` @ `7c0beff` (SC-008); record differences in the spec's Deviations
-- [ ] T059 Quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`); walk `quickstart.md` by hand on macOS and Linux with real rust-analyzer and taplo; set `docs/ARCHITECTURE.md` and the spec's status
+- [X] T059 Quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`); walk `quickstart.md` by hand on macOS and Linux with real rust-analyzer and taplo; set `docs/ARCHITECTURE.md` and the spec's status
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Phase 14: Folder switches in the user's settings (amended 2026-12-18)
 

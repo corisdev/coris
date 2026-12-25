@@ -81,7 +81,8 @@
 
 - [X] T030 Edge cases: an unparsable file named on the page, read-only file disabling writes with "Read-only file", the page following file changes, in `crates/coris_ui/src/mcp_view.rs` tests
 - [X] T031 `docs/ARCHITECTURE.md`: "MCP servers" under Agents (merge, trust table, probe, passing, R3 matching)
-- [ ] T032 Quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`); a visual shot of Settings › MCP servers compared with `SettingsMcp.dc.html`; walk `quickstart.md`
+- [X] T032 Quality gates (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`); a visual shot of Settings › MCP servers compared with `SettingsMcp.dc.html`; walk `quickstart.md`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

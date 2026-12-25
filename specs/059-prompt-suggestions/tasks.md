@@ -72,7 +72,8 @@
 ## Phase 7: Polish & Cross-Cutting Concerns
 
 - [X] T020 [P] `docs/ARCHITECTURE.md`, Agents section: a "Suggested next message (`059`)" item covering the capability and when it is declared, the `_meta` `promptSuggestions: false` and when it is sent, the plain-text pick, where the state lives, and that it is never saved or logged (FR-012)
-- [ ] T021 Manual walk-through of `specs/059-prompt-suggestions/quickstart.md` with the real Claude Code adapter, including the visual comparison with `screens/PromptSuggestions.dc.html` cards 1, 3 and 5 and the narrow Split view. Record any adjustment in `plan.md` under "Adjustments found while building"
+- [X] T021 Manual walk-through of `specs/059-prompt-suggestions/quickstart.md` with the real Claude Code adapter, including the visual comparison with `screens/PromptSuggestions.dc.html` cards 1, 3 and 5 and the narrow Split view. Record any adjustment in `plan.md` under "Adjustments found while building"
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T022 Quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
 
 ## Dependencies

@@ -83,7 +83,8 @@ unfinished needed.
 - [X] T032 [P] In `specs/080-search-results-out/spec.md`, the points of the plan's table: the scope row and plain code in Deviations, the code span in US2.2, the first level of calls in US1.6
 - [X] T033 View `results=<query>` in `crates/coris_ui/src/visual.rs` and `crates/coris_ui/examples/shot.rs`; compare with `../shoal-design/coris/screens/SearchResults.dc.html` and fix what differs
 - [X] T034 Full gates over `crates/`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T035 The steps by hand of `specs/080-search-results-out/quickstart.md`, writing there what was checked and what was not
+- [X] T035 The steps by hand of `specs/080-search-results-out/quickstart.md`, writing there what was checked and what was not
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

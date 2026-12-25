@@ -122,7 +122,8 @@ Branch `feat/021-source-control-review` from `main` (`b0cc399`, `004` Part B wir
 - [X] T034 [P] Update `docs/ARCHITECTURE.md`: M4 **done** (`004-git-panel`, `021-source-control-review`), and the Source control section names diff, hunk staging and branch switch/create
 - [X] T035 [P] Add to `specs/004-git-panel/spec.md` Clarifications that the single click on a change row now opens the diff of `021` and that View Changes, View Staged Changes and the branch button are wired there
 - [X] T036 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` (SC-001)
-- [ ] T037 Walk quickstart.md steps 2 to 6 at 1440×900 against `../shoal-design/coris/screens/SourceControl.dc.html`; record every visible difference in the Deviations table of `specs/021-source-control-review/spec.md` and set its Status to Implemented (SC-002, SC-004)
+- [X] T037 Walk quickstart.md steps 2 to 6 at 1440×900 against `../shoal-design/coris/screens/SourceControl.dc.html`; record every visible difference in the Deviations table of `specs/021-source-control-review/spec.md` and set its Status to Implemented (SC-002, SC-004)
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ---
 

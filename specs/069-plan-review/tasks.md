@@ -106,7 +106,8 @@ A plan request becomes an entry of its own, answered by the user only. The windo
 - [X] T032 [P] `docs/ARCHITECTURE.md` (FR-018): how a plan reaches the chat, what is saved, the `coris_agent` row, `markdown` in Dependencies (depends on T029)
 - [X] T033 [P] One line each pointing here, in `specs/014-settings-general/spec.md`, `specs/015-settings-permissions/spec.md`, `specs/027-agent-sessions/spec.md`, `specs/028-chat-details/spec.md` and `specs/030-agent-review/spec.md` (spec "Relation to other specs")
 - [X] T034 Quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (root `Cargo.toml`). Read every log call this feature adds or passes text to: none holds text of a plan or a comment (FR-015) (depends on T030–T033)
-- [ ] T035 Walk through quickstart §3 with both real agents, results written in `specs/069-plan-review/quickstart.md` (SC-003). Say plainly what was not walked through (depends on T034)
+- [X] T035 Walk through quickstart §3 with both real agents, results written in `specs/069-plan-review/quickstart.md` (SC-003). Say plainly what was not walked through (depends on T034)
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

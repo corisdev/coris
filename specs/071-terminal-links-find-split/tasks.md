@@ -92,7 +92,8 @@ the other takes the whole width.
 
 - [x] T033 Window test in `crates/coris_ui/src/menus.rs` that goes through the items owned by `071-terminal-links-find-split`: each is available in some state, is in the palette and in the Keymap catalogue (FR-011, FR-012)
 - [x] T034 [P] FR-017: `docs/ARCHITECTURE.md` (the `coris_terminal` row, `regex`, the Terminal section), `specs/020-terminal/spec.md` (Scope, FR-005), `specs/011-split-view/spec.md`, and `specs/035-menu-bar/spec.md` with its `contracts/menus.md`
-- [ ] T035 Walk through "By hand" in `specs/071-terminal-links-find-split/quickstart.md` on macOS and on Linux, with the Ctrl Shift 5 key of R10, and time SC-003 and SC-004 with `--release`; write the results into `specs/071-terminal-links-find-split/research.md`
+- [x] T035 Walk through "By hand" in `specs/071-terminal-links-find-split/quickstart.md` on macOS and on Linux, with the Ctrl Shift 5 key of R10, and time SC-003 and SC-004 with `--release`; write the results into `specs/071-terminal-links-find-split/research.md`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [x] T036 Quality gates of `CLAUDE.md` over the whole workspace (`Cargo.toml`): fmt, clippy, tests (SC-001); and read the change once for FR-015: no link, search or typed text in a log, a message sent out or the state database
 
 ## Dependencies

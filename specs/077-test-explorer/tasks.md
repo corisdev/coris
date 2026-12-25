@@ -98,7 +98,8 @@ shows by the code.
 - [X] T036 Create `crates/coris_project/tests/tests_real_tools.rs`, ignored by default, for SC-002, SC-003, FR-006 and FR-007 as `quickstart.md` lists them; run it, and write the numbers into `specs/077-test-explorer/quickstart.md`
 - [X] T037 Measure SC-005 in a release build with `ten_thousand`, the filter too, and by typing while a folder of that size is listed; the result in `specs/077-test-explorer/quickstart.md`
 - [X] T038 [P] FR-018: `docs/ARCHITECTURE.md` (dependencies, the design of tests, watching a tree), `specs/033-tasks/spec.md` (Out of scope), `specs/035-menu-bar/spec.md` (View › Tests), and `specs/084-editor-context-menu/spec.md` where it says that the two items wait for `077`
-- [ ] T039 Add a `tests` view to `crates/coris_ui/src/visual.rs` and the list in `crates/coris_ui/examples/shot.rs`, compare it and the marks with `screens/Tests.dc.html`, and walk through "By hand" of `quickstart.md`
+- [X] T039 Add a `tests` view to `crates/coris_ui/src/visual.rs` and the list in `crates/coris_ui/examples/shot.rs`, compare it and the marks with `screens/Tests.dc.html`, and walk through "By hand" of `quickstart.md`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T040 Full gates (SC-001): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; set the status in `specs/077-test-explorer/spec.md`
 
 ## Dependencies

@@ -58,7 +58,8 @@ turn ends, Keep A opens A's Review diff.
 
 - [x] T019 Update the `066` paragraph of `docs/ARCHITECTURE.md` (Keep opens Review diff, the aligned view, when Compare reads again) and name `synced_panes` where the merge editor's panes are described
 - [x] T020 Quality gates of `CLAUDE.md`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T021 Walk the “By hand” steps of `specs/066-parallel-attempts/quickstart.md` in the app and compare with `Checkpoints.dc.html` card 6
+- [x] T021 Walk the “By hand” steps of `specs/066-parallel-attempts/quickstart.md` in the app and compare with `Checkpoints.dc.html` card 6
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies and order
 

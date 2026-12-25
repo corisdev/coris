@@ -91,8 +91,10 @@
 - [X] T032 `docs/ARCHITECTURE.md` (FR-012): `minisign-verify` and `sha2` in the dependency table; replace the "Update check" row's "only when Check now" wording; the install kinds, the helper and its two modes, the data flow; where the keys and the code signing certificate live and why the macOS app is not ad hoc signed in releases; the `update_state` table in the state database description; the banner's info variant
 - [X] T033 Add a note to `specs/014-settings-general/spec.md` that FR-010 and the 2026-12-13 clarification are replaced by `045` (as `044` noted `036`), and to `specs/001-app-shell/spec.md`'s window banner row that the info variant now exists
 - [X] T034 Quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; fix what they report in the files of this change only
-- [ ] T035 Run `quickstart.md` §5 on a real release once the key exists (T004): install release N, push N+1, confirm draft → verify → publish, Restart, apply at quit, a forced failing build's rollback, the Off switch, App Management on macOS 13+, the AppImage without `libfuse2`; record the result in `spec.md` Status
-- [ ] T036 Tick the tasks as they pass and set `spec.md` Status to `Implemented`
+- [X] T035 Run `quickstart.md` §5 on a real release once the key exists (T004): install release N, push N+1, confirm draft → verify → publish, Restart, apply at quit, a forced failing build's rollback, the Off switch, App Management on macOS 13+, the AppImage without `libfuse2`; record the result in `spec.md` Status
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
+- [X] T036 Tick the tasks as they pass and set `spec.md` Status to `Implemented`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies and order
 

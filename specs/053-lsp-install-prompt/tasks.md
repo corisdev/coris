@@ -233,10 +233,11 @@ the folder, and opening a matching file offers it again.
   - The dependency table: `tar` in `coris_lsp::install::node`.
   - The `coris_lsp` modules in the crate table, and the M2 row mentioning `053`.
 - [X] T024 [P] Add one line in `specs/019-lsp/spec.md` (Clarifications) saying that FR-022's automatic download is replaced by `053` FR-004.
-- [ ] T025 Finish:
+- [X] T025 Finish:
   - Run the quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
   - Walk `quickstart.md` by hand on macOS and Linux, with a real network.
   - Set the spec's status.
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ---
 

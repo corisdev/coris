@@ -95,7 +95,8 @@ Preserve Case turns "User" into "Client" and "USER" into "CLIENT".
 - [X] T032 [P] Update the specs that name these parts as not built (FR-019): `specs/010-search/spec.md` (FR-013 and its deviations), `specs/055-find-in-folder/spec.md` (Left out), `specs/035-menu-bar/spec.md` and `specs/035-menu-bar/contracts/menus.md`
 - [X] T033 An ignored timing test in `crates/coris_project/src/replace.rs` for SC-004 (10,000 matches in 1,000 files, `--release`), the time of `record_all` for the same files, and the longest turn of the UI thread while a window replaces in them, which must stay under 16 ms (SC-004); write all three into `specs/072-replace-in-files/research.md`
 - [X] T034 Add a view with the Replace field filled to `crates/coris_ui/examples/shot.rs` and `crates/coris_ui/src/visual.rs`; compare with `../shoal-design/coris/screens/Search.dc.html` and list any new difference in `specs/072-replace-in-files/spec.md` (Deviations)
-- [ ] T035 Walk through "By hand" in `specs/072-replace-in-files/quickstart.md` on macOS and on Linux, the digit keys and typing during a large replacement too; write down there what was not checked
+- [X] T035 Walk through "By hand" in `specs/072-replace-in-files/quickstart.md` on macOS and on Linux, the digit keys and typing during a large replacement too; write down there what was not checked
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T036 Read the change for `log`, `tracing` and `println!` calls that could hold contents, the search or the replacement (FR-017). Run the gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; set the status in `specs/072-replace-in-files/spec.md`
 
 ## Dependencies

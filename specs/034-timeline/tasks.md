@@ -83,7 +83,8 @@
 - [X] T030 [P] `docs/ARCHITECTURE.md`: the `coris_git`, `coris_agent` and `coris_workspace` rows of the crates table (file log, file edits, `local_history`, `timeline`); a "Timeline" section under Design (three sources, `git2` only, the local-history file and its limits, what a click compares); the user data directory's `local-history.sqlite3` beside `state.sqlite3`
 - [X] T031 [P] `specs/034-timeline/spec.md`: Status; resolve the two NEEDS CLARIFICATION as planned and the other open points of plan.md as decided; Design reference updated to `7c0beff`; Deviations for anything that ended different
 - [X] T032 Visual check: `cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> timeline` against `../shoal-design/coris/screens/Timeline.dc.html` @ `7c0beff`; fix sizes, colours and labels that differ (FR-011)
-- [ ] T033 Walk `specs/034-timeline/quickstart.md`, including SC-002 (a file with 1,000 commits in a 100,000-commit repository, first entries within 1 s) and SC-003
+- [X] T033 Walk `specs/034-timeline/quickstart.md`, including SC-002 (a file with 1,000 commits in a 100,000-commit repository, first entries within 1 s) and SC-003
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T034 Quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
 
 ## Dependencies

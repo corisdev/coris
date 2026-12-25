@@ -107,9 +107,10 @@ to `Main.dc.html`.
   (`cargo test -p coris_ui`)
 - [X] T024 Quality gates of `CLAUDE.md`: `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T025 Walk through `specs/063-codicons/quickstart.md` (shots against the screens and the six
+- [X] T025 Walk through `specs/063-codicons/quickstart.md` (shots against the screens and the six
   steps by hand); correct `contracts/icons.md` where the screen disagreed; record the result in
   `plan.md`
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

@@ -188,7 +188,8 @@ No shared prerequisite: each story builds on code that already exists (`027`, `0
   - `specs/010-search/spec.md` (status letter);
   - `specs/020-terminal/spec.md` ("Same session as Chat");
   - `specs/019-lsp/spec.md` (bar "Not drawn").
-- [ ] T032 Compare the terminal bar, the path bar legend, the bar, the tab letter and the agent menu with `Main.dc.html` @ `7c0beff` at 1440×900 (SC-005), using `cargo run -p coris_ui --features visual-test --example shot`. Record any difference in the spec's Deviations table.
+- [X] T032 Compare the terminal bar, the path bar legend, the bar, the tab letter and the agent menu with `Main.dc.html` @ `7c0beff` at 1440×900 (SC-005), using `cargo run -p coris_ui --features visual-test --example shot`. Record any difference in the spec's Deviations table.
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T033 Run the quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. Then set the spec's **Status** to Implemented, with any step still open named.
 
 ---

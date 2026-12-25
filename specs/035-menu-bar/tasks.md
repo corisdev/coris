@@ -98,7 +98,8 @@ and US1 (Windows and Linux) are P2.
 - [x] T024 [P] `docs/ARCHITECTURE.md`: `coris_workspace` row gains the menu table (`menu`); a short "Menus" section: the table, availability as GPUI's action availability, `MenuState` rebuilds, the palette from the same table
 - [x] T025 [P] `specs/035-menu-bar/spec.md`: Status "Implemented" with what acts now; record deviations met while building (if any) in its table
 - [x] T026 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and fix what they report
-- [ ] T027 Walk through `specs/035-menu-bar/quickstart.md` on macOS
+- [x] T027 Walk through `specs/035-menu-bar/quickstart.md` on macOS
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ---
 

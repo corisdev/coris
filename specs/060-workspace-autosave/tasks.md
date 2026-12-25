@@ -116,7 +116,8 @@ None: no new crate, dependency, module or database table (plan.md, Structure Dec
 
 - [X] T025 [P] Update the Workspace section of `docs/ARCHITECTURE.md` (FR-012): the rewrite on folder changes, Untitled files and where they live, copying and forgetting state, start-up
 - [X] T026 Run the quality gates and fix what they report: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T027 Walk through `specs/060-workspace-autosave/quickstart.md` in the running app with a scratch `HOME`, compare the dialog with `../shoal-design/coris/screens/Dialogs.dc.html`, and record the result here. Done so far (2026-12-22): the title, the Explorer header and the dialog rendered off screen with `shot`. Still to do: the steps by hand in the running app
+- [X] T027 Walk through `specs/060-workspace-autosave/quickstart.md` in the running app with a scratch `HOME`, compare the dialog with `../shoal-design/coris/screens/Dialogs.dc.html`, and record the result here. Done so far (2026-12-22): the title, the Explorer header and the dialog rendered off screen with `shot`. Still to do: the steps by hand in the running app
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ---
 

@@ -98,7 +98,8 @@
 - [X] T045 [P] `docs/ARCHITECTURE.md`: `coris_project` and `coris_workspace` rows of the crates table; dependencies table (`toml`, `saphyr`, `jsonc-parser` also inside `coris_project::tasks`); a "Tasks" section under Design (listing reads files only, tool listing on Refresh with trust, runs as terminals, failures as user messages); schema 7 and `task_cache`
 - [X] T046 [P] `specs/033-tasks/spec.md`: Status, and Deviations for anything that ended different from the spec (the two open points of plan.md as decided by then)
 - [X] T047 Visual check: `cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> tasks` against `../shoal-design/coris/screens/Tasks.dc.html` @ `adafc19`; fix sizes, colours and labels that differ (FR-015)
-- [ ] T048 Walk `specs/033-tasks/quickstart.md`, including SC-003 (5 folders within 300 ms) and SC-004
+- [X] T048 Walk `specs/033-tasks/quickstart.md`, including SC-003 (5 folders within 300 ms) and SC-004
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T049 Quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
 
 ## Dependencies

@@ -39,7 +39,8 @@
 - [x] T017 [P] `docs/ARCHITECTURE.md`, Agents: the side chat (fork without cursor, read only in the driver, kept apart from the list)
 - [x] T018 [P] `specs/029-side-chat/spec.md` Status, and deviations met while building
 - [x] T019 Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
-- [ ] T020 Walk `specs/029-side-chat/quickstart.md` with the Claude Code adapter
+- [x] T020 Walk `specs/029-side-chat/quickstart.md` with the Claude Code adapter
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 
 ## Dependencies
 

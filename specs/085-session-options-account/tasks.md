@@ -89,7 +89,8 @@
 
 - [X] T029 [P] `docs/ARCHITECTURE.md` (Agents: options and held messages, account, folders; the state table) and the specs FR-024 names: `specs/027-agent-sessions/spec.md`, `specs/015-settings-permissions/spec.md`, `specs/064-checkpoints-fork/spec.md`
 - [X] T030 [P] `site/content/docs/agents/chat.mdx`, `permissions.mdx`, and `site/content/docs/reference/privacy.mdx` for the account
-- [ ] T031 Compare the draft, model menu, usage panel and folder list with `SessionOptions.dc.html` through `crates/coris_ui/examples/shot.rs`; the check by hand in `quickstart.md` with both agents, over version 2 for Claude Code (only its resume without a prompt was tried). Step 5 logs out the whole computer: only with the user's word
+- [X] T031 Compare the draft, model menu, usage panel and folder list with `SessionOptions.dc.html` through `crates/coris_ui/examples/shot.rs`; the check by hand in `quickstart.md` with both agents, over version 2 for Claude Code (only its resume without a prompt was tried). Step 5 logs out the whole computer: only with the user's word
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [X] T032 Quality gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
 
 ## Dependencies

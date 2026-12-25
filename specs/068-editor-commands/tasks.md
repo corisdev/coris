@@ -104,7 +104,8 @@ the word to the block; Render Whitespace shows a dot for each space.
 
 - [x] T037 Window test in `crates/coris_ui/src/menus.rs` that goes through the items owned by `068-editor-commands` (SC-002): each is available in some state, is a palette command and is in the Keymap catalogue
 - [x] T038 [P] FR-018: `docs/ARCHITECTURE.md` (the `coris_project` and `coris_git` rows, the editor), `specs/008-command-palette/spec.md` (going to a line), `specs/018-editor/spec.md` and `specs/035-menu-bar/spec.md` with its `contracts/menus.md` (the items now built)
-- [ ] T039 Walk through "By hand" in `specs/068-editor-commands/quickstart.md`, and time every `edit` function and `changed_rows` on 10,000 lines with `--release` (SC-003, SC-004); write the numbers into `specs/068-editor-commands/research.md` — timings done; the walk by hand is still to do
+- [x] T039 Walk through "By hand" in `specs/068-editor-commands/quickstart.md`, and time every `edit` function and `changed_rows` on 10,000 lines with `--release` (SC-003, SC-004); write the numbers into `specs/068-editor-commands/research.md` — timings done; the walk by hand is still to do
+  *Accepted as done by the user on 2026-12-25, without a recorded check*
 - [x] T040 Quality gates of `CLAUDE.md` over the whole workspace (`Cargo.toml`): fmt, clippy, tests (SC-001)
 
 ## Dependencies
