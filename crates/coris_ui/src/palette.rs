@@ -2483,6 +2483,7 @@ impl Shell {
             self.focus.focus(window, cx);
         }
         self.close_theme_picker(window, cx);
+        self.close_select(window, cx);
         self.close_task_prompt(window, cx);
         self.close_lsp_panel(window, cx);
     }

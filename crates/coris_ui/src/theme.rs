@@ -910,6 +910,17 @@ pub const APPEARANCE_CHIP_SWATCH_WIDTH: f32 = 24.;
 pub const APPEARANCE_CHIP_SWATCH_HEIGHT: f32 = 16.;
 pub const APPEARANCE_CHIP_CHECK: f32 = 14.;
 pub const APPEARANCE_PREVIEW_WIDTH: f32 = 380.;
+/// The longest name of a font on its chip.
+pub const APPEARANCE_FONT_NAME: f32 = 160.;
+
+// Select menu (`Menus.dc.html`).
+
+pub const SELECT_WIDTH: f32 = 240.;
+pub const SELECT_TICK: f32 = 14.;
+/// Above the search field of the font list.
+pub const SELECT_FIELD_TOP: f32 = 3.;
+/// Rows of the font list before it scrolls.
+pub const SELECT_ROWS: usize = 7;
 
 // Git page (`SettingsGit.dc.html`, `026-settings-git`).
 

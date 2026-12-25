@@ -3,14 +3,15 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
-use coris_settings::{AppearanceSettings, FontUse};
+use coris_settings::{AppearanceSettings, FontUse, ReduceMotion};
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, Div, ElementId, Entity, FontWeight, Global, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Svg, TestSupportExt as _, div,
-    img,
+    App, AppContext as _, Div, ElementId, Entity, FontWeight, Global, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Svg, Task,
+    TestSupportExt as _, TextSystem, div, font, img, px,
 };
 
 use crate::icons::{Codicon, codicon};
@@ -23,43 +24,123 @@ pub struct Fonts {
     pub mono: SharedString,
 }
 
-/// The families installed, read once at start: it takes too long to do at
-/// each change of the settings.
-pub(crate) struct InstalledFonts(pub Vec<String>);
+/// The families installed, by name. Read at start and again when the
+/// Appearance page opens: it takes too long to do at each change of the
+/// settings.
+pub(crate) struct InstalledFonts {
+    pub names: Vec<String>,
+    /// Those whose letters all have one width, once they are known.
+    pub fixed: Option<Vec<String>>,
+}
 
 impl Global for InstalledFonts {}
+
+impl InstalledFonts {
+    fn names(text: &TextSystem) -> Vec<String> {
+        listed(text.all_font_names())
+    }
+
+    /// Everything, on a background thread: it takes some tenths of a second.
+    pub fn read(cx: &App) -> Task<Self> {
+        let text = cx.text_system().clone();
+        cx.background_spawn(async move {
+            let names = Self::names(&text);
+            let of_one_width = |name: &&String| {
+                let asked = font((*name).clone());
+                let id = text.resolve_font(&asked);
+                // A family that cannot be loaded gives another one's.
+                let own = text.get_font_for_id(id).is_some_and(|f| f == asked);
+                let advance = |letter| text.advance(id, px(100.), letter).ok().map(|a| a.width);
+                own && one_width(['i', 'M', '0'].map(advance))
+            };
+            let fixed = names.iter().filter(of_one_width).cloned().collect();
+            Self {
+                names,
+                fixed: Some(fixed),
+            }
+        })
+    }
+
+    /// Those a font of `font` can be chosen from.
+    pub fn choices(&self, font: FontUse) -> &[String] {
+        match font {
+            FontUse::Interface => &self.names,
+            FontUse::Code => self.fixed.as_deref().unwrap_or_default(),
+        }
+    }
+}
+
+/// Without the system's own families, which it does not show either.
+fn listed(mut names: Vec<String>) -> Vec<String> {
+    names.retain(|name| !name.starts_with('.'));
+    names
+}
+
+/// The letters of a font for code have one width. A font without one of them
+/// is not for code.
+fn one_width<const N: usize>(advances: [Option<Pixels>; N]) -> bool {
+    let near = |a: Pixels, b: Pixels| (a - b).abs() < px(0.01);
+    advances[0].is_some_and(|first| advances.iter().all(|a| a.is_some_and(|a| near(a, first))))
+}
+
+/// The family that draws `name`, which may stand for the system's font.
+pub(crate) fn family_of(font: FontUse, name: &str) -> SharedString {
+    match font {
+        _ if name != font.system_name() => name.to_owned().into(),
+        FontUse::Interface => theme::UI_FONT_FALLBACK.into(),
+        FontUse::Code => theme::MONO_FONT_FALLBACK.into(),
+    }
+}
+
+/// Whether the system asks for less motion; `None` when it does not say.
+/// Only the flag it sets can be read, so both choices are tried: without an
+/// answer the flag keeps what was there. Then `now` is in use again.
+pub(crate) fn system_motion(now: ReduceMotion, cx: &mut App) -> Option<bool> {
+    let [calm, moving] = [
+        ReduceMotionPreference::Reduce,
+        ReduceMotionPreference::Allow,
+    ]
+    .map(|p| {
+        set_reduce_motion_preference(p, cx);
+        set_reduce_motion_preference(ReduceMotionPreference::System, cx);
+        cx.reduce_motion()
+    });
+    use_motion(now, cx);
+    (calm == moving).then_some(calm)
+}
+
+/// Puts `motion` in use. A system that does not say counts as not asking for
+/// less, whatever was in use before.
+fn use_motion(motion: ReduceMotion, cx: &mut App) {
+    let first = match motion {
+        ReduceMotion::On => ReduceMotionPreference::Reduce,
+        ReduceMotion::Off | ReduceMotion::System => ReduceMotionPreference::Allow,
+    };
+    set_reduce_motion_preference(first, cx);
+    if motion == ReduceMotion::System {
+        set_reduce_motion_preference(ReduceMotionPreference::System, cx);
+    }
+}
 
 impl Global for Fonts {}
 
 impl Fonts {
-    /// Reads the installed families, which [`Self::of`] chooses from.
+    /// Reads the names of the installed families, which [`Self::of`]
+    /// chooses from.
     pub fn install(cx: &mut App) {
-        let installed = cx.text_system().all_font_names();
-        cx.set_global(InstalledFonts(installed));
+        let names = InstalledFonts::names(cx.text_system());
+        cx.set_global(InstalledFonts { names, fixed: None });
     }
 
     /// The fonts to draw with for `appearance`.
     pub(crate) fn of(appearance: &AppearanceSettings, cx: &App) -> Self {
-        let installed = &cx.global::<InstalledFonts>().0;
-        let family = |font: FontUse, chosen: &Option<String>, system: &'static str| {
-            let name = font.in_use(chosen.as_deref(), installed).name;
-            if name == font.system_name() {
-                system.into()
-            } else {
-                name.into()
-            }
+        let installed = &cx.global::<InstalledFonts>().names;
+        let family = |font: FontUse, chosen: &Option<String>| {
+            family_of(font, &font.in_use(chosen.as_deref(), installed).name)
         };
         Self {
-            ui: family(
-                FontUse::Interface,
-                &appearance.interface_font,
-                theme::UI_FONT_FALLBACK,
-            ),
-            mono: family(
-                FontUse::Code,
-                &appearance.code_font,
-                theme::MONO_FONT_FALLBACK,
-            ),
+            ui: family(FontUse::Interface, &appearance.interface_font),
+            mono: family(FontUse::Code, &appearance.code_font),
         }
     }
 
@@ -335,3 +416,43 @@ pub fn markdown_inline_code(mono: gpui_kit::SharedString) -> gpui_kit::StyleRefi
 /// A Markdown table cell's padding (VS Code: `6px 13px`).
 const MARKDOWN_CELL_X: f32 = 13.;
 const MARKDOWN_CELL_Y: f32 = 6.;
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[test]
+    fn the_systems_own_families_are_not_listed() {
+        let names = [".SF NS", "Inter", ".LastResort"].map(str::to_owned);
+        assert_eq!(listed(names.into()), ["Inter"]);
+    }
+
+    #[test]
+    fn a_font_for_code_has_three_letters_of_one_width() {
+        let [narrow, wide] = [Some(px(22.)), Some(px(83.))];
+        assert!(one_width([wide, wide, Some(px(83.001))]));
+        assert!(!one_width([narrow, wide, wide]));
+        assert!(!one_width([wide, wide, narrow]));
+        for without in [[None, wide, wide], [wide, None, wide], [wide, wide, None]] {
+            assert!(!one_width(without));
+        }
+        assert!(!one_width([None; 3]));
+    }
+
+    /// `016` R16: a test has no system to ask.
+    #[gpui_kit::test]
+    fn asking_the_system_for_motion_changes_nothing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for (now, reduced) in [
+                (ReduceMotion::On, true),
+                (ReduceMotion::System, false),
+                (ReduceMotion::Off, false),
+            ] {
+                assert_eq!(system_motion(now, cx), None);
+                assert_eq!(cx.reduce_motion(), reduced, "{now:?}");
+            }
+        });
+    }
+}

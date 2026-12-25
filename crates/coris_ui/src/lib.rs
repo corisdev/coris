@@ -88,6 +88,7 @@ mod sample_repo;
 mod scrollbars;
 mod search;
 mod searching;
+mod select_menu;
 mod sending_results;
 mod session_menu;
 mod sessions;
@@ -722,6 +723,8 @@ pub struct Shell {
     theme_picker: Option<Entity<theme_picker::ThemePicker>>,
     /// The fonts, sizes and layout the kept row heights were measured with.
     drawn_with: (Fonts, themes::Metrics),
+    /// The menus of the Appearance page.
+    selects: appearance_view::Selects,
     /// What a task asks before it runs (`076`), while open.
     task_prompt: Option<Entity<task_prompt::TaskPrompt>>,
     /// The PROBLEMS panel is open under the editor (`019` US3).
@@ -1029,6 +1032,7 @@ impl Shell {
             lsp: Self::init_lsp(cx),
             appearance: Default::default(),
             drawn_with: (cx.global::<Fonts>().clone(), themes::metrics()),
+            selects: appearance_view::Selects::new(cx),
             theme_picker: None,
             task_prompt: None,
             lsp_panel: None,
@@ -1788,6 +1792,7 @@ impl Render for Shell {
             }))
             .children(self.picker_overlay(cx))
             .children(self.theme_picker_overlay(cx))
+            .children(self.select_overlay(window, cx))
             .children(self.task_prompt_overlay(cx))
             .children(self.palette_overlay(cx))
             .children(self.lsp_panel_overlay(window, cx))

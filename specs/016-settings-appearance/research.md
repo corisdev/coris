@@ -77,7 +77,7 @@ use and warns of nothing (spec, Clarifications, 2026-12-25).
 ## R13. The installed families, and those of one width
 
 **Decision.** `all_font_names()` gives the families; names that start with "." are left out. A family is for
-code when `i`, `M` and `0` have the same advance; one without these letters is not. The work runs on a
+code when `i`, `M` and `0` have the same advance; one without these letters, or that cannot be loaded, is not. The work runs on a
 background thread when the Appearance page opens, and the result is kept until the page opens again.
 
 The names alone are needed earlier, to know which font is in use. They are read once at start, as `Fonts::install` does
@@ -109,10 +109,13 @@ that have no `cx`.
 note, the highlight, jump by typing, and the list with a search field. It reports a choice; the page writes
 it. Which rows it has comes from `coris_settings` (fonts) or is fixed (width, motion).
 
-- The chip's bounds are kept when it is painted. The menu is `deferred` and `anchored` to the window, right
-  edges aligned, 4 below the chip, or 4 above it when there is no room. `SwitchAnchor` flips around one point, so
-  it would cover the chip.
-- `deferred` also takes it out of the left column, which scrolls and clips. A scroll of the column closes it.
+- The chip's bounds are kept when it is painted. The menu is `anchored` and `attach`ed to them, right edges
+  aligned, 4 below the chip, or 4 above it when there is no room. `SwitchAnchor` flips around one point, so it would
+  cover the chip.
+- It is drawn over the window, as the theme picker is, and not in the left column, which scrolls and clips. Under it
+  a backdrop takes clicks, so a click beside the menu only closes it. A scroll closes it and still scrolls.
+- Typing goes to the first name that starts with all the letters typed, or with the last one when none does. So it
+  needs no time after which the letters are forgotten.
 - The menus of General (agent, notifications) stay as they are. They have no keys yet; moving them here is a
   change of its own.
 

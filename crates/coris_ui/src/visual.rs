@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -83,6 +83,7 @@ use std::sync::Arc;
 use gpui_kit::base::Root;
 use gpui_kit::{AppContext as _, VisualTestAppContext, px, size};
 
+use crate::appearance_view::Select;
 use crate::icons::Codicon;
 use crate::startup::{Boot, open_path};
 use crate::widgets::Fonts;
@@ -723,10 +724,18 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         )
         .expect("an off-screen window");
     let shell = shell.expect("the window ran its builder");
-    let appearance = coris_settings::AppearanceSettings {
+    let mut appearance = coris_settings::AppearanceSettings {
         theme,
         ..Default::default()
     };
+    match (view, query) {
+        ("appearance", "missing") => appearance.code_font = Some("Berkeley Mono".into()),
+        ("appearance", "compact") => {
+            appearance.density = coris_settings::Density::Compact;
+            appearance.code_font_size = coris_settings::AppearanceSize::new(15);
+        }
+        _ => {}
+    }
     cx.update(|cx| {
         shell.update(cx, |shell, _| shell.appearance = appearance.clone());
         apply_theme(&appearance, cx);
@@ -777,8 +786,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             })
         });
     }
-    // `general` shows the first folder's scope: inherited values and the
-    // locked user-only sections; `general=user` the user's own (`014`).
+    // `appearance`, alone, with a menu open, or as the settings make it.
     if view == "appearance" {
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| {
@@ -792,7 +800,31 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         })
         .expect("the window is open");
         cx.run_until_parked();
+        let menu = match query {
+            "ui-font" => Some(Select::InterfaceFont),
+            "code-font" | "list" => Some(Select::CodeFont),
+            "chat-width" => Some(Select::ChatWidth),
+            "reduce-motion" => Some(Select::ReduceMotion),
+            _ => None,
+        };
+        // The chips are drawn first: a menu opens where its chip is.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            shell.update(cx, |shell, cx| {
+                if let Some(menu) = menu {
+                    shell.open_select(menu, window, cx);
+                }
+                if let ("list", Some((_, menu))) = (query, &shell.selects.open) {
+                    let menu = menu.clone();
+                    menu.update(cx, |menu, cx| menu.open_list(window, cx));
+                }
+            })
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
     }
+    // `general` shows the first folder's scope: inherited values and the
+    // locked user-only sections; `general=user` the user's own (`014`).
     if view == "general" {
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| {

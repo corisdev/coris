@@ -128,6 +128,9 @@ impl Shell {
         if section == SettingsSection::LanguageServers {
             self.lsp_read_inventory(cx);
         }
+        if section == SettingsSection::Appearance {
+            self.read_fonts(cx);
+        }
         cx.notify();
     }
 

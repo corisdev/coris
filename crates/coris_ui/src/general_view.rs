@@ -11,8 +11,8 @@ use coris_agent::{
     NoticeKind, PermissionKind, PermissionOptionKind, RequestId, SessionId, SessionState,
 };
 use coris_settings::{
-    AutoSave, FontSize, NotifyWhen, RunIn, Scope, Settings, SettingsScope, StartupOpen, USER_ONLY,
-    UpdateChannel,
+    AutoSave, FontSize, NotifyWhen, PixelSize, RunIn, Scope, Settings, SettingsScope, StartupOpen,
+    USER_ONLY, UpdateChannel,
 };
 use coris_workspace::Workspace;
 use coris_workspace::updates::UpdateState;
@@ -1139,19 +1139,17 @@ impl Shell {
         let reset_key = origin.filter(|_| here).map(|(key, _)| key);
         let id = spec.id;
         let hint_label = spec.hint.clone();
-        div()
-            .id(SharedString::from(format!("general-row-{id}")))
-            .relative()
-            .h(theme::room_for_two(theme::GENERAL_ROW_HEIGHT))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(size(theme::GENERAL_ROW_GAP))
-            .pl(size(theme::GENERAL_ROW_PADDING_LEFT))
-            .pr(size(theme::GENERAL_ROW_PADDING_RIGHT))
-            .when(!first, |r| {
-                r.border_t_1().border_color(color(theme::BORDER))
-            })
+        let name = div().child(spec.name).children(from.map(|text| {
+            div()
+                .id(SharedString::from(format!("general-from-{id}")))
+                .text_size(theme::text(theme::GENERAL_FROM_SIZE))
+                .text_color(color(theme::SUBTLE))
+                .aria_label(text)
+                .child(text)
+                .test_support()
+        }));
+        let hint = spec.hint_element.unwrap_or_else(|| row_hint(spec.hint));
+        setting_row(format!("general-row-{id}"), first, name, hint)
             .when(here, |r| {
                 r.child(
                     div()
@@ -1169,43 +1167,6 @@ impl Shell {
                         .test_support(),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(size(theme::SPACE_6))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                            .child(spec.name)
-                            .children(from.map(|text| {
-                                div()
-                                    .id(SharedString::from(format!("general-from-{id}")))
-                                    .text_size(theme::text(theme::GENERAL_FROM_SIZE))
-                                    .text_color(color(theme::SUBTLE))
-                                    .aria_label(text)
-                                    .child(text)
-                                    .test_support()
-                            })),
-                    )
-                    .child(match spec.hint_element {
-                        Some(element) => element,
-                        None => div()
-                            .text_size(theme::text(theme::TEXT_SM))
-                            .text_color(color(theme::MUTED))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(spec.hint)
-                            .into_any_element(),
-                    }),
-            )
             .children(reset_key.filter(|_| !locked).map(|key| {
                 chip()
                     .id(SharedString::from(format!("general-reset-{id}")))
@@ -1231,45 +1192,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let enabled = !is_user_only(key) || self.general.scope == GeneralScope::User;
-        div()
-            .flex()
-            .flex_shrink_0()
-            .rounded(size(theme::RADIUS_BUTTON))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .overflow_hidden()
-            .children(options.iter().enumerate().map(|(i, (text, value))| {
-                let active = i == chosen;
-                let value = value.clone();
-                div()
-                    .id(SharedString::from(format!("general-{id}-{i}")))
-                    .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_SM))
-                    .px(size(theme::SPACE_10))
-                    .flex()
-                    .items_center()
-                    .text_size(theme::text(theme::TEXT_SM))
-                    .whitespace_nowrap()
-                    .when(i > 0, |s| {
-                        s.border_l_1().border_color(color(theme::BORDER_STRONG))
-                    })
-                    .when(active, |s| {
-                        s.bg(color(theme::SELECTED))
-                            .text_color(color(theme::FOREGROUND_BRIGHT))
-                    })
-                    .when(!active, |s| s.text_color(color(theme::MUTED)))
-                    .aria_label(*text)
-                    .aria_selected(active)
-                    .child(*text)
-                    .when(enabled && !active, |s| {
-                        s.cursor_pointer().on_click(cx.listener(
-                            move |this, _: &ClickEvent, window, cx| {
-                                this.write_general(key, value.clone(), window, cx)
-                            },
-                        ))
-                    })
-                    .test_support()
-            }))
-            .into_any_element()
+        let labels: Vec<_> = options.iter().map(|(text, _)| *text).collect();
+        let values: Vec<_> = options.iter().map(|(_, value)| value.clone()).collect();
+        let pick = enabled.then_some(
+            move |this: &mut Self, at: usize, window: &mut Window, cx: &mut Context<Self>| {
+                this.write_general(key, values[at].clone(), window, cx)
+            },
+        );
+        segments(&format!("general-{id}"), &labels, chosen, pick, cx)
     }
 
     pub(crate) fn switch_row(
@@ -1321,69 +1251,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> RowSpec {
         let enabled = !is_user_only(key) || self.general.scope == GeneralScope::User;
-        let px = current.px();
-        let step = |text: &'static str, label: &'static str, to: u16, cx: &mut Context<Self>| {
-            let active = enabled && to != px;
-            div()
-                .id(SharedString::from(format!(
-                    "general-{id}-{}",
-                    label.to_lowercase()
-                )))
-                .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_BASE))
-                .px(size(theme::SPACE_10))
-                .flex()
-                .items_center()
-                .text_color(color(if active {
-                    theme::FOREGROUND_BRIGHT
-                } else {
-                    theme::SUBTLE
-                }))
-                .aria_label(format!("{label} {}", name.to_lowercase()))
-                .child(text)
-                .when(active, |s| {
-                    s.cursor_pointer().on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            this.write_general(key, json!(to), window, cx)
-                        },
-                    ))
-                })
-                .test_support()
-        };
-        let control = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .rounded(size(theme::RADIUS_BUTTON))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .overflow_hidden()
-            .text_size(theme::text(theme::TEXT_SM))
-            .child(step(
-                "\u{2212}",
-                "Decrease",
-                FontSize::new(px.saturating_sub(1)).px(),
-                cx,
-            ))
-            .child(
-                div()
-                    .id(SharedString::from(format!("general-{id}")))
-                    .w(size(theme::GENERAL_FONT_SIZE_WIDTH))
-                    .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_SM))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(color(theme::BORDER_STRONG))
-                    .font_family(Fonts::mono(cx))
-                    .text_size(theme::code(theme::TEXT_SM))
-                    .text_color(color(theme::FOREGROUND_BRIGHT))
-                    .aria_label(px.to_string())
-                    .child(px.to_string())
-                    .test_support(),
-            )
-            .child(step("+", "Increase", FontSize::new(px + 1).px(), cx))
-            .into_any_element();
+        let write = enabled.then_some(
+            move |this: &mut Self, px: u16, window: &mut Window, cx: &mut Context<Self>| {
+                this.write_general(key, json!(px), window, cx)
+            },
+        );
+        let control = stepper(&format!("general-{id}"), name, current, write, cx);
         RowSpec::new(id, name, hint, Some(key), control)
     }
 
@@ -1753,7 +1626,167 @@ pub(crate) fn column<const N: usize>(sections: [AnyElement; N]) -> impl IntoElem
         .children(sections)
 }
 
-/// A chip with "▾", 26 high.
+/// A row of a settings card: a name above its hint. The caller adds the
+/// control at its end.
+pub(crate) fn setting_row(id: String, first: bool, name: Div, hint: AnyElement) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .relative()
+        .h(theme::room_for_two(theme::GENERAL_ROW_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(size(theme::GENERAL_ROW_GAP))
+        .pl(size(theme::GENERAL_ROW_PADDING_LEFT))
+        .pr(size(theme::GENERAL_ROW_PADDING_RIGHT))
+        .when(!first, |r| {
+            r.border_t_1().border_color(color(theme::BORDER))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    name.flex()
+                        .items_baseline()
+                        .gap(size(theme::SPACE_6))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_color(color(theme::FOREGROUND_BRIGHT)),
+                )
+                .child(hint),
+        )
+}
+
+/// The plain hint of a [`setting_row`].
+pub(crate) fn row_hint(text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .text_size(theme::text(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .child(text.into())
+        .into_any_element()
+}
+
+/// Choices side by side, the one at `chosen` lit, `<id>-<n>` each. `pick`
+/// gets the one clicked; without it they are only shown.
+pub(crate) fn segments(
+    id: &str,
+    options: &[&'static str],
+    chosen: usize,
+    pick: Option<impl Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>) + Clone + 'static>,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .rounded(size(theme::RADIUS_BUTTON))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .overflow_hidden()
+        .children(options.iter().enumerate().map(|(i, text)| {
+            let active = i == chosen;
+            div()
+                .id(SharedString::from(format!("{id}-{i}")))
+                .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_SM))
+                .px(size(theme::SPACE_10))
+                .flex()
+                .items_center()
+                .text_size(theme::text(theme::TEXT_SM))
+                .whitespace_nowrap()
+                .when(i > 0, |s| {
+                    s.border_l_1().border_color(color(theme::BORDER_STRONG))
+                })
+                .when(active, |s| {
+                    s.bg(color(theme::SELECTED))
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                })
+                .when(!active, |s| s.text_color(color(theme::MUTED)))
+                .aria_label(*text)
+                .aria_selected(active)
+                .child(*text)
+                .when_some(pick.clone().filter(|_| !active), |s, pick| {
+                    s.cursor_pointer().on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| pick(this, i, window, cx),
+                    ))
+                })
+                .test_support()
+        }))
+        .into_any_element()
+}
+
+/// A size of `name` between − and +: `<id>-decrease`, `<id>` and
+/// `<id>-increase`. They give `write` one pixel less or more, within the
+/// range of the size; without it the size is only shown.
+pub(crate) fn stepper<const MIN: u16, const MAX: u16>(
+    id: &str,
+    name: &str,
+    current: PixelSize<MIN, MAX>,
+    write: Option<impl Fn(&mut Shell, u16, &mut Window, &mut Context<Shell>) + Clone + 'static>,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let px = current.px();
+    let step =
+        |text: &'static str, label: &'static str, to: u16, cx: &mut Context<Shell>| {
+            let write = write.clone().filter(|_| to != px);
+            div()
+                .id(SharedString::from(format!("{id}-{}", label.to_lowercase())))
+                .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_BASE))
+                .px(size(theme::SPACE_10))
+                .flex()
+                .items_center()
+                .text_color(color(if write.is_some() {
+                    theme::FOREGROUND_BRIGHT
+                } else {
+                    theme::SUBTLE
+                }))
+                .aria_label(format!("{label} {}", name.to_lowercase()))
+                .child(text)
+                .when_some(write, |s, write| {
+                    s.cursor_pointer().on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| write(this, to, window, cx),
+                    ))
+                })
+                .test_support()
+        };
+    let less = PixelSize::<MIN, MAX>::new(px.saturating_sub(1)).px();
+    let more = PixelSize::<MIN, MAX>::new(px + 1).px();
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded(size(theme::RADIUS_BUTTON))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .overflow_hidden()
+        .text_size(theme::text(theme::TEXT_SM))
+        .child(step("\u{2212}", "Decrease", less, cx))
+        .child(
+            div()
+                .id(SharedString::from(id.to_owned()))
+                .w(size(theme::GENERAL_FONT_SIZE_WIDTH))
+                .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_SM))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_l_1()
+                .border_r_1()
+                .border_color(color(theme::BORDER_STRONG))
+                .font_family(Fonts::mono(cx))
+                .text_size(theme::code(theme::TEXT_SM))
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .aria_label(px.to_string())
+                .child(px.to_string())
+                .test_support(),
+        )
+        .child(step("+", "Increase", more, cx))
+        .into_any_element()
+}
+
 /// A switch, on or off; the caller makes it act.
 pub(crate) fn switch(id: String, on: bool) -> Stateful<Div> {
     div()
@@ -1780,6 +1813,7 @@ pub(crate) fn switch(id: String, on: bool) -> Stateful<Div> {
         .aria_label(if on { "On" } else { "Off" })
 }
 
+/// A chip with "▾", 26 high.
 pub(crate) fn dropdown_chip(
     id: impl Into<gpui_kit::ElementId>,
     text: String,
@@ -1793,7 +1827,12 @@ pub(crate) fn dropdown_chip(
         .text_color(color(theme::FOREGROUND_BRIGHT))
         .aria_label(text.clone())
         .child(text)
-        .child(div().text_color(color(theme::MUTED)).child("▾"))
+        .child(arrow())
+}
+
+/// What a chip that opens a menu ends with.
+pub(crate) fn arrow() -> Div {
+    div().text_color(color(theme::MUTED)).child("▾")
 }
 
 /// A 190×26 text field in the code font.

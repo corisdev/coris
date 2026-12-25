@@ -1,28 +1,31 @@
 //! The Appearance page of Settings (`016`, `SettingsAppearance.dc.html`):
-//! the themes, how code is coloured, and a preview. A choice is saved in the
-//! user's settings at once and draws the whole window, the preview with it.
+//! the themes, how code is coloured, fonts, layout, and a preview. A choice
+//! is saved in the user's settings at once and draws the whole window, the
+//! preview with it.
 
 use std::ops::Range;
 
-use coris_settings::ColorTheme;
+use coris_settings::{ChatWidth, ColorTheme, Density, FontUse, ReduceMotion};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, BoxShadow, ClickEvent, Context, Div, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _, div, point, px,
-    relative, rgb,
+    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, Div, Entity, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Task,
+    TestSupportExt as _, Window, canvas, div, point, px, relative, rgb,
 };
+use serde_json::Value;
 
-use crate::Shell;
-use crate::general_view::switch;
+use crate::general_view::{arrow, row_hint, segments, setting_row, stepper, switch};
 use crate::icons::{Codicon, codicon};
 use crate::keymap_view::scope_line;
-use crate::settings_view::section_head;
+use crate::select_menu::{self, Choices, Opener, Row, SelectEvent, SelectMenu};
+use crate::settings_view::{SettingsSection, section_head};
 use crate::theme::{self, color, size};
 use crate::theme_picker::CodeStyle;
-use crate::themes;
-use crate::widgets::Fonts;
+use crate::widgets::{Fonts, InstalledFonts, chip as plain_chip, system_motion};
+use crate::{CenterTab, Shell, themes};
 
 /// The cards: a theme, its short name and what sets it apart. The other
 /// themes are chips.
@@ -33,6 +36,88 @@ const CARDS: [(ColorTheme, &str, &str); 5] = [
     (ColorTheme::OneDarkProMix, "Mix", "Default"),
     (ColorTheme::OneDarkProNightFlat, "Night Flat", "Near black"),
 ];
+
+/// The chips of the page that open a menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Select {
+    InterfaceFont,
+    CodeFont,
+    ChatWidth,
+    ReduceMotion,
+}
+
+impl Select {
+    const fn font(font: FontUse) -> Self {
+        match font {
+            FontUse::Interface => Self::InterfaceFont,
+            FontUse::Code => Self::CodeFont,
+        }
+    }
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::InterfaceFont => "appearance-ui-font",
+            Self::CodeFont => "appearance-code-font",
+            Self::ChatWidth => "appearance-chat-width",
+            Self::ReduceMotion => "appearance-reduce-motion",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::InterfaceFont => "Interface font",
+            Self::CodeFont => "Code font",
+            Self::ChatWidth => "Chat column width",
+            Self::ReduceMotion => "Reduce motion",
+        }
+    }
+}
+
+const MOTIONS: [(ReduceMotion, &str); 3] = [
+    (ReduceMotion::System, "System"),
+    (ReduceMotion::On, "On"),
+    (ReduceMotion::Off, "Off"),
+];
+
+/// The menus of the page: one is open at a time.
+pub(crate) struct Selects {
+    chips: [Opener; 4],
+    pub(crate) open: Option<(Select, Entity<SelectMenu>)>,
+    /// Reading the installed fonts.
+    fonts: Option<Task<()>>,
+}
+
+impl Selects {
+    pub(crate) fn new(cx: &App) -> Self {
+        Self {
+            chips: std::array::from_fn(|_| Opener::new(cx)),
+            open: None,
+            fonts: None,
+        }
+    }
+
+    pub(crate) fn chip(&self, which: Select) -> &Opener {
+        &self.chips[which as usize]
+    }
+}
+
+fn width_name(width: ChatWidth) -> String {
+    let px = width.px();
+    px.map_or_else(|| "Full width".into(), |px| format!("{px} px"))
+}
+
+/// A caption over a card of rows.
+fn section(text: &'static str, rows: impl IntoIterator<Item = AnyElement>) -> Div {
+    div().child(caption(text)).child(
+        div()
+            .rounded(size(theme::RADIUS_CARD))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::PANEL))
+            .overflow_hidden()
+            .children(rows),
+    )
+}
 
 /// The code of the preview, each part with its style in the highlight theme.
 /// The last three of `syntax_tokens`' names are brackets by depth.
@@ -325,7 +410,7 @@ impl Shell {
             .child(scope_line())
             .child(section_head(
                 "Appearance",
-                "Theme and code colors. Changes apply immediately; the preview on the right uses your settings.",
+                "Theme, code colors, fonts and density. Changes apply immediately; the preview on the right uses your settings.",
             ))
             .child(
                 div()
@@ -346,7 +431,9 @@ impl Shell {
                             .flex_col()
                             .gap(size(theme::GENERAL_GAP))
                             .child(self.theme_choices(cx))
-                            .child(self.code_switches(cx)),
+                            .child(self.code_switches(cx))
+                            .child(self.fonts_section(cx))
+                            .child(self.layout_section(cx)),
                     )
                     .child(self.appearance_preview(cx)),
             )
@@ -463,10 +550,326 @@ impl Shell {
         )
     }
 
+    /// Saves `value` as `appearance.<key>`.
+    fn write_appearance(
+        &mut self,
+        key: &str,
+        label: &str,
+        value: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.write_user_setting(&format!("appearance.{key}"), label, value, window, cx);
+    }
+
+    fn fonts_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = &self.appearance;
+        let sizes = [
+            (
+                FontUse::Interface,
+                "Menus, lists, chat text",
+                &now.interface_font,
+                now.interface_font_size,
+                "appearance-ui-size",
+                "interface_font_size",
+            ),
+            (
+                FontUse::Code,
+                "Editor, terminal, diffs, paths",
+                &now.code_font,
+                now.code_font_size,
+                "appearance-code-size",
+                "code_font_size",
+            ),
+        ];
+        let mut rows = Vec::new();
+        for (font, hint, chosen, px, id, key) in sizes {
+            let which = Select::font(font);
+            let name = SharedString::from(format!("{} size", which.label()));
+            let write = {
+                let name = name.clone();
+                move |this: &mut Self, px: u16, window: &mut Window, cx: &mut Context<Self>| {
+                    this.write_appearance(key, &name, px.into(), window, cx)
+                }
+            };
+            rows.push(
+                setting_row(
+                    format!("{}-row", which.id()),
+                    rows.is_empty(),
+                    div().child(which.label()),
+                    row_hint(hint),
+                )
+                .child(self.font_chip(font, chosen.as_deref(), cx))
+                .child(stepper(id, &name, px, Some(write), cx))
+                .test_support()
+                .into_any_element(),
+            );
+        }
+        let on = now.ligatures;
+        let label = "Ligatures in code";
+        let ligatures = setting_row(
+            "appearance-ligatures-row".into(),
+            false,
+            div().child(label),
+            row_hint("Draw -> and != as single glyphs"),
+        )
+        .child(
+            div()
+                .text_size(theme::text(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(if on { "On" } else { "Off" }),
+        )
+        .child(
+            switch("appearance-ligatures".into(), on)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.write_appearance("ligatures", label, (!on).into(), window, cx)
+                }))
+                .test_support(),
+        );
+        rows.push(ligatures.test_support().into_any_element());
+        section("FONTS", rows)
+    }
+
+    fn layout_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = &self.appearance;
+        let (chosen, hint) = match now.density {
+            Density::Comfortable => (0, "Rows 26 px, tabs 36 px"),
+            Density::Compact => (1, "Rows 22 px, tabs 30 px"),
+        };
+        let pick = |this: &mut Self, at: usize, window: &mut Window, cx: &mut Context<Self>| {
+            let density = ["comfortable", "compact"][at];
+            this.write_appearance("density", "Density", density.into(), window, cx)
+        };
+        let labels = ["Comfortable", "Compact"];
+        let density = setting_row(
+            "appearance-density-row".into(),
+            true,
+            div().child("Density"),
+            row_hint(hint),
+        )
+        .aria_label(hint)
+        .child(segments(
+            "appearance-density",
+            &labels,
+            chosen,
+            Some(pick),
+            cx,
+        ));
+
+        let motion = MOTIONS.iter().find(|m| m.0 == now.reduce_motion);
+        let menus = [
+            (
+                Select::ChatWidth,
+                "Maximum width of messages in the center",
+                width_name(now.chat_width),
+            ),
+            (
+                Select::ReduceMotion,
+                "Follows the system setting unless changed here",
+                motion.map_or("", |m| m.1).to_owned(),
+            ),
+        ]
+        .map(|(which, hint, value)| {
+            setting_row(
+                format!("{}-row", which.id()),
+                false,
+                div().child(which.label()),
+                row_hint(hint),
+            )
+            .child(self.select_chip(which, value, None, cx))
+        });
+        let rows = [density].into_iter().chain(menus);
+        section(
+            "LAYOUT",
+            rows.map(|row| row.test_support().into_any_element()),
+        )
+    }
+
+    /// The chip names the font the settings do, with a warning when it is not
+    /// installed; without one, the font in use.
+    fn font_chip(&self, font: FontUse, chosen: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let used = font.in_use(chosen, &cx.global::<InstalledFonts>().names);
+        let name = chosen.unwrap_or(&used.name).to_owned();
+        let warning = used
+            .missing
+            .then(|| format!("{name} is not installed. Using {}.", used.name).into());
+        self.select_chip(Select::font(font), name, warning, cx)
+    }
+
+    /// A chip that opens the menu of `which`, and remembers where it is for
+    /// that.
+    fn select_chip(
+        &self,
+        which: Select,
+        value: String,
+        warning: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let opener = self.selects.chip(which).clone();
+        let open = matches!(&self.selects.open, Some((o, _)) if *o == which);
+        let chip = plain_chip()
+            .id(which.id())
+            .track_focus(&opener.focus)
+            .h(theme::room(theme::FIELD_HEIGHT, theme::TEXT_SM))
+            .px(size(theme::SPACE_10))
+            .rounded(size(theme::RADIUS_BUTTON))
+            .text_size(theme::text(theme::TEXT_SM))
+            .text_color(color(theme::FOREGROUND_BRIGHT))
+            .when(open, |c| c.border_color(color(theme::PRIMARY)))
+            .focus_visible(|c| c.border_color(color(theme::PRIMARY)))
+            .cursor_pointer()
+            .role(Role::ComboBox)
+            .aria_label(value.clone())
+            .when_some(warning, |c, text| {
+                c.child(codicon(
+                    Codicon::Warning,
+                    theme::SELECT_TICK,
+                    theme::WARNING,
+                ))
+                .aria_description(text.clone())
+                .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            })
+            .child(
+                div()
+                    .max_w(theme::column(theme::APPEARANCE_FONT_NAME))
+                    .truncate()
+                    .child(value),
+            )
+            .child(arrow())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_select(which, window, cx)
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "down" && !event.keystroke.modifiers.modified() {
+                    this.open_select(which, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .test_support();
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(chip)
+            .child(
+                canvas(move |bounds, _, _| opener.at.set(bounds), |_, _, _, _| ())
+                    .absolute()
+                    .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn open_select(
+        &mut self,
+        which: Select,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_top_dropdowns(window, cx);
+        let now = &self.appearance;
+        let choices = match which {
+            Select::InterfaceFont => Choices::Fonts(FontUse::Interface, now.interface_font.clone()),
+            Select::CodeFont => Choices::Fonts(FontUse::Code, now.code_font.clone()),
+            Select::ChatWidth => {
+                let row = |width: ChatWidth| {
+                    let note = (width == ChatWidth::default()).then_some("Default");
+                    Row::new(width_name(width), note, width == now.chat_width)
+                };
+                Choices::Fixed(ChatWidth::ALL.map(row).into())
+            }
+            Select::ReduceMotion => {
+                let system = match system_motion(now.reduce_motion, cx) {
+                    Some(true) => Some("Currently on"),
+                    Some(false) => Some("Currently off"),
+                    None => None,
+                };
+                let row = |(motion, name): (ReduceMotion, &'static str)| {
+                    let note = system.filter(|_| motion == ReduceMotion::System);
+                    Row::new(name, note, motion == now.reduce_motion)
+                };
+                Choices::Fixed(MOTIONS.map(row).into())
+            }
+        };
+        let menu = cx.new(|cx| SelectMenu::new(which.label(), choices, window, cx));
+        cx.subscribe_in(&menu, window, move |this, _, event, window, cx| {
+            if let SelectEvent::Choose(at, name) = event {
+                this.choose_select(which, *at, name, window, cx);
+            }
+            this.close_select(window, cx);
+        })
+        .detach();
+        self.selects.open = Some((which, menu));
+        cx.notify();
+    }
+
+    fn choose_select(
+        &mut self,
+        which: Select,
+        at: usize,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (key, value) = match which {
+            Select::InterfaceFont => ("interface_font", name.into()),
+            Select::CodeFont => ("code_font", name.into()),
+            Select::ChatWidth => ("chat_width", ChatWidth::ALL[at].into()),
+            Select::ReduceMotion => ("reduce_motion", MOTIONS[at].1.to_lowercase().into()),
+        };
+        self.write_appearance(key, which.label(), value, window, cx);
+    }
+
+    /// Closes the menu that is open; its chip has the focus again.
+    pub(crate) fn close_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((which, _)) = self.selects.open.take() {
+            self.selects.chip(which).focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The open menu, over the window. It closes when the page is left.
+    pub(crate) fn select_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (which, menu) = self.selects.open.as_ref()?;
+        let shown = self.center == CenterTab::Settings
+            && self.settings_section == SettingsSection::Appearance;
+        if !shown {
+            self.selects.open = None;
+            cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
+            return None;
+        }
+        Some(select_menu::overlay(
+            menu,
+            self.selects.chip(*which).at.get(),
+        ))
+    }
+
+    /// Reads the installed fonts again: one may have come since the start,
+    /// and it is in use at once when the settings name it.
+    pub(crate) fn read_fonts(&mut self, cx: &mut Context<Self>) {
+        let read = InstalledFonts::read(cx);
+        self.selects.fonts = Some(cx.spawn(async move |this, cx| {
+            let fonts = read.await;
+            this.update(cx, |this, cx| this.fonts_read(fonts, cx)).ok();
+        }));
+    }
+
+    pub(crate) fn fonts_read(&mut self, fonts: InstalledFonts, cx: &mut Context<Self>) {
+        cx.set_global(fonts);
+        // A preview of a theme is left alone; closing it does the same.
+        let same = Fonts::of(&self.appearance, cx) == *cx.global::<Fonts>();
+        if !same && self.theme_picker.is_none() {
+            crate::apply_theme(&self.appearance, cx);
+        }
+        cx.notify();
+    }
+
     /// A small window: a chat with an edit. Its colours are the window's own.
     fn appearance_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mono = Fonts::mono(cx);
-        let code_size: Pixels = size(f32::from(self.editor_settings().font_size.px()));
         let bar = || {
             div()
                 .h(theme::height(theme::TAB_BAR_HEIGHT))
@@ -476,6 +879,7 @@ impl Shell {
                 .border_color(color(theme::BORDER))
         };
         let tabs = bar()
+            .id("appearance-preview-tabs")
             .bg(color(theme::PANEL))
             .border_b_1()
             .child(
@@ -502,7 +906,8 @@ impl Shell {
                     .px(size(theme::SPACE_12))
                     .text_color(color(theme::MUTED))
                     .child("orders.rs"),
-            );
+            )
+            .test_support();
         let edit = div()
             .rounded(size(theme::RADIUS_BUTTON))
             .border_1()
@@ -510,6 +915,7 @@ impl Shell {
             .overflow_hidden()
             .child(
                 bar()
+                    .id("appearance-preview-edit")
                     .px(size(theme::SPACE_10))
                     .gap(size(theme::SPACE_8))
                     .border_b_1()
@@ -521,11 +927,14 @@ impl Shell {
                     .child("Edit")
                     .child(
                         div()
+                            .id("appearance-preview-path")
                             .font_family(mono.clone())
                             .text_size(theme::code(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
-                            .child("src/routes/orders.rs"),
-                    ),
+                            .child("src/routes/orders.rs")
+                            .test_support(),
+                    )
+                    .test_support(),
             )
             .child(
                 div()
@@ -533,10 +942,16 @@ impl Shell {
                     .px(size(theme::SPACE_10))
                     .bg(color(theme::SUNKEN))
                     .font_family(mono.clone())
-                    .text_size(code_size)
+                    .font_features(theme::ligatures())
+                    .text_size(theme::code(theme::TEXT_BASE))
                     .line_height(relative(1.6))
                     .whitespace_nowrap()
-                    .child(preview_code(cx)),
+                    .child(
+                        div()
+                            .id("appearance-preview-code")
+                            .child(preview_code(cx))
+                            .test_support(),
+                    ),
             );
         div()
             .w(size(theme::APPEARANCE_PREVIEW_WIDTH))
@@ -568,6 +983,7 @@ impl Shell {
                             .gap(size(theme::SPACE_12))
                             .child(
                                 div()
+                                    .id("appearance-preview-message")
                                     .self_end()
                                     .max_w(relative(0.84))
                                     .py(size(theme::SPACE_8))
@@ -575,7 +991,8 @@ impl Shell {
                                     .rounded(size(theme::RADIUS_CARD))
                                     .bg(color(theme::ELEVATED))
                                     .text_color(color(theme::FOREGROUND_BRIGHT))
-                                    .child("Add a refund endpoint to orders."),
+                                    .child("Add a refund endpoint to orders.")
+                                    .test_support(),
                             )
                             .child("I\u{2019}ll add the route and a handler, then run the tests.")
                             .child(edit),
@@ -620,7 +1037,7 @@ fn preview_code(cx: &Context<Shell>) -> StyledText {
 pub(crate) mod tests {
     use coris_project::FsEvent;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{ListOffset, TestAppContext, WindowHandle};
+    use gpui_kit::{ListOffset, Pixels, TestAppContext, WindowHandle};
 
     use super::*;
     use crate::agent_sessions::window_tests::git;
@@ -628,20 +1045,19 @@ pub(crate) mod tests {
     use crate::files::tests::{Opened, open_proj, right_click, write};
     use crate::git_panel::tests::{click, label, present, with};
     use crate::lsp::tests::user_text;
-    use crate::widgets::InstalledFonts;
 
-    fn open_page(cx: &mut TestAppContext) -> Opened {
+    pub(crate) fn open_page(cx: &mut TestAppContext) -> Opened {
         let o = open_proj(cx, |p| write(p, "a.rs", "fn main() {}\n"));
         click(cx, o.window, "title-settings");
         click(cx, o.window, "settings-nav-appearance");
         o
     }
 
-    fn saved(o: &Opened) -> serde_json::Value {
+    pub(crate) fn saved(o: &Opened) -> serde_json::Value {
         serde_json::from_str::<serde_json::Value>(&user_text(o)).unwrap()["appearance"].clone()
     }
 
-    fn bounds(
+    pub(crate) fn bounds(
         cx: &mut TestAppContext,
         window: WindowHandle<gpui_kit::base::Root>,
         id: &str,
@@ -656,6 +1072,18 @@ pub(crate) mod tests {
         let text = serde_json::json!({ "appearance": appearance }).to_string();
         write(&user, "settings.json", &text);
         crate::tests::deliver(cx, o.window, &o.shell, FsEvent::DirChanged(user));
+    }
+
+    /// Fonts found when the page opened, those with "Mono" or "Code" in the
+    /// name for code. A test has none.
+    pub(crate) fn install(cx: &mut TestAppContext, names: &[&str]) {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let fixed = names
+            .iter()
+            .filter(|n| n.contains("Mono") || n.contains("Code"));
+        let fixed = Some(fixed.cloned().collect());
+        cx.update(|cx| cx.set_global(InstalledFonts { names, fixed }));
+        cx.run_until_parked();
     }
 
     fn heights(cx: &mut TestAppContext, o: &Opened, ids: &[&str]) -> Vec<f32> {
@@ -760,8 +1188,7 @@ pub(crate) mod tests {
             theme::MONO_FONT_FALLBACK.to_owned(),
         );
         assert_eq!(fonts(cx), system, "a test has no fonts");
-        let installed = ["Inter", "JetBrains Mono", "Noto Sans"].map(str::to_owned);
-        cx.update(|cx| cx.set_global(InstalledFonts(installed.into())));
+        install(cx, &["Inter", "JetBrains Mono", "Noto Sans"]);
         look(
             cx,
             &o,
@@ -828,7 +1255,7 @@ pub(crate) mod tests {
         );
         assert!(measured());
 
-        cx.update(|cx| cx.set_global(InstalledFonts(vec!["Fira Code".into()])));
+        install(cx, &["Fira Code"]);
         for change in [
             serde_json::json!({ "code_font": "Fira Code" }),
             serde_json::json!({ "code_font_size": 15 }),
@@ -879,6 +1306,93 @@ pub(crate) mod tests {
             assert_eq!(label(cx, o.window, &id), "Off");
             assert_eq!(saved(&o)[key], false);
         }
+    }
+
+    /// `016` US2.1 to US2.4.
+    #[gpui_kit::test]
+    fn fonts_and_layout_are_saved_by_their_controls(cx: &mut TestAppContext) {
+        let o = open_page(cx);
+        let rows = [
+            "appearance-ui-font-row",
+            "appearance-code-font-row",
+            "appearance-ligatures-row",
+            "appearance-density-row",
+            "appearance-chat-width-row",
+            "appearance-reduce-motion-row",
+        ];
+        assert_eq!(heights(cx, &o, &rows), [44.; 6]);
+        for (id, key) in [
+            ("appearance-ui-size", "interface_font_size"),
+            ("appearance-code-size", "code_font_size"),
+        ] {
+            let (less, more) = (format!("{id}-decrease"), format!("{id}-increase"));
+            click(cx, o.window, &more);
+            assert_eq!(saved(&o)[key], 14);
+            assert_eq!(label(cx, o.window, id), "14");
+            for (step, end) in [(&more, 18), (&less, 11)] {
+                for _ in 0..9 {
+                    click(cx, o.window, step);
+                }
+                assert_eq!(saved(&o)[key], end, "it stops there");
+                assert_eq!(label(cx, o.window, id), end.to_string());
+            }
+            look(cx, &o, serde_json::json!({}));
+        }
+        assert_eq!(label(cx, o.window, "appearance-ligatures"), "On");
+        click(cx, o.window, "appearance-ligatures");
+        assert_eq!(label(cx, o.window, "appearance-ligatures"), "Off");
+        assert_eq!(saved(&o)["ligatures"], false);
+
+        let hint = |cx: &mut TestAppContext| label(cx, o.window, "appearance-density-row");
+        assert_eq!(hint(cx), "Rows 26 px, tabs 36 px");
+        click(cx, o.window, "appearance-density-1");
+        assert_eq!(saved(&o)["density"], "compact");
+        assert_eq!(hint(cx), "Rows 22 px, tabs 30 px");
+        click(cx, o.window, "appearance-density-0");
+        assert_eq!(saved(&o)["density"], "comfortable");
+        assert_eq!(hint(cx), "Rows 26 px, tabs 36 px");
+        assert!(present(cx, o.window, "status-saved"));
+    }
+
+    /// SC-003: the preview is drawn with what the page chooses.
+    #[gpui_kit::test]
+    fn the_preview_follows_fonts_and_layout(cx: &mut TestAppContext) {
+        let o = open_page(cx);
+        let ids = [
+            "appearance-preview-message",
+            "appearance-preview-code",
+            "appearance-preview-path",
+            "appearance-preview-tabs",
+            "appearance-preview-edit",
+        ];
+        let line = |size: f32| (size * std::f32::consts::GOLDEN_RATIO).round();
+        // The message has 8 above and below; the code eight lines.
+        let expected = |ui: f32, code: f32, bar: f32| {
+            [
+                line(ui) + 16.,
+                (code * 1.6).round() * 8.,
+                line(code - 1.),
+                bar,
+                bar,
+            ]
+        };
+        let check = |cx: &mut TestAppContext, ui, code, bar| {
+            let drawn = heights(cx, &o, &ids);
+            for ((id, is), wanted) in ids.iter().zip(drawn).zip(expected(ui, code, bar)) {
+                assert!((is - wanted).abs() <= 1.5, "{id}: {is}, not {wanted}");
+            }
+        };
+        check(cx, 13., 13., 36.);
+        click(cx, o.window, "appearance-ui-size-increase");
+        check(cx, 14., 13., 36.);
+        click(cx, o.window, "appearance-code-size-increase");
+        click(cx, o.window, "appearance-code-size-increase");
+        check(cx, 14., 15., 36.);
+        click(cx, o.window, "appearance-density-1");
+        check(cx, 14., 15., 30.);
+        click(cx, o.window, "appearance-ligatures");
+        let off = gpui_kit::FontFeatures::disable_ligatures();
+        assert_eq!(with(cx, o.window, |_, _| theme::ligatures()), off);
     }
 
     #[gpui_kit::test]
