@@ -715,6 +715,9 @@ struct Item {
     /// changes, drawn as the chat's bar while any is left (`030` FR-013).
     changes: Option<coris_agent::ChangeTally>,
     workdir: PathBuf,
+    /// The folders added to the session (`085`): a path in one starts with
+    /// its name.
+    folders: Vec<PathBuf>,
     /// The agent runs a newer adapter than the one Coris pins (`061`).
     above_pin: bool,
     /// The agent chats with the installed `claude` (`062`).
@@ -1124,6 +1127,14 @@ fn chat_view(
             .then(|| crate::background_tasks::chip(&info.id, running_tasks, tasks_open, cx)),
         list: tasks_open.then(|| crate::background_tasks::list(&agents, &info.id, &mono, cx)),
     };
+    let folders = crate::agent_sessions::folder_parts(agents.read(cx), &info.id, side, cx);
+    let folders_waiting = (!side)
+        .then(|| crate::agent_sessions::folders_waiting_line(agents.read(cx), &info.id, cx))
+        .flatten();
+    let own_line = {
+        let session = agents.read(cx).session(&info.id);
+        session.and_then(|s| crate::agent_sessions::own_line(s, cx))
+    };
     let context = {
         let a = agents.read(cx);
         a.session(&info.id).map(|s| {
@@ -1168,6 +1179,11 @@ fn chat_view(
             .suggestion(&info.id, empty)
             .map(str::to_owned)
     };
+    let (refused, unfolded, model_focus) = agents
+        .read(cx)
+        .session(&info.id)
+        .map(|s| (s.refused.clone(), s.unfolded.clone(), s.model_focus.clone()))
+        .unwrap_or_default();
     let agent_rows = if menu == Some(composer::ComposerMenu::Agent) {
         crate::new_session::agent_cards(agents.read(cx))
     } else {
@@ -1427,6 +1443,7 @@ fn chat_view(
                 agent: s.info.agent_name.clone(),
                 changes,
                 workdir: s.info.workdir.dir().to_path_buf(),
+                folders: s.info.extra_folders.clone(),
                 above_pin: a
                     .adapter(&s.info.agent_id)
                     .is_some_and(|info| info.above_pin().is_some()),
@@ -1758,13 +1775,26 @@ fn chat_view(
                 .children(composer::context_notice(&info, cx))
                 .children(servers_notice(&agents, &info.id, cx))
                 .children(crate::mcp_popover::mcp_notice_card(&agents, &info.id, cx))
+                .children(
+                    refused
+                        .filter(|_| !side)
+                        .map(|r| refused_choice(&info, &r, &composer, cx)),
+                )
+                .children(folders_waiting)
+                .children(own_line)
                 .child(composer::render(
                     &info,
                     &composer,
-                    (menu, &subagents, context, mcp, tasks),
+                    (menu, &subagents, context, mcp, tasks, folders),
                     (pick, &scroll),
                     (mention.as_ref(), &gone),
-                    (side, font, agent_rows, suggestion),
+                    (
+                        side,
+                        font,
+                        agent_rows,
+                        suggestion,
+                        (unfolded.as_deref(), model_focus.as_ref()),
+                    ),
                     cx,
                 ))
                 .child(composer_cap(&agents, &info.id, &composer))
@@ -2328,6 +2358,32 @@ fn status_line(
         .justify_center()
         .child(line)
         .into_any_element()
+}
+
+/// What the agent did not take, over the composer (`085` US1.5).
+fn refused_choice(
+    info: &coris_agent::SessionInfo,
+    refused: &crate::agent_sessions::Refused,
+    composer: &Entity<TextareaState>,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
+    let id = info.id.clone();
+    let composer = composer.clone();
+    let send = cx.listener(move |this: &mut Shell, _: &ClickEvent, window, cx| {
+        this.send_from(&composer, window, cx)
+    });
+    div()
+        .w_full()
+        .max_w(theme::chat_width())
+        .px(size(theme::SPACE_24))
+        .child(composer::refused_line(
+            &info.agent_name,
+            refused,
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_model_menu(&id, window, cx)
+            }),
+            refused.unsent.then_some(send),
+        ))
 }
 
 /// "Servers changed" above the composer (`051` US7): what was added and
@@ -3861,16 +3917,26 @@ fn tool_element(
     }
 }
 
+impl Item {
+    /// A path as the session shows it: relative to its folder, or with the
+    /// name of the added folder it is in (`085` US4.5).
+    fn shown(&self, path: &Path) -> String {
+        shown(path, &self.workdir, &self.folders)
+    }
+}
+
+fn shown(path: &Path, workdir: &Path, folders: &[PathBuf]) -> String {
+    coris_agent::folders::shown(path, workdir, folders)
+        .display()
+        .to_string()
+}
+
 /// What a tool call names: its command, else its path inside the
-/// session's folder, else its title.
-fn tool_target(call: &ToolCall, workdir: &Path) -> String {
+/// session's folders, else its title.
+fn tool_target(call: &ToolCall, workdir: &Path, folders: &[PathBuf]) -> String {
     let text = match (&call.command, call.targets().first()) {
         (Some(command), _) => command.clone(),
-        (None, Some(path)) => path
-            .strip_prefix(workdir)
-            .unwrap_or(path)
-            .display()
-            .to_string(),
+        (None, Some(path)) => shown(path, workdir, folders),
         (None, None) => call.title.clone(),
     };
     // One line, so a script or a heredoc does not break the row: its first
@@ -4047,7 +4113,7 @@ fn group_line(
                         .font_family(mono.clone())
                         .text_size(theme::code(theme::TEXT_BASE))
                         .child({
-                            let target = tool_target(running, &item.workdir);
+                            let target = tool_target(running, &item.workdir, &item.folders);
                             if target.ends_with('\u{2026}') {
                                 target
                             } else {
@@ -4164,7 +4230,7 @@ fn tool_row(
                 .font_family(mono.clone())
                 .text_size(theme::code(theme::TEXT_BASE))
                 .text_color(color(theme::MUTED))
-                .child(tool_target(call, &item.workdir)),
+                .child(tool_target(call, &item.workdir, &item.folders)),
         )
         .child(div().flex_1())
         .children(result)
@@ -4382,13 +4448,7 @@ fn permission_element(
     // As the design words it: who asks, for what, then the command or the
     // file (relative to the session's folder); an edit's diff is in the
     // tool card above.
-    let file = request.diffs.first().map(|d| {
-        d.path
-            .strip_prefix(&item.workdir)
-            .unwrap_or(&d.path)
-            .display()
-            .to_string()
-    });
+    let file = request.diffs.first().map(|d| item.shown(&d.path));
     let title = match request.kind {
         PermissionKind::Command => format!("{} wants to run a command", item.agent),
         PermissionKind::Edit if file.is_some() => format!("{} wants to edit a file", item.agent),
@@ -4469,6 +4529,7 @@ fn notice_element(
         Notice::TurnEnded { reason } => {
             line(format!("The turn ended: {reason}")).into_any_element()
         }
+        Notice::Folders(text) => line(text.clone()).into_any_element(),
         Notice::Unsupported { kind, name } => {
             line(format!("{kind} \u{201c}{name}\u{201d} is not shown")).into_any_element()
         }
@@ -4558,7 +4619,13 @@ fn notice_element(
                 .test_support()
                 .into_any_element()
         }
-        Notice::LoginNeeded { message, methods } => {
+        Notice::LoginNeeded { done: true, .. } => boxed(theme::BORDER_STRONG)
+            .child("Logged in")
+            .test_support()
+            .into_any_element(),
+        Notice::LoginNeeded {
+            message, methods, ..
+        } => {
             let mut row = actions;
             for (n, method) in methods.iter().enumerate() {
                 let sid = sid.clone();
@@ -4569,9 +4636,9 @@ fn notice_element(
                         method.name.clone(),
                     )
                     .on_click(act(shell, move |this, window, cx| {
-                        match &method.terminal_args {
-                            Some(args) => this.login_in_terminal(&sid, args.clone(), window, cx),
-                            None => this.agents.read(cx).authenticate(&sid, &method.id),
+                        let session = this.agents.read(cx).session(&sid);
+                        if let Some(agent) = session.map(|s| s.info.agent_id.clone()) {
+                            this.log_in_with(&agent, &method, window, cx);
                         }
                     }))
                     .test_support(),
@@ -5148,10 +5215,10 @@ mod tests {
             subagent: None,
             parent: None,
         };
-        let dir = std::path::Path::new("/w");
-        assert_eq!(tool_target(&call("cargo test"), dir), "cargo test");
+        let target = |command: &str| tool_target(&call(command), std::path::Path::new("/w"), &[]);
+        assert_eq!(target("cargo test"), "cargo test");
         assert_eq!(
-            tool_target(&call("\n  cd /w; python3 - <<'EOF'\np='a'\nEOF\n"), dir),
+            target("\n  cd /w; python3 - <<'EOF'\np='a'\nEOF\n"),
             "cd /w; python3 - <<'EOF'\u{2026}"
         );
     }

@@ -547,7 +547,7 @@ mod tests {
     }
 
     fn start_process(cx: &mut TestAppContext, shell: &Entity<Shell>, folder: &Path) {
-        agents(cx, shell).update(cx, |a, cx| a.warm_up(ID, folder, cx));
+        agents(cx, shell).update(cx, |a, cx| a.warm_up(ID, folder, Vec::new(), cx));
         cx.run_until_parked();
     }
 
@@ -854,6 +854,8 @@ mod tests {
                     attachments: Vec::new(),
                     setup: None,
                     attempt: None,
+                    choices: Vec::new(),
+                    folders: Vec::new(),
                 };
                 agents
                     .update(cx, |a, cx| a.start(start, composer, cx))

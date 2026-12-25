@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -32,6 +32,10 @@
 //! ```sh
 //! cargo build -p coris_agent --features test-support --bin coris-fake-agent
 //! ```
+//!
+//! `chat=folders` is a session with an added folder and the list of them,
+//! `chat=plus` one that is added after the turn with the "+" menu, and
+//! `chat=own` a command that Coris has a control for (`085`).
 //!
 //! `plan` shows a plan waiting in the chat, as `PlanReview.dc.html` draws it
 //! (`069`); `plan=menu` its ways to approve, `plan=tab` its tab with two
@@ -1378,11 +1382,53 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             shell.update(cx, |shell, cx| shell.open_new_session(window, cx))
         })
         .expect("the window is open");
+        // `new-session=model`: the fake agent's model menu. The folder is
+        // trusted only once that agent is picked, so no other one starts.
+        if matches!(query, "model" | "folders") {
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| {
+                    let draft = shell.draft.clone().expect("a draft");
+                    draft.update(cx, |d, cx| d.pick_agent("fake", cx));
+                    let root = shell.workspace.projects[0].root.clone();
+                    shell.state.set_trusted(&root, true).expect("it is trusted");
+                    draft.update(cx, |_, cx| cx.notify());
+                })
+            });
+            let mut waited = 0;
+            while !cx.update(|cx| shell.read(cx).has_models(cx)) && waited < 100 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                cx.run_until_parked();
+                waited += 1;
+            }
+            let web = (query == "folders").then(|| added_folder(&shell, &mut cx));
+            cx.update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| match &web {
+                    Some(web) => {
+                        shell.add_draft_folder(web, window, cx);
+                        shell.open_folders(window, cx);
+                    }
+                    None => shell.choose_model(window, cx),
+                })
+            })
+            .expect("the window is open");
+        }
     }
     // `chat` stops at the demo's edit permission; `chat=review` allows each
     // request and opens the turn's review.
     if matches!(view, "chat" | "tasks-running" | "task-output") {
         let folder = folder.canonicalize().expect("the folder exists");
+        let web = matches!(query, "folders" | "plus").then(|| added_folder(&shell, &mut cx));
+        if query == "plus" {
+            // Trusted, so the turn waits for a permission.
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| {
+                    let root = shell.workspace.projects[0].root.clone();
+                    shell.state.set_trusted(&root, true).expect("it is trusted");
+                    shell.refresh_policies(cx);
+                })
+            });
+        }
+        let started_with: Vec<_> = web.iter().filter(|_| query == "folders").cloned().collect();
         let id = cx
             .update_window(window.into(), |_, window, cx| {
                 shell.update(cx, |shell, cx| {
@@ -1396,6 +1442,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                         attachments: Vec::new(),
                         setup: None,
                         attempt: None,
+                        choices: Vec::new(),
+                        folders: started_with,
                     };
                     shell
                         .agents
@@ -1425,6 +1473,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         let popup = match query {
             "model" => Some(crate::composer::ComposerMenu::Model),
             "mode" => Some(crate::composer::ComposerMenu::Mode),
+            "plus" => Some(crate::composer::ComposerMenu::Plus),
+            "folders" => Some(crate::composer::ComposerMenu::Folders),
             "context" => Some(crate::composer::ComposerMenu::Context),
             "more" => Some(crate::composer::ComposerMenu::Session),
             "subagents" => Some(crate::composer::ComposerMenu::AgentMap),
@@ -1433,6 +1483,23 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             }
             _ => None,
         };
+        if query == "plus" || query == "own" {
+            cx.update_window(window.into(), |_, window, cx| {
+                shell.update(cx, |shell, cx| match &web {
+                    Some(web) => shell.add_session_folder(&id, web, window, cx),
+                    None => {
+                        let session = shell.agents.read(cx).session(&id).expect("a session");
+                        let composer = session.composer.clone();
+                        composer.update(cx, |c, cx| c.set_value("/logout", window, cx));
+                        shell.send_from(&composer, window, cx);
+                    }
+                })
+            })
+            .expect("the window is open");
+            // The driver answers on its own thread.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+        }
         // `chat=subagents` adds two sub-agents and opens the Agent map;
         // `chat=subagent` opens the running one's transcript (`049`).
         if query.starts_with("subagent") {
@@ -1819,6 +1886,23 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     image.save(out).expect("the screenshot is written");
 }
 
+/// A trusted folder `web` beside the sample's own, for the views of `085`.
+fn added_folder(
+    shell: &gpui_kit::Entity<Shell>,
+    cx: &mut VisualTestAppContext,
+) -> std::path::PathBuf {
+    let web = std::env::temp_dir().join("coris-shot").join("web");
+    std::fs::create_dir_all(&web).expect("the folder is made");
+    let web = web.canonicalize().expect("the folder exists");
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            shell.state.set_trusted(&web, true).expect("it is trusted");
+            shell.refresh_added_folders(std::slice::from_ref(&web), cx);
+        })
+    });
+    web
+}
+
 /// The plans of `PlanReview.dc.html` in a session of the fake agent.
 fn sample_plan(
     shell: &mut Shell,
@@ -1904,6 +1988,8 @@ fn sample_plan(
         attachments: Vec::new(),
         setup: None,
         attempt: None,
+        choices: Vec::new(),
+        folders: Vec::new(),
     };
     let agents = shell.agents.clone();
     let id = agents
@@ -2017,6 +2103,8 @@ fn sample_diagrams(
         attachments: Vec::new(),
         setup: None,
         attempt: None,
+        choices: Vec::new(),
+        folders: Vec::new(),
     };
     let agents = shell.agents.clone();
     let id = agents

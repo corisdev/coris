@@ -5,8 +5,8 @@
 //! A slash, or the Commands button, opens the agent's commands and skills.
 
 use coris_agent::{
-    ConfigChoice, ConfigKind, ModeChoice, QueueKind, SessionId, SessionInfo, SessionState,
-    SlashCommand, matching_commands,
+    ConfigChoice, ConfigKind, ModeChoice, OwnControl, QueueKind, SessionId, SessionInfo,
+    SessionState, SlashCommand, matching_commands,
 };
 use std::collections::BTreeSet;
 
@@ -14,9 +14,9 @@ use gpui_kit::component::input::{Position, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    deferred, div,
+    App, ClickEvent, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, deferred, div,
 };
 
 use crate::Shell;
@@ -328,6 +328,14 @@ pub struct TaskParts {
     pub list: Option<gpui_kit::AnyElement>,
 }
 
+/// What the session's folders add to the composer (`085` US4): the button
+/// once there is more than one, and the menu "+" or the button opens.
+#[derive(Default)]
+pub struct FolderParts {
+    pub chip: Option<gpui_kit::AnyElement>,
+    pub menu: Option<gpui_kit::AnyElement>,
+}
+
 /// Which composer popup is open; one at a time (`Main.dc.html` @ `c31c1b2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerMenu {
@@ -346,6 +354,10 @@ pub enum ComposerMenu {
     AgentMap,
     /// The background tasks of the session (`073`).
     Tasks,
+    /// The "+" menu: what to add (`085`).
+    Plus,
+    /// The folders the session works in (`085`).
+    Folders,
     /// The MCP servers popover of `/mcp` (`052`).
     Mcp,
     /// The agent control's menu: another agent takes the draft to a New
@@ -785,24 +797,27 @@ pub fn render(
     info: &SessionInfo,
     input: &Entity<TextareaState>,
     // The open popup, the running sub-agents, the Context popover's data,
-    // and what `/mcp` and background tasks add.
-    (menu, subagents, context, mcp, tasks): (
+    // and what `/mcp`, background tasks and the session's folders add.
+    (menu, subagents, context, mcp, tasks, folders): (
         Option<ComposerMenu>,
         &[crate::subagents::Subagent],
         Option<crate::context_panel::PopoverData>,
         McpParts,
         TaskParts,
+        FolderParts,
     ),
     (pick, scroll): (usize, &gpui_kit::ScrollHandle),
     (mention, gone): (Option<&crate::mention_menu::MentionMenu>, &BTreeSet<String>),
     // Whether it is a side chat, `chat.font_size`, the agent menu's rows
-    // while it is open, and the suggested next message while it shows
-    // (`059`).
-    (side, chat_font_size, agents, suggestion): (
+    // while it is open, the suggested next message while it shows (`059`),
+    // and of the model menu the option whose values it lists and its
+    // button's focus (`085`).
+    (side, chat_font_size, agents, suggestion, (unfolded, model_focus)): (
         bool,
         f32,
         Vec<crate::new_session::AgentCard>,
         Option<String>,
+        ModelMenuState,
     ),
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
@@ -815,16 +830,7 @@ pub fn render(
         SessionState::Done => Some("Send a message to continue"),
         _ => reason,
     };
-    let model = info
-        .config
-        .iter()
-        .find(|c| c.kind == ConfigKind::Model)
-        .cloned();
-    let effort = info
-        .config
-        .iter()
-        .find(|c| c.kind == ConfigKind::Effort)
-        .cloned();
+    let options = coris_agent::shown_options(&info.config);
     let modes = info.modes.clone();
     let send = {
         let id = id.clone();
@@ -930,35 +936,30 @@ pub fn render(
                 this.child(deferred(crate::context_panel::render(data, cx)))
             })
     });
-    let model_control = (model.is_some() || effort.is_some()).then(|| {
+    let model_control = (!options.is_empty()).then(|| {
         let open = menu == Some(ComposerMenu::Model);
         let toggle = id.clone();
-        let name = model
-            .as_ref()
-            .map_or_else(|| "Model".to_owned(), |m| m.current_name().to_owned());
         div()
             .relative()
             .child(
-                control()
-                    .id("composer-model")
-                    .cursor_pointer()
-                    .when(open, |c| c.bg(color(theme::ELEVATED)))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .children(effort.as_ref().map(|e| {
-                        div()
-                            .text_color(color(theme::MUTED))
-                            .child(e.current_name().to_owned())
-                    }))
+                model_button("composer-model", &options, "Model", open, model_focus)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.toggle_composer_menu(&toggle, ComposerMenu::Model, cx)
                     }))
                     .test_support(),
             )
             .when(open, |this| {
+                let shell = cx.entity().downgrade();
+                let id = id.clone();
+                let pick: OnModelPick = std::rc::Rc::new(move |pick, window, cx| {
+                    shell
+                        .update(cx, |this, cx| this.pick_option(&id, pick, window, cx))
+                        .ok();
+                });
                 this.child(deferred(
                     popup("model-menu", theme::MODEL_MENU_WIDTH)
                         .left_0()
-                        .child(model_menu(info, model.as_ref(), effort.as_ref(), cx))
+                        .child(model_menu(&options, &info.agent_name, unfolded, pick))
                         .test_support(),
                 ))
             })
@@ -1028,6 +1029,7 @@ pub fn render(
     };
     let attach_control = {
         let session = id.clone();
+        let open = menu == Some(ComposerMenu::Plus);
         div()
             .id("composer-attach")
             .size(size(theme::CONTROL_HEIGHT))
@@ -1036,11 +1038,24 @@ pub fn render(
             .justify_center()
             .rounded(size(theme::RADIUS_BUTTON))
             .cursor_pointer()
-            .aria_label("Attach file")
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(if side {
+                "Attach file"
+            } else {
+                "Add to the message"
+            })
+            .when(open, |c| c.bg(color(theme::ELEVATED)))
             .hover(|c| c.bg(color(theme::ELEVATED)))
             .child(codicon(Codicon::Add, theme::ICON_SIZE, theme::MUTED))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.pick_attachments(&session, window, cx)
+                // A side chat keeps its session's folders: only files are
+                // left to add.
+                if side {
+                    this.pick_attachments(&session, window, cx)
+                } else {
+                    this.toggle_composer_menu(&session, ComposerMenu::Plus, cx)
+                }
             }))
             .test_support()
     };
@@ -1230,7 +1245,10 @@ pub fn render(
                         .pb(size(theme::SPACE_8))
                         .text_size(theme::text(theme::TEXT_BASE))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .relative()
                         .child(attach_control)
+                        .children(folders.menu)
+                        .children(folders.chip)
                         .children(commands_control)
                         // A side chat reads only, in the session's agent and
                         // model (`029` US1.3).
@@ -1454,7 +1472,7 @@ fn menu_row(
         )
 }
 
-fn menu_heading(text: &'static str) -> gpui_kit::Div {
+pub(crate) fn menu_heading(text: &'static str) -> gpui_kit::Div {
     div()
         .px(size(theme::SPACE_12))
         .py(size(theme::SPACE_6))
@@ -1478,30 +1496,138 @@ fn menu_footer(text: String) -> gpui_kit::Div {
         .child(text)
 }
 
-fn model_menu(
-    info: &SessionInfo,
-    model: Option<&ConfigChoice>,
-    effort: Option<&ConfigChoice>,
-    cx: &mut Context<Shell>,
+/// What a press in the model menu asks for.
+pub(crate) enum ModelPick {
+    /// `value` for an option of the agent.
+    Set {
+        option: String,
+        value: String,
+        /// The model: the menu closes on it.
+        model: bool,
+    },
+    /// Shows or hides the values of an option that has many.
+    Unfold(String),
+}
+
+/// The option whose values the model menu lists, and its button's focus.
+type ModelMenuState<'a> = (Option<&'a str>, Option<&'a FocusHandle>);
+
+pub(crate) type OnModelPick = std::rc::Rc<dyn Fn(ModelPick, &mut Window, &mut App)>;
+
+/// The model button of a session and of the draft: the model, its effort,
+/// and a rocket while the agent works faster than its slowest speed, as that
+/// can cost more (`085` US2.4).
+pub(crate) fn model_button(
+    id: &'static str,
+    config: &[ConfigChoice],
+    unnamed: &'static str,
+    open: bool,
+    focus: Option<&FocusHandle>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let of = |kind| config.iter().find(|c| c.kind == kind);
+    let name = of(ConfigKind::Model).map_or(unnamed, |m| m.current_name());
+    let effort = of(ConfigKind::Effort).map(|e| e.current_name().to_owned());
+    let faster: Vec<String> = config
+        .iter()
+        .filter(|c| c.is_faster())
+        .map(|c| format!("{}: {}", c.name, c.current_name()))
+        .collect();
+    let faster = (!faster.is_empty()).then(|| faster.join(" \u{b7} "));
+    let label: Vec<&str> = std::iter::once(name)
+        .chain(effort.as_deref())
+        .chain(faster.as_deref())
+        .collect();
+    control()
+        .id(id)
+        .cursor_pointer()
+        .tab_index(0)
+        .role(Role::Button)
+        .when_some(focus, |c, focus| c.track_focus(focus))
+        .aria_label(format!("Model: {}", label.join(", ")))
+        .aria_expanded(open)
+        // A press leaves the focus in the message.
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
+        .when(open, |c| c.bg(color(theme::ELEVATED)))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name.to_owned()),
+        )
+        .children(effort.map(|e| div().text_color(color(theme::MUTED)).child(e)))
+        .when_some(faster, |c, tip| {
+            c.child(
+                div()
+                    .id(ElementId::Name(format!("{id}-faster").into()))
+                    .aria_label(tip.clone())
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(codicon(
+                        Codicon::Rocket,
+                        theme::ICON_SIZE_SMALL,
+                        theme::WARNING,
+                    ))
+                    .test_support(),
+            )
+        })
+}
+
+/// Makes an element of the model menu act on a press, and on the keyboard.
+fn picks(
+    el: gpui_kit::Stateful<gpui_kit::Div>,
+    pick: &OnModelPick,
+    what: impl Fn() -> ModelPick + 'static,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let pick = pick.clone();
+    el.cursor_pointer()
+        .tab_index(0)
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
+        .on_click(move |_: &ClickEvent, window, cx| pick(what(), window, cx))
+}
+
+/// The model menu of a session and of the draft: the agent's models, effort,
+/// and its options for speed and the model's settings, in its words.
+/// `unfolded` is the option whose values are listed.
+pub(crate) fn model_menu(
+    config: &[ConfigChoice],
+    agent: &str,
+    unfolded: Option<&str>,
+    pick: OnModelPick,
 ) -> gpui_kit::Div {
+    let of = |kind| config.iter().find(|c| c.kind == kind);
+    let (model, effort) = (of(ConfigKind::Model), of(ConfigKind::Effort));
+    let set = |option: &ConfigChoice, value: &str| {
+        let (option, value) = (option.clone(), value.to_owned());
+        move || ModelPick::Set {
+            option: option.id.clone(),
+            value: value.clone(),
+            model: option.kind == ConfigKind::Model,
+        }
+    };
+    let line = || {
+        div()
+            .h(size(1.))
+            .my(size(theme::SPACE_6))
+            .bg(color(theme::BORDER_STRONG))
+    };
     let mut body = div().flex().flex_col();
     if let Some(model) = model {
         body = body.child(menu_heading("MODEL"));
         for (i, value) in model.values.iter().enumerate() {
-            let (sid, option, picked) = (info.id.clone(), model.id.clone(), value.value.clone());
-            body = body.child(
-                menu_row(
-                    ElementId::Name(format!("model-{i}").into()),
-                    None,
-                    value.name.clone(),
-                    value.description.clone(),
-                    value.value == model.current,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.pick_config(&sid, &option, &picked, true, cx)
-                }))
-                .test_support(),
-            );
+            let current = value.value == model.current;
+            let row = menu_row(
+                ElementId::Name(format!("model-{i}").into()),
+                None,
+                value.name.clone(),
+                value.description.clone(),
+                current,
+            )
+            .role(Role::RadioButton)
+            .aria_label(value.name.clone())
+            .aria_selected(current);
+            body = body.child(picks(row, &pick, set(model, &value.value)).test_support());
         }
     }
     if let Some(effort) = effort {
@@ -1522,35 +1648,25 @@ fn model_menu(
             .border_1()
             .border_color(color(theme::BORDER_STRONG));
         for (i, value) in effort.values.iter().enumerate() {
-            let (sid, option, picked) = (info.id.clone(), effort.id.clone(), value.value.clone());
             let (side, token) = match i.cmp(&at) {
                 std::cmp::Ordering::Equal => (theme::EFFORT_DOT_CURRENT, theme::FOREGROUND_BRIGHT),
                 std::cmp::Ordering::Less => (theme::EFFORT_DOT, theme::MUTED),
                 std::cmp::Ordering::Greater => (theme::EFFORT_DOT, theme::SUBTLE),
             };
-            track = track.child(
-                div()
-                    .id(ElementId::Name(format!("effort-{i}").into()))
-                    .size(size(theme::EFFORT_STEP))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .aria_label(value.name.clone())
-                    .child(div().size(size(side)).rounded_full().bg(color(token)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.pick_config(&sid, &option, &picked, false, cx)
-                    }))
-                    .test_support(),
-            );
+            let step = div()
+                .id(ElementId::Name(format!("effort-{i}").into()))
+                .size(size(theme::EFFORT_STEP))
+                .flex()
+                .items_center()
+                .justify_center()
+                .role(Role::RadioButton)
+                .aria_label(value.name.clone())
+                .aria_selected(i == at)
+                .child(div().size(size(side)).rounded_full().bg(color(token)));
+            track = track.child(picks(step, &pick, set(effort, &value.value)).test_support());
         }
         if model.is_some() {
-            body = body.child(
-                div()
-                    .h(size(1.))
-                    .my(size(theme::SPACE_6))
-                    .bg(color(theme::BORDER_STRONG)),
-            );
+            body = body.child(line());
         }
         body = body.child(
             div()
@@ -1573,10 +1689,257 @@ fn model_menu(
                 .child(track.test_support()),
         );
     }
+    let others: Vec<&ConfigChoice> = config
+        .iter()
+        .filter(|c| matches!(c.kind, ConfigKind::Speed | ConfigKind::ModelSetting))
+        .collect();
+    if model.is_some() && effort.is_none() && !others.is_empty() {
+        body = body.child(line());
+    }
+    for option in others {
+        body = body.child(option_row(option, unfolded, &pick, &set));
+    }
     body.child(menu_footer(format!(
-        "The list comes from {}. This session only.",
-        info.agent_name
+        "The list comes from {agent}. This session only."
     )))
+}
+
+/// One option of the agent under Effort (`085` US2.2): a switch, up to four
+/// values in a row, or more in a list that unfolds.
+fn option_row<F: Fn() -> ModelPick + 'static>(
+    option: &ConfigChoice,
+    unfolded: Option<&str>,
+    pick: &OnModelPick,
+    set: &impl Fn(&ConfigChoice, &str) -> F,
+) -> gpui_kit::Div {
+    let id = |part: &str| ElementId::Name(format!("option-{}{part}", option.id).into());
+    let open = unfolded == Some(option.id.as_str());
+    let mut rows = div().flex().flex_col();
+    let row = div()
+        .id(id(""))
+        .min_h(size(theme::COMPOSER_MENU_ROW_HEIGHT))
+        .px(size(theme::SPACE_12))
+        .py(size(theme::SPACE_4))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x(size(theme::SPACE_6))
+                .child(
+                    div()
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(option.name.clone()),
+                )
+                .children(option.description.clone().map(|text| {
+                    div()
+                        .text_size(theme::text(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(text)
+                })),
+        );
+    let label = match &option.description {
+        Some(text) => format!("{}. {text}", option.name),
+        None => option.name.clone(),
+    };
+    if option.switch {
+        let on = option.current == coris_agent::SWITCH_ON;
+        let next = if on {
+            coris_agent::SWITCH_OFF
+        } else {
+            coris_agent::SWITCH_ON
+        };
+        let row = row
+            .role(Role::Switch)
+            .aria_label(format!("{label}, {}", if on { "on" } else { "off" }))
+            .aria_selected(on)
+            .hover(|r| r.bg(color(theme::BORDER_STRONG)))
+            .child(crate::lsp_settings_view::switch(on));
+        return rows.child(picks(row, pick, set(option, next)).test_support());
+    }
+    if option.values.len() <= 4 {
+        let choices = option.values.iter().enumerate().map(|(i, value)| {
+            let current = value.value == option.current;
+            let choice = div()
+                .id(id(&format!("-{i}")))
+                .px(size(theme::SPACE_8))
+                .py(size(theme::SPACE_2))
+                .role(Role::RadioButton)
+                .aria_label(format!("{}: {}", option.name, value.name))
+                .aria_selected(current)
+                .when(i > 0, |c| {
+                    c.border_l_1().border_color(color(theme::BORDER_STRONG))
+                })
+                .when(current, |c| {
+                    c.bg(color(theme::BORDER_STRONG))
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                })
+                .child(value.name.clone());
+            picks(choice, pick, set(option, &value.value)).test_support()
+        });
+        return rows.child(
+            row.child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .rounded(size(theme::RADIUS_BUTTON))
+                    .border_1()
+                    .border_color(color(theme::BORDER_STRONG))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(theme::text(theme::TEXT_SM))
+                    .children(choices),
+            )
+            .test_support(),
+        );
+    }
+    let unfold = option.id.clone();
+    let row = row
+        .role(Role::ComboBox)
+        .aria_label(format!("{label}, {}", option.current_name()))
+        .aria_expanded(open)
+        .hover(|r| r.bg(color(theme::BORDER_STRONG)))
+        .child(
+            div()
+                .text_color(color(theme::MUTED))
+                .child(option.current_name().to_owned()),
+        )
+        .child(codicon(
+            if open {
+                Codicon::ChevronUp
+            } else {
+                Codicon::ChevronDown
+            },
+            theme::ICON_SIZE_SMALL,
+            theme::MUTED,
+        ));
+    rows = rows.child(picks(row, pick, move || ModelPick::Unfold(unfold.clone())).test_support());
+    if open {
+        for (i, value) in option.values.iter().enumerate() {
+            let current = value.value == option.current;
+            let row = menu_row(
+                id(&format!("-{i}")),
+                None,
+                value.name.clone(),
+                value.description.clone(),
+                current,
+            )
+            .pl(size(theme::SPACE_24))
+            .role(Role::RadioButton)
+            .aria_label(value.name.clone())
+            .aria_selected(current);
+            rows = rows.child(picks(row, pick, set(option, &value.value)).test_support());
+        }
+    }
+    rows
+}
+
+/// A line over the composer: the agent did not take a choice (`085` US1.5).
+pub(crate) fn refused_line(
+    agent: &str,
+    refused: &crate::agent_sessions::Refused,
+    on_choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_default: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+) -> gpui_kit::AnyElement {
+    let text = refused.line(agent);
+    let reason = refused.reason.clone();
+    div()
+        .id("choice-refused")
+        .mb(size(theme::SPACE_6))
+        .px(size(theme::SPACE_14))
+        .py(size(theme::SPACE_10))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_10))
+        .rounded(size(theme::RADIUS_CARD))
+        .bg(color(theme::ELEVATED))
+        .role(Role::Alert)
+        .aria_label(text.clone())
+        .child(codicon(Codicon::Warning, theme::ICON_SIZE, theme::WARNING))
+        .child(
+            div()
+                .id("choice-refused-text")
+                .flex_1()
+                .min_w_0()
+                .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                .child(text),
+        )
+        .child(
+            crate::chat::link("choice-refused-choose".into(), "Choose a Model")
+                .tab_index(0)
+                .role(Role::Button)
+                .whitespace_nowrap()
+                .on_click(on_choose)
+                .test_support(),
+        )
+        .children(on_default.map(|on_default| {
+            crate::chat::link("choice-refused-default".into(), "Send with Default")
+                .tab_index(0)
+                .role(Role::Button)
+                .whitespace_nowrap()
+                .on_click(on_default)
+                .test_support()
+        }))
+        .test_support()
+        .into_any_element()
+}
+
+/// A line over the composer: `typed` was not sent, as Coris has a control for
+/// it (`085` US5.1).
+pub(crate) fn own_line(
+    agent: &str,
+    typed: &str,
+    control: OwnControl,
+    on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui_kit::AnyElement {
+    let text = format!("{agent} has no {typed} here. Coris has its own.");
+    let button = match control {
+        OwnControl::Model => "Choose Model\u{2026}",
+        OwnControl::Login => "Log In\u{2026}",
+        OwnControl::Logout => "Log Out\u{2026}",
+        OwnControl::Folders => "Add Folder\u{2026}",
+    };
+    info_line("own-control", "own-control-open", text, button, on_open)
+}
+
+/// A line over the composer that says why something is not there, with the
+/// button that helps.
+pub(crate) fn info_line(
+    id: &'static str,
+    button_id: &'static str,
+    text: String,
+    button: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui_kit::AnyElement {
+    div()
+        .id(id)
+        .mb(size(theme::SPACE_6))
+        .px(size(theme::SPACE_14))
+        .py(size(theme::SPACE_10))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_10))
+        .rounded(size(theme::RADIUS_CARD))
+        .bg(color(theme::ELEVATED))
+        .role(Role::Alert)
+        .aria_label(text.clone())
+        .child(codicon(Codicon::Info, theme::ICON_SIZE, theme::PRIMARY))
+        .child(div().flex_1().min_w_0().child(text))
+        .child(
+            crate::chat::link(button_id.into(), button)
+                .tab_index(0)
+                .role(Role::Button)
+                .whitespace_nowrap()
+                .on_click(on_click)
+                .test_support(),
+        )
+        .test_support()
+        .into_any_element()
 }
 
 /// The agents to move the draft to: a tick on the session's, the missing
@@ -2115,23 +2478,75 @@ impl Shell {
         true
     }
 
-    /// A value of one of the agent's options; a model closes the menu, an
-    /// effort step keeps it open.
-    fn pick_config(
+    /// Opens the model menu of the session, the focus on its button.
+    pub(crate) fn open_model_menu(
         &mut self,
         id: &SessionId,
-        option: &str,
-        value: &str,
-        close: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.agents.update(cx, |a, cx| {
-            a.set_config(id, option, value, cx);
-            if close && let Some(s) = a.session_mut(id) {
-                s.menu = None;
+            if let Some(s) = a.session_mut(id) {
+                s.menu = Some(ComposerMenu::Model);
+                let focus = cx.focus_handle().tab_stop(true).tab_index(0);
+                s.model_focus.get_or_insert(focus).focus(window, cx);
             }
             cx.notify();
         });
+    }
+
+    /// "Choose Model…": the menu of the draft or of the session shown.
+    pub(crate) fn choose_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_center(crate::CenterTab::Chat, cx);
+        if let Some(draft) = self.draft.clone().filter(|_| self.draft_shown(cx)) {
+            draft.update(cx, |d, cx| d.open_model(window, cx));
+        } else if let Some(id) = self.agents.read(cx).selected_id().cloned() {
+            self.open_model_menu(&id, window, cx);
+        }
+    }
+
+    /// Whether the draft or the session shown has a model menu.
+    pub(crate) fn has_models(&self, cx: &App) -> bool {
+        if self.draft_shown(cx) {
+            let draft = self.draft.as_ref().map(|d| d.read(cx).options(cx));
+            return matches!(draft, Some(crate::agent_sessions::DraftOptions::Known(_)));
+        }
+        let session = self.agents.read(cx).selected();
+        session.is_some_and(|s| !coris_agent::shown_options(&s.info.config).is_empty())
+    }
+
+    fn pick_option(
+        &mut self,
+        id: &SessionId,
+        pick: ModelPick,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = self.agents.update(cx, |a, cx| {
+            cx.notify();
+            let close = match pick {
+                ModelPick::Set {
+                    option,
+                    value,
+                    model,
+                } => {
+                    a.set_config(id, &option, &value, cx);
+                    model
+                }
+                ModelPick::Unfold(option) => {
+                    let s = a.session_mut(id)?;
+                    s.unfolded = (s.unfolded.as_ref() != Some(&option)).then_some(option);
+                    false
+                }
+            };
+            let s = a.session_mut(id).filter(|_| close)?;
+            s.menu = None;
+            Some(s.composer.clone())
+        });
+        // The menu is gone: the focus goes back to the message.
+        if let Some(composer) = composer {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
     }
 
     /// Shift Tab: the next of the agent's modes.

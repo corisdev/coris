@@ -19,6 +19,7 @@ use crate::theme::{self, color, size};
 /// The Codicons the window draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codicon {
+    Account,
     Add,
     Archive,
     ArrowDown,
@@ -111,6 +112,7 @@ pub enum Codicon {
     Repo,
     RepoFetch,
     Robot,
+    Rocket,
     RootFolder,
     RepoForked,
     RunAll,
@@ -163,6 +165,7 @@ macro_rules! codicons {
 }
 
 codicons! {
+    Account => "account",
     Add => "add",
     Archive => "archive",
     ArrowDown => "arrow-down",
@@ -255,6 +258,7 @@ codicons! {
     Repo => "repo",
     RepoFetch => "repo-fetch",
     Robot => "robot",
+    Rocket => "rocket",
     RootFolder => "root-folder",
     RepoForked => "repo-forked",
     RunAll => "run-all",

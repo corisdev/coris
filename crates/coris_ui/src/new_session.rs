@@ -6,11 +6,13 @@
 //! is created, or the folder's branch switched, first, on the background
 //! executor, after the trust check of `004` FR-019.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use coris_agent::{
-    Installed, RunMode, SlashCommand, TriggerKind, Via, expand_home, last_commands,
-    matching_commands, suggest_branch, trigger_at, without_accents, worktree_dir,
+    Choice, Installed, OwnControl, RunMode, SlashCommand, TriggerKind, Via, expand_home,
+    last_commands, matching_commands, offered_choices, suggest_branch, trigger_at, with_choices,
+    without_accents, worktree_dir,
 };
 use coris_git::{GitRepository, Repository as _, is_valid_branch_name};
 use coris_settings::{RunIn, SessionSettings};
@@ -20,16 +22,18 @@ use gpui_kit::component::input::{
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Toggled, WeakEntity, Window, div,
 };
 
 use crate::adapter_updates::AdapterUpdates;
+use crate::agent_sessions::{DraftOptions, Refused};
 use crate::composer::{
-    CloseCommands, CommandDown, CommandUp, CompleteCommand, PickCommand, commands_menu,
-    commands_popup, skill_text, styled_input,
+    CloseCommands, CommandDown, CommandUp, CompleteCommand, ModelPick, OnModelPick, PickCommand,
+    commands_menu, commands_popup, info_line, model_button, model_menu, own_line, popup,
+    refused_line, skill_text, styled_input,
 };
 use crate::icons::{Codicon, codicon};
 
@@ -82,6 +86,8 @@ pub enum Picker {
     RunAs,
     /// The agent of attempt B, C or D (`066`), by its place in `attempts`.
     Attempt(usize),
+    /// The model menu (`085`), over the button.
+    Model,
 }
 
 /// What Start session asks the shell to do.
@@ -99,6 +105,10 @@ pub struct Request {
     /// One attempt of several (`066`); its `base` is filled in once the
     /// worktree exists.
     pub attempt: Option<coris_agent::attempts::AttemptOf>,
+    /// The options the session takes before its first message (`085`).
+    pub choices: Vec<Choice>,
+    /// The folders it works in beside `folder` (`085` US4).
+    pub folders: Vec<PathBuf>,
 }
 
 pub struct NewSession {
@@ -109,6 +119,8 @@ pub struct NewSession {
     pub attempts: Vec<String>,
     pub folders: Vec<FolderChoice>,
     pub folder: usize,
+    /// "Also work in": the real paths of more folders (`085` US4).
+    pub also: Vec<PathBuf>,
     pub run_as: RunMode,
     pub place: Where,
     pub branch: Entity<InputState>,
@@ -118,6 +130,16 @@ pub struct NewSession {
     pub base: Option<String>,
     /// In the folder itself: the branch to work on.
     pub work_on: Option<String>,
+    /// What the user chose of each agent's options (`085`).
+    choices: BTreeMap<String, Vec<Choice>>,
+    /// The option whose values the model menu lists.
+    unfolded: Option<String>,
+    model_focus: FocusHandle,
+    /// The choice the shown agent did not take.
+    refused: Option<Refused>,
+    /// A command that was not sent, as Coris has its own control for it
+    /// (`085` US5).
+    own: Option<String>,
     pub open: Option<Picker>,
     /// The filter box of the Folder and Branch menus.
     filter: Entity<InputState>,
@@ -212,6 +234,7 @@ impl NewSession {
             attempts: Vec::new(),
             folders,
             folder,
+            also: Vec::new(),
             run_as: RunMode::Chat,
             place: match settings.run_in {
                 RunIn::Worktree => Where::Worktree,
@@ -221,6 +244,11 @@ impl NewSession {
             branch_edited: false,
             base: None,
             work_on: None,
+            choices: BTreeMap::new(),
+            unfolded: None,
+            model_focus: cx.focus_handle().tab_stop(true).tab_index(0),
+            refused: None,
+            own: None,
             open: None,
             filter,
             task,
@@ -449,12 +477,169 @@ impl NewSession {
         )
     }
 
-    /// The agent and folder to start early, for a chat (`043`).
-    pub fn warm_target(&self) -> Option<(String, PathBuf)> {
+    /// The agent and folder to start early, for a chat (`043`), and what was
+    /// chosen for the agent before.
+    pub fn warm_target(&self) -> Option<(String, PathBuf, Vec<Choice>)> {
         let card = self
             .card()
             .filter(|c| c.chat && self.run_as == RunMode::Chat)?;
-        Some((card.id.clone(), self.current_folder()?.root.clone()))
+        let mut choices = self.choices.get(&card.id).cloned().unwrap_or_default();
+        for choice in &mut choices {
+            // Another model may not have it: that stops nothing here.
+            choice.kept = true;
+        }
+        let folder = self.current_folder()?.root.clone();
+        Some((card.id.clone(), folder, choices))
+    }
+
+    /// What the agent offers, with the user's choices in it (`085` US1).
+    pub fn options(&self, cx: &App) -> DraftOptions {
+        let (Some((agent, folder, choices)), Some(shell)) =
+            (self.warm_target(), self.shell.upgrade())
+        else {
+            return DraftOptions::None;
+        };
+        match shell
+            .read(cx)
+            .agents
+            .read(cx)
+            .draft_options(&agent, &folder)
+        {
+            DraftOptions::Known(config) => DraftOptions::Known(with_choices(config, &choices)),
+            other => other,
+        }
+    }
+
+    /// The choices the session gets: those the button shows.
+    fn chosen(&self, cx: &App) -> Vec<Choice> {
+        let (DraftOptions::Known(config), Some(card)) = (self.options(cx), self.card()) else {
+            return Vec::new();
+        };
+        let choices = self.choices.get(&card.id);
+        offered_choices(&config, choices.map_or(&[], Vec::as_slice))
+    }
+
+    fn pick_option(&mut self, pick: ModelPick, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let (option, value, model) = match pick {
+            ModelPick::Set {
+                option,
+                value,
+                model,
+            } => (option, value, model),
+            ModelPick::Unfold(option) => {
+                self.unfolded = (self.unfolded.as_ref() != Some(&option)).then_some(option);
+                return;
+            }
+        };
+        let (DraftOptions::Known(config), Some((agent, folder, _))) =
+            (self.options(cx), self.warm_target())
+        else {
+            return;
+        };
+        let Some(choice) = config
+            .iter()
+            .find(|c| c.id == option)
+            .map(|c| c.choice(&value))
+        else {
+            return;
+        };
+        self.refused = None;
+        if let Some(shell) = self.shell.upgrade() {
+            let agents = shell.read(cx).agents.read(cx);
+            agents.choose_in_draft(&agent, &folder, &choice);
+        }
+        let choices = self.choices.entry(agent).or_default();
+        choices.retain(|c| c.option != option);
+        choices.push(choice);
+        if model {
+            self.open = None;
+            self.task.update(cx, |t, cx| t.focus(window, cx));
+        }
+    }
+
+    /// Opens the model menu, the focus on its button: Tab goes on into it.
+    pub(crate) fn open_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = Some(Picker::Model);
+        self.model_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The control of Coris that the message is a command for. The CLI in a
+    /// terminal has its own.
+    fn own_control(&self, text: &str, cx: &App) -> Option<OwnControl> {
+        if self.run_as == RunMode::Terminal || !self.attachments.is_empty() {
+            return None;
+        }
+        let models = matches!(self.options(cx), DraftOptions::Known(_));
+        let agent = &self.card()?.id;
+        crate::agent_sessions::own_control(agent, text, &self.commands(cx), models, cx)
+    }
+
+    /// "Claude Code has no /logout here. Coris has its own."
+    fn own_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let typed = self.own.as_ref()?;
+        if self.task.read(cx).value().trim() != typed {
+            return None;
+        }
+        let control = self.own_control(typed, cx)?;
+        let agent = self.card()?.id.clone();
+        let open = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.task.update(cx, |t, cx| t.set_value("", window, cx));
+            let (shell, agent) = (this.shell.clone(), agent.clone());
+            // The window reads this draft: not while it is being changed.
+            window.defer(cx, move |window, cx| {
+                shell
+                    .update(cx, |s, cx| s.open_own_control(control, &agent, window, cx))
+                    .ok();
+            });
+        });
+        Some(own_line(&self.agent_name(), typed, control, open))
+    }
+
+    /// Why the draft has no models and skills: its agent does not start in a
+    /// folder that is not trusted (`085` US1.2).
+    fn untrusted_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (_, folder, _) = self.warm_target()?;
+        if self.shell.upgrade()?.read(cx).is_trusted_folder(&folder) {
+            return None;
+        }
+        let text = format!(
+            "{} is not trusted yet. Trust it to see {}\u{2019}s models and skills.",
+            coris_agent::folders::name(&folder),
+            self.agent_name(),
+        );
+        let trust = cx.listener(|this, _: &ClickEvent, window, cx| {
+            let shell = this.shell.clone();
+            window.defer(cx, move |window, cx| {
+                shell
+                    .update(cx, |s, cx| s.trust_draft_folder(window, cx))
+                    .ok();
+            });
+        });
+        let (id, button) = ("draft-untrusted", "draft-trust");
+        Some(info_line(id, button, text, "Trust Folder\u{2026}", trust))
+    }
+
+    /// The agent did not take a choice: the button is back at what holds.
+    pub fn choice_refused(
+        &mut self,
+        agent: &str,
+        refused: &Choice,
+        reason: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(choices) = self.choices.get_mut(agent) {
+            choices.retain(|c| c.option != refused.option || c.value != refused.value);
+        }
+        if self.agent.as_deref() == Some(agent) {
+            self.refused = Some(Refused {
+                name: refused.name.clone(),
+                reason: reason.to_owned(),
+                unsent: false,
+            });
+        }
+        cx.notify();
     }
 
     /// The commands the slash being typed matches, else all of them.
@@ -542,6 +727,8 @@ impl NewSession {
     pub fn pick_agent(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.cards.iter().any(|c| c.id == id && c.found) {
             self.agent = Some(id.to_owned());
+            self.refused = None;
+            self.unfolded = None;
             self.fit_run_as();
             cx.notify();
         }
@@ -591,6 +778,9 @@ impl NewSession {
         }
         self.folder = index;
         let folder = &self.folders[index];
+        if let Ok(own) = folder.root.canonicalize() {
+            self.also.retain(|f| !f.starts_with(&own));
+        }
         if !folder.git {
             self.place = Where::Folder;
             self.attempts.clear();
@@ -625,12 +815,80 @@ impl NewSession {
         cx.notify();
     }
 
-    /// Opens or closes a picker's menu; the Folder picker has none with
-    /// one folder (US1b.4).
-    pub fn toggle(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
-        if picker == Picker::Folder && self.folders.len() <= 1 {
+    /// The name of the draft's agent.
+    pub fn agent_name(&self) -> String {
+        self.card().map(|c| c.name.clone()).unwrap_or_default()
+    }
+
+    /// Why the draft's session can have one folder only, when it can.
+    fn also_refused(&self, cx: &App) -> Option<String> {
+        if !self.attempts.is_empty() {
+            return Some("Attempts work in their own worktrees only".into());
+        }
+        if self.run_as == RunMode::Terminal {
+            return Some("A session in a terminal works in one folder only".into());
+        }
+        let shell = self.shell.upgrade()?;
+        let card = self.card()?;
+        let agents = shell.read(cx).agents.read(cx);
+        agents
+            .works_in_one_folder(&card.id)
+            .then(|| crate::agent_sessions::one_folder_only(&card.name))
+    }
+
+    /// The added folders the session gets.
+    fn also_in_use(&self, cx: &App) -> &[PathBuf] {
+        match self.also_refused(cx) {
+            Some(_) => &[],
+            None => &self.also,
+        }
+    }
+
+    /// The folders "Also work in" lists: those of the workspace but the
+    /// chosen one, and the others that were added.
+    fn also_rows(&self) -> Vec<PathBuf> {
+        let real = |f: &FolderChoice| f.root.canonicalize().unwrap_or_else(|_| f.root.clone());
+        let own = self.current_folder().map(real);
+        let mut rows: Vec<PathBuf> = self
+            .folders
+            .iter()
+            .map(real)
+            .filter(|f| own.as_ref().is_none_or(|own| !f.starts_with(own)))
+            .collect();
+        for folder in &self.also {
+            if !rows.contains(folder) {
+                rows.push(folder.clone());
+            }
+        }
+        rows
+    }
+
+    /// The checked folder `real` joins the session to be.
+    pub fn also_work_in(&mut self, real: PathBuf, cx: &mut Context<Self>) {
+        self.also = coris_agent::folders::with(&self.also, real);
+        cx.notify();
+    }
+
+    /// A row of "Also work in": off again, or on once it is trusted.
+    fn toggle_also(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.also_refused(cx).is_some() {
             return;
         }
+        if self.also.contains(&folder) {
+            self.also.retain(|f| *f != folder);
+            return cx.notify();
+        }
+        let shell = self.shell.clone();
+        // The window reads this draft: not while it is being changed.
+        window.defer(cx, move |window, cx| {
+            shell
+                .update(cx, |s, cx| s.add_draft_folder(&folder, window, cx))
+                .ok();
+        });
+    }
+
+    /// Opens or closes a picker's menu.
+    pub fn toggle(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
         self.open = (self.open != Some(picker)).then_some(picker);
         self.filter.update(cx, |f, cx| f.set_value("", window, cx));
         cx.notify();
@@ -735,7 +993,7 @@ impl NewSession {
     }
 
     /// The line under the composer: the choice in words (US1b.9).
-    pub fn summary(&self, _: &App) -> String {
+    pub fn summary(&self, cx: &App) -> String {
         let Some(card) = self.card() else {
             return "No agent is installed".into();
         };
@@ -748,9 +1006,29 @@ impl NewSession {
         };
         let dash = "\u{2014}";
         if !self.attempts.is_empty() {
-            return format!("{} attempts, one worktree each", self.attempts.len() + 1);
+            let text = format!("{} attempts, one worktree each", self.attempts.len() + 1);
+            // The choices are the first agent's (`085` FR-008).
+            if self.attempts.iter().all(|a| *a == card.id) || self.chosen(cx).is_empty() {
+                return text;
+            }
+            return format!(
+                "{text}. The model and options are for {}; other agents use their default.",
+                card.name
+            );
         }
-        match self.place {
+        let also = match self.also_in_use(cx) {
+            [] => String::new(),
+            also => format!(
+                ". Also in {}, directly in {}",
+                coris_agent::folders::names(also),
+                if also.len() == 1 {
+                    "that folder"
+                } else {
+                    "those folders"
+                }
+            ),
+        };
+        let place = match self.place {
             Where::Worktree => format!(
                 "{} in {}, {how}, on a new worktree from {}",
                 card.name,
@@ -767,7 +1045,8 @@ impl NewSession {
                     card.name, folder.name
                 ),
             },
-        }
+        };
+        place + &also
     }
 
     /// Checks the choices and asks the shell to start the session.
@@ -785,6 +1064,12 @@ impl NewSession {
             cx.notify();
             return;
         };
+        let typed = self.task.read(cx).value().trim().to_owned();
+        if self.own_control(&typed, cx).is_some() {
+            self.own = Some(typed);
+            cx.notify();
+            return;
+        }
         let worktree = match self.place {
             Where::Folder => None,
             Where::Worktree => {
@@ -826,6 +1111,8 @@ impl NewSession {
             task: self.task.read(cx).value().to_string(),
             attachments: self.attachments.clone(),
             attempt: None,
+            choices: self.chosen(cx),
+            folders: self.also_in_use(cx).to_vec(),
         };
         self.open = None;
         self.busy = true;
@@ -844,7 +1131,11 @@ impl NewSession {
     /// With several attempts, one request per attempt: its agent, a branch
     /// of its own (`-b`, `-c`, `-d` after the typed one) and its worktree,
     /// all from the same base (`066` US1.4).
-    fn attempt_requests(&self, first: Request, taken: &[String]) -> Option<Vec<Request>> {
+    pub(crate) fn attempt_requests(
+        &self,
+        first: Request,
+        taken: &[String],
+    ) -> Option<Vec<Request>> {
         use coris_agent::attempts::{AttemptOf, attempt_branches, letter};
         if self.attempts.is_empty() {
             return None;
@@ -859,6 +1150,12 @@ impl NewSession {
             .zip(branches)
             .enumerate()
             .map(|(i, (agent_id, branch))| Request {
+                // Another agent has other models (`085` FR-008).
+                choices: if agent_id == first.agent_id {
+                    first.choices.clone()
+                } else {
+                    Vec::new()
+                },
                 agent_id,
                 worktree: self
                     .worktree_path(&branch)
@@ -1078,7 +1375,153 @@ fn caption(text: &'static str) -> impl IntoElement {
 }
 
 impl NewSession {
+    /// The model at the right of the composer: a button once there is
+    /// something to choose (`085` US1).
+    fn model_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let text = |text: String| div().text_color(color(theme::MUTED)).child(text);
+        let name = self.card().map(|c| c.name.clone()).unwrap_or_default();
+        if self.run_as == RunMode::Terminal {
+            return text(format!("Opens {name} in a terminal")).into_any_element();
+        }
+        let config = match self.options(cx) {
+            DraftOptions::Known(config) => config,
+            DraftOptions::Reading => {
+                return text("Reading models\u{2026}".into())
+                    .id("draft-model-reading")
+                    .aria_label("Reading models")
+                    .test_support()
+                    .into_any_element();
+            }
+            DraftOptions::None => return text("Default model".into()).into_any_element(),
+        };
+        let open = self.open == Some(Picker::Model);
+        let focus = Some(&self.model_focus);
+        let button = model_button("draft-model", &config, "Default model", open, focus)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle(Picker::Model, window, cx)
+            }))
+            .test_support();
+        let draft = cx.entity().downgrade();
+        let pick: OnModelPick = std::rc::Rc::new(move |pick, window, cx| {
+            draft
+                .update(cx, |this, cx| this.pick_option(pick, window, cx))
+                .ok();
+        });
+        div()
+            .relative()
+            .child(button)
+            .when(open, |this| {
+                this.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.open = None;
+                        this.task.update(cx, |t, cx| t.focus(window, cx));
+                        cx.notify();
+                    }
+                }))
+                .child(gpui_kit::deferred(
+                    popup("draft-model-menu", theme::MODEL_MENU_WIDTH)
+                        .right_0()
+                        .max_h(size(theme::DRAFT_MENU_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .whitespace_normal()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.open = None;
+                            cx.notify();
+                        }))
+                        .child(model_menu(&config, &name, self.unfolded.as_deref(), pick))
+                        .test_support(),
+                ))
+            })
+            .into_any_element()
+    }
+
     /// The open picker's menu, under the toolbar.
+    /// "Also work in" (`085` US4.1): a check for each folder, "Another
+    /// Folder…", and why not when the session can have one only.
+    fn also_menu(&self, mono: &gpui_kit::SharedString, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let refused = self.also_refused(cx);
+        let enabled = refused.is_none();
+        let check = |on: bool| {
+            div().w(size(theme::ICON_SIZE)).flex().when(on, |c| {
+                c.child(codicon(
+                    Codicon::Check,
+                    theme::ICON_SIZE_SMALL,
+                    theme::PRIMARY,
+                ))
+            })
+        };
+        let dim = |r: gpui_kit::Stateful<gpui_kit::Div>| {
+            r.when(!enabled, |r| {
+                r.opacity(theme::DISABLED_OPACITY).cursor_default()
+            })
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (i, folder) in self.also_rows().into_iter().enumerate() {
+            let on = enabled && self.also.contains(&folder);
+            let name = coris_agent::folders::name(&folder);
+            let path = crate::settings_view::short_path(&folder);
+            rows.push(
+                dim(row(
+                    ElementId::Name(format!("draft-also-{i}").into()),
+                    false,
+                ))
+                .tab_index(0)
+                .role(Role::MenuItemCheckBox)
+                .aria_label(name.clone())
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .child(check(on))
+                .child(name)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(path),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.toggle_also(folder.clone(), window, cx)
+                }))
+                .test_support()
+                .into_any_element(),
+            );
+        }
+        rows.push(
+            dim(row("draft-also-other", false))
+                .tab_index(0)
+                .role(Role::MenuItem)
+                .child(check(false))
+                .child("Another Folder\u{2026}")
+                .when(enabled, |r| {
+                    r.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let shell = this.shell.clone();
+                        window.defer(cx, move |window, cx| {
+                            shell
+                                .update(cx, |s, cx| s.pick_draft_folder(window, cx))
+                                .ok();
+                        });
+                    }))
+                })
+                .test_support()
+                .into_any_element(),
+        );
+        rows.extend(refused.map(|why| {
+            div()
+                .id("draft-also-refused")
+                .px(size(theme::SPACE_12))
+                .py(size(theme::SPACE_4))
+                .text_size(theme::text(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .aria_label(why.clone())
+                .child(why)
+                .test_support()
+                .into_any_element()
+        }));
+        rows
+    }
+
     fn menu(&self, picker: Picker, cx: &mut Context<Self>) -> AnyElement {
         let mono = Fonts::mono(cx);
         let mut menu = div()
@@ -1109,6 +1552,8 @@ impl NewSession {
                 .test_support()
         };
         match picker {
+            // Drawn over its button.
+            Picker::Model => return div().into_any_element(),
             Picker::Folder => {
                 menu = menu
                     .child(filter("Search folders"))
@@ -1147,6 +1592,10 @@ impl NewSession {
                         .test_support(),
                     );
                 }
+                menu = menu
+                    .child(separator())
+                    .child(caption("ALSO WORK IN"))
+                    .children(self.also_menu(&mono, cx));
                 menu = menu.child(separator()).child(
                     row("draft-add-folder", false)
                         .child("Add Folder to Workspace\u{2026}")
@@ -1435,6 +1884,12 @@ impl Render for NewSession {
                         theme::MUTED,
                     ))
                     .child(folder_name.clone())
+                    .map(|p| match self.also_in_use(cx).len() {
+                        0 => p.aria_label(folder_name.clone()),
+                        n => p
+                            .aria_label(format!("{folder_name} +{n}"))
+                            .child(div().text_color(color(theme::MUTED)).child(format!("+{n}"))),
+                    })
                     .on_click(toggle(Picker::Folder))
                     .test_support(),
             )
@@ -1560,10 +2015,7 @@ impl Render for NewSession {
             && folder.is_some()
             && !self.busy
             && (!self.task.read(cx).value().trim().is_empty() || !self.attachments.is_empty());
-        let hint = match (&card, self.run_as) {
-            (Some(card), RunMode::Terminal) => format!("Opens {} in a terminal", card.name),
-            _ => "Default model".into(),
-        };
+        let model = self.model_control(cx);
         // The mode a chat starts in, as text (`048` US4).
         let mode = match (self.run_as, &folder, self.shell.upgrade()) {
             (RunMode::Chat, Some(folder), Some(shell)) => Some(
@@ -1687,7 +2139,7 @@ impl Render for NewSession {
                             .test_support()
                     }))
                     .child(div().flex_1())
-                    .child(div().text_color(color(theme::MUTED)).child(hint))
+                    .child(model)
                     .child(
                         div()
                             .id("draft-send")
@@ -1783,7 +2235,13 @@ impl Render for NewSession {
                     .test_support(),
             );
         }
-        if self.place == Where::Folder && folder.as_ref().is_some_and(|f| f.shared) {
+        let shared = |f: &PathBuf| {
+            let shell = self.shell.upgrade();
+            shell.is_some_and(|s| s.read(cx).agents.read(cx).works_there(f, None))
+        };
+        if self.place == Where::Folder && folder.as_ref().is_some_and(|f| f.shared)
+            || self.also_in_use(cx).iter().any(shared)
+        {
             notes = notes.child(
                 div()
                     .id("shared-warning")
@@ -1831,10 +2289,26 @@ impl Render for NewSession {
                     .max_w(theme::chat_width())
                     .flex()
                     .flex_col()
+                    .children(self.refused.as_ref().map(|refused| {
+                        let agent = self.card().map(|c| c.name.clone()).unwrap_or_default();
+                        refused_line(
+                            &agent,
+                            refused,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_model(window, cx)
+                            }),
+                            None::<fn(&ClickEvent, &mut Window, &mut App)>,
+                        )
+                    }))
+                    .children(self.untrusted_line(cx))
+                    .children(self.own_line(cx))
                     .child(div().flex().child(toolbar))
                     .child(composer)
                     .child(notes)
-                    .children(open.map(|picker| self.menu(picker, cx))),
+                    .children(
+                        open.filter(|p| *p != Picker::Model)
+                            .map(|picker| self.menu(picker, cx)),
+                    ),
             )
             .child(div().flex_grow(1.6).flex_basis(gpui_kit::px(0.)))
             .test_support()

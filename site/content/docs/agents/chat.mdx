@@ -20,6 +20,33 @@ edit them in place, or remove them. Stopping the turn keeps the queue and pauses
 
 With an empty message box, <kbd>Up</kbd> brings back the messages you sent before.
 
+## Model and options
+
+The model button in the message box lists what the agent offers: its models, the effort, and options such
+as a faster mode. Choose them before the first message or at any time later. A message goes out only once
+the agent has taken your choice. If the agent refuses it, the message comes back to you and nothing is
+sent. A new session starts with the agent's own default.
+
+## Work in more folders
+
+A session can work in other folders beside its own, for example an API and its web client. In a new
+session, open the folder button and choose under **Also work in**. In a running one, press **+** in the
+message box, then **Add folder…**.
+
+- Coris asks you to trust a folder first, as the agent may run hooks and load skills from it.
+- Edits in an added folder go straight into that folder, also when the session has its own worktree.
+- Checkpoints do not cover added folders, so restoring leaves them as they are.
+- During a turn, or while background tasks run, the change waits. **Add Now** ends the tasks.
+
+## Log in and log out
+
+Click the agent under **Agents · Usage** at the foot of the sidebar to see the account it uses, when it reports one.
+**Log In…** and **Log Out…** are there too, for agents that offer them. Logging out counts for the whole
+computer: your terminal is logged out as well.
+
+If you type a command that an agent has only in its own terminal, such as `/logout` or `/add-dir`, Coris
+does not send it and shows its own button for it.
+
 ## Give it context
 
 - Type `@` to mention a file, a symbol, another session, the folder's problems, the session's changes,

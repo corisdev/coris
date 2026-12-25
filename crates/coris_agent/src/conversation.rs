@@ -749,11 +749,16 @@ pub enum Notice {
     LoginNeeded {
         message: String,
         methods: Vec<LoginMethod>,
+        /// The user has logged in since (`085`).
+        #[serde(default)]
+        done: bool,
     },
     CannotResume,
     ContextLost,
     /// A divider: the agent starts a new conversation from here.
     NewConversation,
+    /// Something about the folders the session works in (`085`), in words.
+    Folders(String),
     /// A turn ended for a reason other than the end of the turn or a stop.
     TurnEnded {
         reason: String,
@@ -779,6 +784,8 @@ pub enum Update {
     SendFailed {
         reason: String,
     },
+    /// The newest `Sending` message goes back to the user (`085`).
+    Unsent,
     /// A user message chunk sent by the agent (its echo of the prompt).
     UserChunk {
         text: String,
@@ -1063,6 +1070,22 @@ impl Conversation {
         }
     }
 
+    /// The agent is logged in: its "Login needed" notices are done with
+    /// (`085`). Whether there was one.
+    pub fn logged_in(&mut self) -> bool {
+        let mut found = false;
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            if let Entry::Notice(Notice::LoginNeeded { done, .. }) = entry
+                && !*done
+            {
+                *done = true;
+                self.unsaved.0.insert(i);
+                found = true;
+            }
+        }
+        found
+    }
+
     pub fn apply(&mut self, update: Update) -> Vec<Change> {
         self.apply_at(update, now_millis())
     }
@@ -1101,6 +1124,20 @@ impl Conversation {
             Update::Accepted => self.set_newest_user_state(SendState::Sending, SendState::Sent),
             Update::SendFailed { reason } => {
                 self.set_newest_user_state(SendState::Sending, SendState::Failed { reason })
+            }
+            Update::Unsent => {
+                let sending = self.entries.iter().rposition(
+                    |e| matches!(e, Entry::User { state, .. } if *state == SendState::Sending),
+                );
+                let Some(ix) = sending else {
+                    return Vec::new();
+                };
+                let after = self.entries.split_off(ix).into_iter().skip(1);
+                let mut changes = vec![Change::Truncated(ix)];
+                for entry in after {
+                    changes.extend(self.push(entry));
+                }
+                changes
             }
             Update::UserChunk { text, message_id } => {
                 let newest = self
@@ -2233,6 +2270,19 @@ mod tests {
         c.apply(Update::SendFailed { reason: "x".into() });
         c.apply(Update::UserPrompt("other".into()));
         assert_eq!(c.entries().len(), 2);
+    }
+
+    #[test]
+    fn an_unsent_message_leaves_what_came_after_it() {
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("first".into()));
+        c.apply(Update::Accepted);
+        c.apply(Update::UserPrompt("second".into()));
+        c.apply(Update::Notice(Notice::NewConversation));
+        let changes = c.apply(Update::Unsent);
+        assert_eq!(changes, [Change::Truncated(1), Change::Appended(1)]);
+        assert!(matches!(c.entries()[1], Entry::Notice(_)));
+        assert!(c.apply(Update::Unsent).is_empty());
     }
 
     #[test]

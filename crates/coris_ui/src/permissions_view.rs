@@ -124,7 +124,7 @@ impl Shell {
         self.permissions_page.pattern = Some(pattern);
     }
 
-    fn is_trusted_folder(&self, root: &Path) -> bool {
+    pub(crate) fn is_trusted_folder(&self, root: &Path) -> bool {
         self.state.is_trusted(root).unwrap_or(false)
     }
 
@@ -204,10 +204,48 @@ impl Shell {
             .collect()
     }
 
+    /// What holds in `folder` when it is added to a session of another one:
+    /// its own settings, and the user's Deny rules pinned to it. Only what
+    /// is stricter counts (`085` FR-017).
+    pub(crate) fn added_layer(&self, folder: &Path) -> PermissionLayer {
+        let open = self
+            .workspace
+            .projects
+            .iter()
+            .find(|p| p.root.canonicalize().is_ok_and(|root| root == folder));
+        let value = match open {
+            Some(p) => self
+                .settings
+                .layer_value(Scope::Project(&p.root), "permissions")
+                .cloned(),
+            None => {
+                let mut store = coris_settings::SettingsStore::new(PathBuf::new());
+                store.add_project(folder);
+                store
+                    .layer_value(Scope::Project(folder), "permissions")
+                    .cloned()
+            }
+        };
+        let mut layer =
+            value.map_or_else(PermissionLayer::default, |v| PermissionLayer::parse(&v).0);
+        let pinned = |r: &Rule| {
+            r.kind == RuleKind::Deny
+                && r.folder
+                    .as_ref()
+                    .and_then(|f| f.canonicalize().ok())
+                    .is_some_and(|f| f == folder)
+        };
+        let user = self.raw_rules(Scope::User).into_iter();
+        let user = user.filter_map(|r| serde_json::from_value::<Rule>(r).ok());
+        layer.rules.extend(user.filter(pinned));
+        layer
+    }
+
     /// Sends every session the policy of its folder, after a settings or
     /// trust change (US4.7).
     pub(crate) fn refresh_policies(&mut self, cx: &mut Context<Self>) {
         let policies = self.permission_policies();
+        self.refresh_added_folders(&[], cx);
         self.agents
             .update(cx, |agents, _| agents.set_policies(policies));
         self.refresh_mcp(cx);

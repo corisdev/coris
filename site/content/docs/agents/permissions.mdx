@@ -19,6 +19,9 @@ Open **Settings → Permissions**. Each kind of action is Allow, Ask or Deny. A 
 | Push to a remote | `git_push` | Ask |
 | Read or write outside the workspace | `outside_workspace` | Deny |
 
+A folder you [add to a session](/docs/agents/chat#work-in-more-folders) counts as the workspace for that
+session. Its own settings can only make the session's permissions stricter.
+
 ## Modes
 
 The mode, on the same page, sits on top of the actions.
@@ -64,6 +67,9 @@ So Deny wins over Allow, even in Auto.
 
 A folder is **Restricted** until you trust it. In a restricted folder agents cannot edit or run
 commands in any mode, and no language server, task or setup command runs.
+
+A folder must be trusted before you can add it to a session. If you take the trust away, the folder leaves
+the session.
 
 Trust is kept in Coris's own data on your computer, never in a file. A repository cannot mark itself as
 trusted.

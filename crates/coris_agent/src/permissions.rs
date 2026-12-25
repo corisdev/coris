@@ -212,7 +212,11 @@ impl PermissionLayer {
 pub enum LayerSource {
     User,
     Workspace,
-    Folder { trusted: bool },
+    Folder {
+        trusted: bool,
+    },
+    /// A folder added to a session of another one (`085` FR-017).
+    Added,
 }
 
 /// Whether a layer may let the agent do more than the layers before it:
@@ -256,40 +260,44 @@ impl PermissionValues {
     pub fn combine(layers: &[(LayerSource, PermissionLayer)], folder: Option<&Path>) -> Self {
         let mut values = PermissionValues::default();
         for (source, layer) in layers {
-            let loosen = may_loosen(*source);
-            if let Some(mode) = layer.mode
-                && (loosen || !mode.looser_than(values.mode))
-            {
-                values.mode = mode;
-            }
-            for (i, level) in layer.actions.iter().enumerate() {
-                if let Some(level) = *level {
-                    values.actions[i] = if loosen {
-                        level
-                    } else {
-                        values.actions[i].stricter(level)
-                    };
-                }
-            }
-            for rule in &layer.rules {
-                let applies = match (&rule.folder, source) {
-                    (Some(pinned), LayerSource::User) => folder == Some(pinned.as_path()),
-                    _ => true,
-                };
-                if !applies {
-                    continue;
-                }
-                let list = match rule.kind {
-                    RuleKind::Deny => &mut values.deny,
-                    RuleKind::Allow if loosen => &mut values.allow,
-                    RuleKind::Allow => continue,
-                };
-                if !list.contains(&rule.pattern) {
-                    list.push(rule.pattern.clone());
-                }
-            }
+            values.add(*source, layer, folder);
         }
         values
+    }
+
+    fn add(&mut self, source: LayerSource, layer: &PermissionLayer, folder: Option<&Path>) {
+        let loosen = may_loosen(source);
+        if let Some(mode) = layer.mode
+            && (loosen || !mode.looser_than(self.mode))
+        {
+            self.mode = mode;
+        }
+        for (i, level) in layer.actions.iter().enumerate() {
+            if let Some(level) = *level {
+                self.actions[i] = if loosen {
+                    level
+                } else {
+                    self.actions[i].stricter(level)
+                };
+            }
+        }
+        for rule in &layer.rules {
+            let applies = match (&rule.folder, source) {
+                (Some(pinned), LayerSource::User) => folder == Some(pinned.as_path()),
+                _ => true,
+            };
+            if !applies {
+                continue;
+            }
+            let list = match rule.kind {
+                RuleKind::Deny => &mut self.deny,
+                RuleKind::Allow if loosen => &mut self.allow,
+                RuleKind::Allow => continue,
+            };
+            if !list.contains(&rule.pattern) {
+                list.push(rule.pattern.clone());
+            }
+        }
     }
 
     pub fn level(&self, action: Action) -> Level {
@@ -338,6 +346,17 @@ impl Policy {
                 deny: Vec::new(),
             },
             ..Policy::default()
+        }
+    }
+
+    /// The trusted folder `root` was added to the session: its files count
+    /// as the session's own, and its settings hold for the whole session
+    /// where they are stricter, as which folder a command touches cannot be
+    /// known (`085` R11).
+    pub fn add_folder(&mut self, root: PathBuf, layer: &PermissionLayer) {
+        self.values.add(LayerSource::Added, layer, None);
+        if !self.roots.iter().any(|(r, _)| *r == root) {
+            self.roots.push((root, true));
         }
     }
 }
@@ -1099,6 +1118,31 @@ mod tests {
             true,
         );
         assert!(allowed(&p.decide(&command("git push"))));
+    }
+
+    #[test]
+    fn an_added_folder_is_inside_and_only_makes_stricter() {
+        let edit = |path: &str| call(PermissionKind::Edit, path);
+        let mut policy = policy(
+            values(json!({ "mode": "accept_edits", "outside_workspace": "deny" })),
+            true,
+        );
+        assert!(denied(&policy.decide(&edit("/w/web/a.ts"))));
+        policy.add_folder(
+            "/w/web".into(),
+            &layer(json!({ "mode": "auto", "network": "allow",
+                "rules": [{ "kind": "allow", "pattern": "npm *" },
+                          { "kind": "deny", "pattern": "rm *" }] })),
+        );
+        assert!(allowed(&policy.decide(&edit("/w/web/a.ts"))));
+        assert!(denied(&policy.decide(&edit("/w/docs/a.md"))));
+        // What it allows more does not count, what it refuses does.
+        assert_eq!(policy.values.mode, Mode::AcceptEdits);
+        assert_eq!(policy.values.level(Action::Network), Level::Ask);
+        assert_eq!(policy.decide(&command("npm test")), Decision::Ask);
+        assert!(denied(&policy.decide(&command("rm -r x"))));
+        policy.add_folder("/w/docs".into(), &layer(json!({ "edit": "deny" })));
+        assert!(denied(&policy.decide(&edit("src/a.rs"))));
     }
 
     #[test]

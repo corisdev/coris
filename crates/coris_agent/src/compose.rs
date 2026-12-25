@@ -271,6 +271,30 @@ pub fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
     })
 }
 
+/// A control of Coris that does what a command of an agent's own terminal
+/// does (`085` US5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnControl {
+    Model,
+    Login,
+    Logout,
+    Folders,
+}
+
+/// The control of Coris a message that is only a command means, when the
+/// agent does not offer that command itself.
+pub fn own_control(text: &str, commands: &[crate::SlashCommand]) -> Option<OwnControl> {
+    let name = text.trim().strip_prefix('/')?;
+    let control = match name {
+        "model" | "effort" | "fast" => OwnControl::Model,
+        "login" => OwnControl::Login,
+        "logout" => OwnControl::Logout,
+        "add-dir" => OwnControl::Folders,
+        _ => return None,
+    };
+    (!commands.iter().any(|c| c.name == name)).then_some(control)
+}
+
 /// The skills a query matches: names that start with it, then those that
 /// contain it, case ignored; all of them for an empty query.
 pub fn filter_skills<'a>(
@@ -1265,6 +1289,34 @@ mod mention_tests {
         assert_eq!(trigger_at("me@host", 7), None);
         // The caret before the trigger sees nothing.
         assert_eq!(trigger_at("fix @ord", 3), None);
+    }
+
+    #[test]
+    fn a_command_the_agent_lacks_means_a_control_of_coris() {
+        let offered = [command("review"), command("logout")];
+        for (text, control) in [
+            ("/model", OwnControl::Model),
+            ("/effort", OwnControl::Model),
+            ("/fast", OwnControl::Model),
+            ("/login", OwnControl::Login),
+            (" /logout\n", OwnControl::Logout),
+            ("/add-dir", OwnControl::Folders),
+        ] {
+            assert_eq!(own_control(text, &[]), Some(control), "{text}");
+        }
+        // The agent has it, or there is more than the command.
+        assert_eq!(own_control("/logout", &offered), None);
+        assert_eq!(own_control("/login", &offered), Some(OwnControl::Login));
+        for text in [
+            "/model opus",
+            "/add-dir ../web",
+            "logout",
+            "/review",
+            "/",
+            "",
+        ] {
+            assert_eq!(own_control(text, &[]), None, "{text}");
+        }
     }
 
     #[test]

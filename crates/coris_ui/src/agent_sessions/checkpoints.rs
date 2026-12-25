@@ -488,11 +488,12 @@ impl Shell {
                 rewind_cursor.is_some() && ix >= s.base,
                 dir,
                 files,
-                s.info.state.is_live_turn(),
+                (s.info.state.is_live_turn(), s.info.extra_folders.clone()),
                 *at,
             ))
         });
-        let Some((message, point, conversation, dir, files, running, at)) = gathered else {
+        let Some((message, point, conversation, dir, files, (running, added), at)) = gathered
+        else {
             return;
         };
         let time = point.as_ref().map_or(at, |p| p.at);
@@ -547,6 +548,7 @@ impl Shell {
                         files: mine.iter().map(row).collect(),
                         by_hand: by_hand.iter().map(row).collect(),
                         running,
+                        untouched: (!added.is_empty()).then(|| coris_agent::folders::names(&added)),
                         on_restore: Rc::new(move |choice, window, cx| {
                             let mut only = mine_paths.clone();
                             if choice.by_hand {
@@ -1042,12 +1044,16 @@ impl AgentSessions {
         self.dirty.extend(moved);
         self.selected = Some(id.clone());
         self.send_mcp(&id);
+        let left_out = self.send_folders(&id);
         let dir = workdir.dir().to_path_buf();
         let process = &self.processes[&agent].0;
         match (continued, cursor, agent_session) {
             (true, Some(cursor), _) => process.fork(&source, id.clone(), cursor, dir),
             (true, None, Some(kept)) => process.fork_agent_session(&source, kept, id.clone(), dir),
             _ => process.open(id.clone(), dir, None),
+        }
+        if let Some(text) = left_out {
+            process.tell_folders(&id, text);
         }
         if let Some(session) = self.session(&id) {
             self.send_policy(&session.info);

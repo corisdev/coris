@@ -15,6 +15,12 @@ Coris does not store API keys or tokens for agents or git. Agents use their own 
 credential helper and SSH agent. For MCP servers, settings files hold a reference such as `${env:NAME}`,
 not the value.
 
+## Your account
+
+An agent may report the account it is logged in with: the plan, the name, the email and the organization.
+Coris shows it in the usage panel and keeps it in memory only. It is not saved, not logged and not sent
+anywhere. Coris never logs out an agent on its own.
+
 ## What is on your computer
 
 Sessions and their transcripts, the changes agents made, local file history, recent folders and trusted

@@ -90,6 +90,7 @@ impl WireV2 {
             }
             "session/resume" if p.get("replayFrom").is_some() => to = "session/load".into(),
             "auth/login" => to = "authenticate".into(),
+            "auth/logout" => to = "logout".into(),
             "session/set_config_option" if p["configId"] == "mode" => {
                 to = "session/set_mode".into();
                 rename(p, "value", "modeId");
@@ -329,7 +330,9 @@ impl WireV2 {
                 let mut methods = r["authMethods"].take();
                 for method in methods.as_array_mut().into_iter().flatten() {
                     rename(method, "id", "methodId");
-                    method["type"] = "agent".into();
+                    if method["type"].is_null() {
+                        method["type"] = "agent".into();
+                    }
                 }
                 *r = json!({
                     "protocolVersion": 2,
@@ -341,8 +344,11 @@ impl WireV2 {
                             "mcp": { "http": on(&caps["mcpCapabilities"]["http"]) },
                             "fork": caps["sessionCapabilities"]["fork"],
                             "delete": caps["sessionCapabilities"]["delete"],
+                            "additionalDirectories":
+                                caps["sessionCapabilities"]["additionalDirectories"],
                         },
                         "quota": caps["quota"],
+                        "auth": { "status": caps["auth"]["status"] },
                     },
                     "authMethods": methods,
                     "_meta": r["_meta"],

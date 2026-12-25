@@ -16,6 +16,11 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
+    AgentAuthCapabilities, AuthAccount, AuthMethodTerminal, AuthState, AuthStatusCapabilities,
+    AuthStatusRequest, AuthStatusResponse, AuthStatusUpdateNotification, LogoutCapabilities,
+    LogoutRequest, LogoutResponse,
+};
+use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, AuthenticateRequest, AuthenticateResponse,
     AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, CancelNotification,
     CompleteElicitationNotification, Content, ContentBlock, ContentChunk, Cost,
@@ -42,8 +47,8 @@ use agent_client_protocol::v1::schema::{
     CursorAnchorPosition, CursorCapabilities, CursorForkCapabilities, CursorMessageAnchor,
     CursorRewindCapabilities, CursorUpdate, DeleteSessionRequest, DeleteSessionResponse,
     ForkSessionRequest, ForkSessionResponse, PromptCapabilities, RewindSessionRequest,
-    RewindSessionResponse, SessionCloseCapabilities, SessionDeleteCapabilities,
-    SessionForkCapabilities, SessionRewound,
+    RewindSessionResponse, SessionAdditionalDirectoriesCapabilities, SessionCloseCapabilities,
+    SessionDeleteCapabilities, SessionForkCapabilities, SessionRewound,
 };
 use agent_client_protocol::{Client, Lines, UntypedMessage};
 use futures::StreamExt as _;
@@ -645,6 +650,22 @@ pub struct Script {
     /// current.
     #[serde(default)]
     pub efforts: Vec<(String, String)>,
+    /// These models have no `effort` (`085`).
+    #[serde(default)]
+    pub plain_models: Vec<String>,
+    /// The options after the model and the effort.
+    #[serde(default)]
+    pub options: Vec<FakeOption>,
+    /// Refuses these choices, as `<option>=<value>`.
+    #[serde(default)]
+    pub refuse_config: Vec<String>,
+    /// Never answers a choice.
+    #[serde(default)]
+    pub silent_config: bool,
+    /// A session opened again is back at the first values, as Claude Code
+    /// does for one without a prompt.
+    #[serde(default)]
+    pub resume_forgets_config: bool,
     /// Exits when no turn ran for this long, like an idle agent (`--idle-secs`).
     pub idle_secs: Option<u64>,
     /// Offers `session/list` with these `(id, cwd, title, updated_at)`
@@ -657,6 +678,19 @@ pub struct Script {
     /// Offers `quota` and answers `quota/status` with these pools.
     #[serde(default)]
     pub quota: Option<Vec<FakePool>>,
+    /// Reports these accounts (`085`), none while nobody is logged in.
+    #[serde(default)]
+    pub accounts: Option<Vec<FakeAccount>>,
+    /// The state it reports in place of what `accounts` says.
+    #[serde(default)]
+    pub auth_state: Option<String>,
+    /// Its ways to log in, as `(id, name, runs in a terminal)`; without any,
+    /// `login` offers one of its own.
+    #[serde(default)]
+    pub logins: Vec<(String, String, bool)>,
+    /// Offers to log out (`085`).
+    #[serde(default)]
+    pub logout: Option<FakeLogout>,
     /// Prompt capabilities: images and embedded context.
     #[serde(default)]
     pub image: bool,
@@ -670,6 +704,13 @@ pub struct Script {
     /// Offers `session/delete`.
     #[serde(default)]
     pub delete: bool,
+    /// Offers more folders than one, and records those of every open
+    /// request as `folders:<request>:<paths>` (`085`).
+    #[serde(default)]
+    pub folders: bool,
+    /// Folder names with which it opens no session.
+    #[serde(default)]
+    pub refuse_folders: Vec<String>,
     /// Offers the `_session/steering` extension.
     #[serde(default)]
     pub steering: bool,
@@ -698,6 +739,61 @@ pub struct Script {
     log: Arc<Mutex<Vec<String>>>,
     #[serde(skip)]
     live: Arc<Mutex<LiveState>>,
+}
+
+/// An account the fake agent reports (`085`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FakeAccount {
+    pub label: String,
+    pub description: Option<String>,
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub organization: Option<String>,
+    pub active: Option<bool>,
+}
+
+/// What logging out does to the fake agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FakeLogout {
+    /// It works, and these accounts are left.
+    Leaves(Vec<FakeAccount>),
+    Fails(String),
+}
+
+/// An option the fake agent offers (`085`); without values it is a switch,
+/// off at first, else the first value is current.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FakeOption {
+    pub id: String,
+    pub name: String,
+    /// As in the protocol, such as `speed` or `model_config`.
+    pub category: String,
+    pub description: Option<String>,
+    pub values: Vec<(String, String)>,
+}
+
+impl FakeOption {
+    pub fn new(id: &str, name: &str, category: &str) -> Self {
+        FakeOption {
+            id: id.into(),
+            name: name.into(),
+            category: category.into(),
+            ..FakeOption::default()
+        }
+    }
+
+    pub fn values(mut self, values: &[&str]) -> Self {
+        self.values = values
+            .iter()
+            .map(|v| (v.to_lowercase(), v.to_string()))
+            .collect();
+        self
+    }
+
+    pub fn about(mut self, description: &str) -> Self {
+        self.description = Some(description.into());
+        self
+    }
 }
 
 /// One MCP server of the fake Claude Code (`052`).
@@ -884,6 +980,25 @@ impl Script {
         }
     }
 
+    /// The folders of an open request; an error when the script refuses one.
+    fn take_folders(
+        &self,
+        method: &str,
+        folders: &[PathBuf],
+    ) -> Result<(), agent_client_protocol::Error> {
+        if self.folders {
+            let paths: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
+            self.record(format!("folders:{method}:{}", paths.join(",")));
+        }
+        match folders
+            .iter()
+            .find(|f| self.refuse_folders.contains(&crate::folders::name(f)))
+        {
+            Some(_) => Err(agent_client_protocol::Error::internal_error().data("no such folder")),
+            None => Ok(()),
+        }
+    }
+
     /// Claude Code's MCP servers for the session (`052`).
     pub fn mcp_live(mut self, servers: Vec<FakeMcp>) -> Self {
         self.mcp_live = servers;
@@ -1034,6 +1149,25 @@ impl Script {
         script.efforts = [("low", "Low"), ("medium", "Medium"), ("high", "High")]
             .map(|(v, n)| (v.to_owned(), n.to_owned()))
             .to_vec();
+        script.options = vec![
+            FakeOption::new("ultra", "Ultracode", "model_config")
+                .about("Dynamic workflows on every task"),
+            FakeOption::new("fast", "Fast mode", "speed")
+                .about("Faster responses on supported models"),
+            FakeOption::new("tier", "Speed", "speed").values(&["Standard", "Fast", "Ultrafast"]),
+        ];
+        script.accounts = Some(vec![FakeAccount {
+            label: "Claude Max".into(),
+            email: Some("dev@example-pay.com".into()),
+            organization: Some("example-pay".into()),
+            ..FakeAccount::default()
+        }]);
+        script.logins = vec![
+            ("subscription".into(), "Claude Subscription".into(), true),
+            ("console".into(), "Anthropic Console".into(), true),
+        ];
+        script.logout = Some(FakeLogout::Leaves(Vec::new()));
+        script.folders = true;
         script.quota = Some(vec![
             (
                 "Plan usage".into(),
@@ -1170,6 +1304,8 @@ struct Fake {
     /// Config values the client chose, by option id.
     chosen: Arc<Mutex<HashMap<String, String>>>,
     authenticated: Arc<Mutex<bool>>,
+    /// The accounts left by a logout, until the next login.
+    left: Arc<Mutex<Option<Vec<FakeAccount>>>>,
     next_session: Arc<AtomicU64>,
     next_message: Arc<AtomicU64>,
     /// Unix millis of the last turn's end, for the idle exit.
@@ -1178,6 +1314,55 @@ struct Fake {
     /// `after_prompt` was played.
     after_played: Arc<std::sync::atomic::AtomicBool>,
     wire: WireHandles,
+}
+
+impl Fake {
+    fn login_methods(&self) -> Vec<AuthMethod> {
+        let own = self
+            .script
+            .login
+            .then(|| AuthMethod::Agent(AuthMethodAgent::new("fake-login", "Log in to Fake")));
+        let logins = self.script.logins.iter().map(|(id, name, terminal)| {
+            let (id, name) = (id.clone(), name.clone());
+            match terminal {
+                true => AuthMethod::Terminal(
+                    AuthMethodTerminal::new(id, name).args(vec!["login".to_owned()]),
+                ),
+                false => AuthMethod::Agent(AuthMethodAgent::new(id, name)),
+            }
+        });
+        match self.script.logins.is_empty() {
+            true => own.into_iter().collect(),
+            false => logins.collect(),
+        }
+    }
+
+    fn auth_status(&self) -> (AuthState, Vec<AuthAccount>) {
+        let left = self.left.lock().expect("auth lock").clone();
+        let out = self.script.login && !*self.authenticated.lock().expect("auth lock");
+        let accounts = match (left, out) {
+            (Some(left), _) => left,
+            (None, true) => Vec::new(),
+            (None, false) => self.script.accounts.clone().unwrap_or_default(),
+        };
+        let state = match &self.script.auth_state {
+            Some(state) => AuthState::Other(state.clone()),
+            None if accounts.is_empty() => AuthState::Unauthenticated,
+            None => AuthState::Authenticated,
+        };
+        let accounts = accounts
+            .into_iter()
+            .map(|a| {
+                AuthAccount::new(a.label)
+                    .description(a.description)
+                    .name(a.name)
+                    .email(a.email)
+                    .organization(a.organization)
+                    .active(a.active)
+            })
+            .collect();
+        (state, accounts)
+    }
 }
 
 #[derive(Clone)]
@@ -1200,6 +1385,7 @@ fn serve(script: Script, wire: Wire) -> std::thread::JoinHandle<()> {
         cancels: Arc::default(),
         chosen: Arc::default(),
         authenticated: Arc::default(),
+        left: Arc::default(),
         next_session: Arc::default(),
         next_message: Arc::default(),
         last_turn: Arc::new(AtomicU64::new(crate::now_millis())),
@@ -1274,7 +1460,7 @@ async fn run_fake(
 ) -> Result<(), agent_client_protocol::Error> {
     let fq = fake.clone();
     let (f11, f12, f13) = (fake.clone(), fake.clone(), fake.clone());
-    let (f14, f15) = (fake.clone(), fake.clone());
+    let (f14, f15, f16, f17) = (fake.clone(), fake.clone(), fake.clone(), fake.clone());
     let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) = (
         fake.clone(),
         fake.clone(),
@@ -1343,6 +1529,10 @@ async fn run_fake(
                 if f1.script.delete {
                     session = session.delete(SessionDeleteCapabilities::new());
                 }
+                if f1.script.folders {
+                    session = session
+                        .additional_directories(SessionAdditionalDirectoriesCapabilities::new());
+                }
                 let mut capabilities = AgentCapabilities::new()
                     .load_session(f1.script.load)
                     .prompt_capabilities(
@@ -1356,6 +1546,14 @@ async fn run_fake(
                             .http(f1.script.mcp_http)
                             .sse(f1.script.mcp_sse),
                     );
+                let mut auth = AgentAuthCapabilities::new();
+                if f1.script.accounts.is_some() {
+                    auth = auth.status(AuthStatusCapabilities::new());
+                }
+                if f1.script.logout.is_some() {
+                    auth = auth.logout(LogoutCapabilities::new());
+                }
+                capabilities = capabilities.auth(auth);
                 if f1.script.quota.is_some() {
                     capabilities = capabilities.quota(QuotaCapabilities::new());
                 }
@@ -1365,11 +1563,7 @@ async fn run_fake(
                     meta.insert("steering".into(), serde_json::json!({ "supported": true }));
                     response = response.meta(meta);
                 }
-                if f1.script.login {
-                    response = response.auth_methods(vec![AuthMethod::Agent(
-                        AuthMethodAgent::new("fake-login", "Log in to Fake"),
-                    )]);
-                }
+                response = response.auth_methods(f1.login_methods());
                 responder.respond(response)
             },
             agent_client_protocol::on_receive_request!(),
@@ -1378,7 +1572,38 @@ async fn run_fake(
             async move |_r: AuthenticateRequest, responder, _cx| {
                 f2.script.record("authenticate".into());
                 *f2.authenticated.lock().expect("auth lock") = true;
+                *f2.left.lock().expect("auth lock") = None;
                 responder.respond(AuthenticateResponse::new())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_r: AuthStatusRequest, responder, _cx| {
+                f16.script.record("auth/status".into());
+                let (state, accounts) = f16.auth_status();
+                responder.respond(AuthStatusResponse::new(state).accounts(accounts))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_r: LogoutRequest, responder, cx| {
+                f17.script.record("auth/logout".into());
+                let left = match &f17.script.logout {
+                    Some(FakeLogout::Leaves(left)) => left.clone(),
+                    Some(FakeLogout::Fails(reason)) => {
+                        return responder.respond_with_error(
+                            agent_client_protocol::Error::new(-32603, reason.clone()),
+                        );
+                    }
+                    None => {
+                        return responder
+                            .respond_with_error(agent_client_protocol::Error::method_not_found());
+                    }
+                };
+                *f17.left.lock().expect("auth lock") = Some(left);
+                responder.respond(LogoutResponse::new())?;
+                let (state, accounts) = f17.auth_status();
+                cx.send_notification(AuthStatusUpdateNotification::new(state).accounts(accounts))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -1386,6 +1611,9 @@ async fn run_fake(
             async move |r: NewSessionRequest, responder, cx| {
                 f3.script.record("session/new".into());
                 f3.script.record_mcp("new", &r.mcp_servers, r.meta.as_ref());
+                if let Err(error) = f3.script.take_folders("new", &r.additional_directories) {
+                    return responder.respond_with_error(error);
+                }
                 if f3.script.login && !*f3.authenticated.lock().expect("auth lock") {
                     return responder.respond_with_error(
                         agent_client_protocol::Error::auth_required().data("Log in to Fake first"),
@@ -1420,6 +1648,9 @@ async fn run_fake(
                 let id = r.session_id.0.to_string();
                 f4.script.record(format!("session/load:{id}"));
                 f4.script.record_mcp("load", &r.mcp_servers, r.meta.as_ref());
+                if let Err(error) = f4.script.take_folders("load", &r.additional_directories) {
+                    return responder.respond_with_error(error);
+                }
                 if !f4.script.load {
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }
@@ -1435,7 +1666,7 @@ async fn run_fake(
                     for step in &f.script.replay {
                         f.play_step(&cx, &id, step).await;
                     }
-                    responder.respond(LoadSessionResponse::new())
+                    responder.respond(LoadSessionResponse::new().config_options(f.reopened()))
                 })?;
                 Ok(())
             },
@@ -1445,10 +1676,13 @@ async fn run_fake(
             async move |r: ResumeSessionRequest, responder, _cx| {
                 f5.script.record(format!("session/resume:{}", r.session_id.0));
                 f5.script.record_mcp("resume", &r.mcp_servers, r.meta.as_ref());
+                if let Err(error) = f5.script.take_folders("resume", &r.additional_directories) {
+                    return responder.respond_with_error(error);
+                }
                 if !f5.script.resume {
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }
-                responder.respond(ResumeSessionResponse::new())
+                responder.respond(ResumeSessionResponse::new().config_options(f5.reopened()))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -1543,14 +1777,26 @@ async fn run_fake(
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |r: SetSessionConfigOptionRequest, responder, _cx| {
-                let value = r
-                    .value
-                    .as_value_id()
-                    .map(|v| v.0.to_string())
-                    .unwrap_or_default();
-                f8.script
-                    .record(format!("session/set_config_option:{}={value}", r.config_id.0));
+            async move |r: SetSessionConfigOptionRequest, responder, cx| {
+                let value = match (r.value.as_value_id(), r.value.as_bool()) {
+                    (Some(v), _) => v.0.to_string(),
+                    (None, Some(on)) => on.to_string(),
+                    _ => String::new(),
+                };
+                let choice = format!("{}={value}", r.config_id.0);
+                f8.script.record(format!("session/set_config_option:{choice}"));
+                if f8.script.silent_config {
+                    return cx.spawn(async move {
+                        futures::future::pending::<()>().await;
+                        drop(responder);
+                        Ok(())
+                    });
+                }
+                if f8.script.refuse_config.contains(&choice) {
+                    return responder.respond_with_error(
+                        agent_client_protocol::Error::invalid_params().data("not available"),
+                    );
+                }
                 f8.chosen
                     .lock()
                     .expect("config lock")
@@ -1593,6 +1839,9 @@ async fn run_fake(
                 f11.script.record(format!("session/fork:{}:{cursor}", r.session_id.0));
                 f11.script.record(format!("fork-cwd:{}", r.cwd.display()));
                 f11.script.record_mcp("fork", &r.mcp_servers, r.meta.as_ref());
+                if let Err(error) = f11.script.take_folders("fork", &r.additional_directories) {
+                    return responder.respond_with_error(error);
+                }
                 if !f11.script.fork {
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }
@@ -1696,6 +1945,15 @@ impl Fake {
         ))
     }
 
+    /// The options of a session opened again.
+    fn reopened(&self) -> Option<Vec<SessionConfigOption>> {
+        if !self.script.resume_forgets_config {
+            return None;
+        }
+        self.chosen.lock().expect("config lock").clear();
+        self.config()
+    }
+
     fn config(&self) -> Option<Vec<SessionConfigOption>> {
         let chosen = self.chosen.lock().expect("config lock");
         let option = |id: &str, name: &str, list: &[(String, String)], category| {
@@ -1719,16 +1977,25 @@ impl Fake {
             &self.script.models,
             SessionConfigOptionCategory::Model,
         )?;
-        Some(
-            std::iter::once(model)
-                .chain(option(
-                    "effort",
-                    "Effort",
-                    &self.script.efforts,
-                    SessionConfigOptionCategory::ThoughtLevel,
-                ))
-                .collect(),
+        let on = chosen.get("model").unwrap_or(&self.script.models[0].0);
+        let effort = option(
+            "effort",
+            "Effort",
+            &self.script.efforts,
+            SessionConfigOptionCategory::ThoughtLevel,
         )
+        .filter(|_| !self.script.plain_models.contains(on));
+        let others = self.script.options.iter().filter_map(|o| {
+            let category = serde_json::from_value(o.category.clone().into()).ok()?;
+            let made = if o.values.is_empty() {
+                let on = chosen.get(&o.id).is_some_and(|v| v == "true");
+                SessionConfigOption::boolean(o.id.clone(), o.name.clone(), on).category(category)
+            } else {
+                option(&o.id, &o.name, &o.values, category)?
+            };
+            Some(made.description(o.description.clone()))
+        });
+        Some(std::iter::once(model).chain(effort).chain(others).collect())
     }
 
     async fn cancelled(&self, session: &str) {

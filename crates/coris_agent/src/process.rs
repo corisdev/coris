@@ -82,6 +82,7 @@ impl TrafficLog {
         let new = new_tasks(line, &tasks);
         tasks.extend(new.iter().cloned());
         let line = without_tasks(line, &tasks);
+        let line = without_account(line);
         let line = format!("{direction} {}", redact(&line, &self.secrets));
         let mut lines = self.lines.lock().expect("traffic log lock");
         // A task is listed only after its call was logged.
@@ -192,6 +193,39 @@ fn hide_tasks(json: &mut Value, tasks: &HashSet<String>) {
                     hide(value);
                 } else {
                     hide_tasks(value, tasks);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `line` with who is logged in replaced by its length (`085` FR-010).
+fn without_account(line: Cow<'_, str>) -> Cow<'_, str> {
+    let concerned = ACCOUNT_KEYS
+        .iter()
+        .any(|key| line.contains(&format!("\"{key}\"")));
+    let json = concerned.then(|| serde_json::from_str::<Value>(&line).ok());
+    let Some(mut json) = json.flatten() else {
+        return line;
+    };
+    hide_account(&mut json);
+    Cow::Owned(json.to_string())
+}
+
+/// The accounts of `auth/status` and its update, and the adapters' own
+/// older update.
+const ACCOUNT_KEYS: [&str; 2] = ["accounts", "authStatus"];
+
+fn hide_account(json: &mut Value) {
+    match json {
+        Value::Array(list) => list.iter_mut().for_each(hide_account),
+        Value::Object(map) => {
+            for (key, value) in map {
+                if ACCOUNT_KEYS.contains(&key.as_str()) {
+                    hide(value);
+                } else {
+                    hide_account(value);
                 }
             }
         }
@@ -572,6 +606,35 @@ mod tests {
             "type": "tool_call", "toolCall": command("t1", json!({ "command": "hunter2" })) } });
         log.push("←", &asks.to_string());
         assert!(!log.lines()[1].contains("hunter2"));
+    }
+
+    #[test]
+    fn the_account_is_logged_by_its_length() {
+        let accounts = json!([{ "label": "Claude Max", "name": "Ada", "active": true,
+                                "email": "ada@example.com", "organization": "Example Ltd" }]);
+        let log = TrafficLog::new(vec![]);
+        for direction in ["→", "←"] {
+            for line in [
+                json!({ "id": 7, "method": "auth/status", "params": {} }),
+                json!({ "id": 7, "result": { "state": "authenticated", "accounts": accounts } }),
+                json!({ "method": "auth/status_update",
+                        "params": { "state": "authenticated", "accounts": accounts } }),
+                json!({ "method": "_auth/status_update",
+                        "params": { "authStatus": { "account": accounts[0] } } }),
+            ] {
+                log.push(direction, &line.to_string());
+            }
+        }
+        let lines = log.lines();
+        assert_eq!(lines.len(), 8);
+        for line in &lines {
+            for word in ["Claude Max", "Ada", "ada@", "Example"] {
+                assert!(!line.contains(word), "{line}");
+            }
+        }
+        // What was asked, and whether one is logged in, stays.
+        assert!(lines[0].contains("auth/status"));
+        assert!(lines[1].contains("authenticated") && lines[1].contains(" bytes›"));
     }
 
     #[test]

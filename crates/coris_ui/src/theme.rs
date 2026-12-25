@@ -635,6 +635,11 @@ pub const COMPOSER_MAX_SHARE: f32 = 0.35;
 /// Composer popups (`Main.dc.html` @ `c31c1b2`): the model and mode menus,
 /// 10 above their button, their rows and the Effort control.
 pub const MODEL_MENU_WIDTH: f32 = 390.;
+/// The composer's "+" menu and the session's folders (`085`).
+pub const PLUS_MENU_WIDTH: f32 = 330.;
+pub const PLUS_ROW_HEIGHT: f32 = 30.;
+pub const PLUS_NAME_WIDTH: f32 = 112.;
+pub const FOLDERS_MENU_WIDTH: f32 = 390.;
 pub const MODE_MENU_WIDTH: f32 = 440.;
 /// The commands menu (no design screen yet): as wide as the mode menu,
 /// scrolling past about eight rows.

@@ -20,6 +20,7 @@ pub mod compose;
 mod conversation;
 pub mod drafts;
 mod driver;
+pub mod folders;
 pub mod follow;
 pub mod lists;
 pub mod mcp;
@@ -50,11 +51,11 @@ use serde::{Deserialize, Serialize};
 pub use comments::{Comment, CommentSide, CommentState, Comments};
 pub use compose::{
     Attachment, AttachmentSource, AttachmentState, ComposeError, Draft, DraftToken, EditorCopy,
-    Mention, MentionInput, MentionKind, MentionSources, MentionTarget, OutgoingMessage, PromptCaps,
-    PromptPart, Quote, ResolvedContext, SessionContext, TERMINAL_LINES, TokenKind, Trigger,
-    TriggerKind, attachment_state, changes_base, check_file, check_image, compose_prompt,
-    filter_skills, freeze, mention_kinds, quote_insertion, read_attachment, resolve_mention,
-    trigger_at,
+    Mention, MentionInput, MentionKind, MentionSources, MentionTarget, OutgoingMessage, OwnControl,
+    PromptCaps, PromptPart, Quote, ResolvedContext, SessionContext, TERMINAL_LINES, TokenKind,
+    Trigger, TriggerKind, attachment_state, changes_base, check_file, check_image, compose_prompt,
+    filter_skills, freeze, mention_kinds, own_control, quote_insertion, read_attachment,
+    resolve_mention, trigger_at,
 };
 pub use conversation::{
     Change, CheckpointRef, CompactionStatus, Conversation, CursorAnchor, EntityRef, Entry,
@@ -64,6 +65,7 @@ pub use conversation::{
     ToolStatus, TurnRecord, Update,
 };
 pub use driver::{AgentEvent, AgentProcess, HiddenError, ProcessEvent, SessionEvent};
+pub use folders::FolderChange;
 pub use follow::{FOLLOW_STEP, Follow, FollowTarget};
 pub use plan::{PlanComments, PlanReview, PlanState};
 pub use process::{Spawn, TrafficLog, redact};
@@ -563,7 +565,17 @@ pub struct ConfigChoice {
     pub kind: ConfigKind,
     pub current: String,
     pub values: Vec<ConfigValue>,
+    /// The agent's words about the option, also why it is not possible.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// On or off: the values are [`SWITCH_OFF`] and [`SWITCH_ON`].
+    #[serde(default)]
+    pub switch: bool,
 }
+
+/// The values of a [`ConfigChoice`] that is a switch.
+pub const SWITCH_OFF: &str = "false";
+pub const SWITCH_ON: &str = "true";
 
 /// Sessions saved before kinds were kept have none: the kind follows the
 /// option's id, as the agents name them.
@@ -574,6 +586,10 @@ struct ConfigChoiceRepr {
     kind: Option<ConfigKind>,
     current: String,
     values: Vec<ConfigValue>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    switch: bool,
 }
 
 impl From<ConfigChoiceRepr> for ConfigChoice {
@@ -589,15 +605,24 @@ impl From<ConfigChoiceRepr> for ConfigChoice {
             kind,
             current: r.current,
             values: r.values,
+            description: r.description,
+            switch: r.switch,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// In the order choices go to the agent: another model changes what the
+/// options after it offer (`085` R3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ConfigKind {
     Model,
     /// The agent's thought or reasoning level.
     Effort,
+    /// How fast the model answers, such as a Fast mode (`085`).
+    Speed,
+    /// Another setting of the model (`085`).
+    ModelSetting,
+    /// Not shown.
     #[default]
     Other,
 }
@@ -652,6 +677,91 @@ impl ConfigChoice {
             .find(|v| v.value == self.current)
             .map_or(self.current.as_str(), |v| v.name.as_str())
     }
+
+    /// A speed above the slowest, which agents list first (`085` FR-006).
+    pub fn is_faster(&self) -> bool {
+        self.kind == ConfigKind::Speed
+            && self.values.first().is_some_and(|v| v.value != self.current)
+    }
+
+    /// The choice of `value` for this option.
+    pub fn choice(&self, value: &str) -> Choice {
+        let named = self.values.iter().find(|v| v.value == value);
+        Choice {
+            option: self.id.clone(),
+            value: value.to_owned(),
+            name: match named {
+                Some(v) if !self.switch => v.name.clone(),
+                _ if self.switch => self.name.clone(),
+                _ => value.to_owned(),
+            },
+            kind: self.kind,
+            kept: false,
+        }
+    }
+}
+
+/// A value for one of the agent's options (`085`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub option: String,
+    pub value: String,
+    /// What the user knows it by: the value's name, or a switch's.
+    pub name: String,
+    pub kind: ConfigKind,
+    /// The session had it before: only a model that the agent no longer
+    /// takes stops a message.
+    pub kept: bool,
+}
+
+/// What a session opened again has to have (`085` R4): the agent may be back
+/// at its defaults.
+pub fn kept_choices(config: &[ConfigChoice]) -> Vec<Choice> {
+    config
+        .iter()
+        .filter(|c| c.kind != ConfigKind::Other)
+        .map(|c| Choice {
+            kept: true,
+            ..c.choice(&c.current)
+        })
+        .collect()
+}
+
+/// The options Coris shows (`085` FR-005).
+pub fn shown_options(config: &[ConfigChoice]) -> Vec<ConfigChoice> {
+    let shown = config.iter().filter(|c| c.kind != ConfigKind::Other);
+    shown.cloned().collect()
+}
+
+/// The choices of a draft its agent still offers: another model may not have
+/// the option or the value (`085` US1.3).
+pub fn offered_choices(config: &[ConfigChoice], choices: &[Choice]) -> Vec<Choice> {
+    let offers = |c: &&Choice| {
+        config
+            .iter()
+            .any(|o| o.id == c.option && o.values.iter().any(|v| v.value == c.value))
+    };
+    choices.iter().filter(offers).cloned().collect()
+}
+
+/// `config` with a draft's choices in it.
+pub fn with_choices(mut config: Vec<ConfigChoice>, choices: &[Choice]) -> Vec<ConfigChoice> {
+    for choice in offered_choices(&config, choices) {
+        if let Some(option) = config.iter_mut().find(|o| o.id == choice.option) {
+            option.current = choice.value;
+        }
+    }
+    config
+}
+
+/// `text` of an agent on one line, cut at `max` characters.
+pub(crate) fn short_line(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let cut: String = line.chars().take(max - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// The one chat session working in `root`, which owns a diff of that
@@ -682,6 +792,10 @@ pub struct SessionInfo {
     /// The workspace folder root the session belongs to.
     pub folder: PathBuf,
     pub workdir: SessionWorkdir,
+    /// The folders the user added for the agent to work in too (`085`):
+    /// real paths, none inside another or inside the session's own.
+    #[serde(default)]
+    pub extra_folders: Vec<PathBuf>,
     pub run_mode: RunMode,
     pub title: String,
     /// Unix milliseconds.
@@ -754,12 +868,23 @@ pub struct SessionInfo {
     pub attempt: Option<attempts::AttemptOf>,
 }
 
+impl SessionInfo {
+    /// The folders the session works in: its own, then the added ones.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        std::iter::once(self.workdir.dir().to_path_buf())
+            .chain(self.extra_folders.iter().cloned())
+            .collect()
+    }
+}
+
 /// What the agent behind a session offers, from `initialize`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentCaps {
     pub prompt: PromptCaps,
     /// `session/fork`, and cursors to fork at.
     pub fork: bool,
+    /// A session may work in more folders than its own (`085`).
+    pub folders: bool,
     /// `session/close`.
     pub close: bool,
     /// `session/delete`.
@@ -1061,6 +1186,48 @@ pub struct QuotaMeter {
     pub used_percent: Option<u32>,
     /// Unix milliseconds of the next reset.
     pub resets_at: Option<u64>,
+}
+
+/// Who the agent says is logged in (`085`). For display only: never saved,
+/// logged or sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountState {
+    /// The accounts in use, as far as the agent names them.
+    LoggedIn(Vec<Account>),
+    LoggedOut,
+    /// The agent does not say, needs no login, or says what Coris does not
+    /// know.
+    NotReported,
+}
+
+/// An account in the agent's own words. No `Serialize`, and a `Debug`
+/// without its fields: it belongs in no file and no log (FR-010).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Account {
+    /// Such as "Claude Max" or "Anthropic API key".
+    pub label: String,
+    /// Such as where a key comes from.
+    pub description: Option<String>,
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub organization: Option<String>,
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Account(..)")
+    }
+}
+
+/// What an agent offers around its login (`085`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Logins {
+    /// It reports its account.
+    pub account: bool,
+    /// It can log out.
+    pub logout: bool,
+    /// Its ways to log in.
+    pub methods: Vec<LoginMethod>,
 }
 
 /// The most used meter of `pools`, in percent: the tightest limit.
@@ -1410,6 +1577,7 @@ mod tests {
             agent_name: "Claude Code".into(),
             folder: folder.into(),
             workdir: SessionWorkdir::Project(folder.into()),
+            extra_folders: Vec::new(),
             run_mode: RunMode::Chat,
             title: "t".into(),
             created_at: 1,
@@ -1605,6 +1773,7 @@ mod tests {
                 },
                 None => SessionWorkdir::Project("/w".into()),
             },
+            extra_folders: Vec::new(),
             run_mode: RunMode::Chat,
             title: "t".into(),
             created_at: 1,
@@ -1757,6 +1926,67 @@ mod tests {
         modes.current = Some("plan".into());
         assert_eq!(modes.next().unwrap().id, "ask");
         assert!(SessionModes::default().next().is_none());
+    }
+
+    #[test]
+    fn an_option_saved_before_switches_still_loads() {
+        let old = r#"{"id":"m","name":"Model","kind":"Model","current":"a","values":[]}"#;
+        let choice: ConfigChoice = serde_json::from_str(old).unwrap();
+        assert_eq!((choice.switch, choice.description), (false, None));
+    }
+
+    #[test]
+    fn a_speed_is_faster_unless_it_is_the_first() {
+        let speed = |values: &[&str], current: &str, switch| ConfigChoice {
+            id: "fast".into(),
+            name: "Fast mode".into(),
+            kind: ConfigKind::Speed,
+            current: current.into(),
+            values: values
+                .iter()
+                .map(|v| ConfigValue {
+                    value: v.to_string(),
+                    name: v.to_uppercase(),
+                    description: None,
+                })
+                .collect(),
+            description: None,
+            switch,
+        };
+        assert!(speed(&[SWITCH_OFF, SWITCH_ON], SWITCH_ON, true).is_faster());
+        assert!(!speed(&[SWITCH_OFF, SWITCH_ON], SWITCH_OFF, true).is_faster());
+        let list = speed(&["standard", "fast"], "fast", false);
+        assert!(list.is_faster());
+        assert!(!speed(&["standard", "fast"], "standard", false).is_faster());
+        // A choice is known by its value's name, a switch by its own.
+        assert_eq!(list.choice("fast").name, "FAST");
+        let switch = speed(&[SWITCH_OFF, SWITCH_ON], SWITCH_OFF, true);
+        assert_eq!(switch.choice(SWITCH_ON).name, "Fast mode");
+        // What is not shown is not given back to a session opened again.
+        let other = ConfigChoice {
+            kind: ConfigKind::Other,
+            ..switch.clone()
+        };
+        assert_eq!(shown_options(&[switch.clone(), other.clone()]).len(), 1);
+        let kept = kept_choices(&[switch.clone(), other]);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].kept);
+        // A draft's choice shows while the agent offers it, and no longer.
+        let on = [switch.choice(SWITCH_ON), list.choice("gone")];
+        assert_eq!(
+            with_choices(vec![switch.clone()], &on)[0].current,
+            SWITCH_ON
+        );
+        assert_eq!(offered_choices(&[switch], &on).len(), 1);
+        assert!(offered_choices(&[], &on).is_empty());
+    }
+
+    #[test]
+    fn text_of_an_agent_is_short_and_on_one_line() {
+        assert_eq!(short_line("Fast\n  mode", 60), "Fast mode");
+        let cut = short_line(&"é".repeat(300), 200);
+        assert_eq!(cut.chars().count(), 200);
+        assert!(cut.ends_with('…'));
     }
 
     #[test]

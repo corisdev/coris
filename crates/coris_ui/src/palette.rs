@@ -163,6 +163,11 @@ fn file_with_tests(shell: &Shell, _: &App) -> Result<(), &'static str> {
         .ok_or("no file with tests is in front")
 }
 
+fn an_agent(shell: &Shell, cx: &App) -> Result<(), &'static str> {
+    let agent = shell.agent_to_log_in(cx);
+    agent.map(drop).ok_or("no agent is installed")
+}
+
 fn server_can(can: bool) -> Result<(), &'static str> {
     can.then_some(()).ok_or("no language server offers it here")
 }
@@ -181,6 +186,51 @@ const COMMANDS: &[PaletteCommand] = &[
             }
         },
         run: |shell, window, cx| shell.select_next_waiting(window, cx),
+    },
+    PaletteCommand {
+        id: "session.choose_model",
+        category: "Session",
+        name: "Choose Model\u{2026}",
+        action: None,
+        available: |shell, cx| {
+            shell
+                .has_models(cx)
+                .then_some(())
+                .ok_or("no models to choose")
+        },
+        run: |shell, window, cx| shell.choose_model(window, cx),
+    },
+    PaletteCommand {
+        id: "session.add_folder",
+        category: "Session",
+        name: "Add Folder to Session\u{2026}",
+        action: None,
+        available: |shell, cx| shell.can_open_folders(cx),
+        run: |shell, window, cx| shell.open_folders(window, cx),
+    },
+    PaletteCommand {
+        id: "agent.log_in",
+        category: "Agent",
+        name: "Log In to Agent\u{2026}",
+        action: None,
+        available: an_agent,
+        run: |shell, window, cx| {
+            if let Some(agent) = shell.agent_to_log_in(cx) {
+                shell.log_in(&agent, window, cx);
+            }
+        },
+    },
+    PaletteCommand {
+        id: "agent.log_out",
+        category: "Agent",
+        name: "Log Out of Agent\u{2026}",
+        action: None,
+        available: an_agent,
+        run: |shell, window, cx| {
+            if let Some(agent) = shell.agent_to_log_in(cx) {
+                shell.confirm_log_out(&agent, window, cx);
+            }
+        },
     },
     PaletteCommand {
         id: "session.show_context",

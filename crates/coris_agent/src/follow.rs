@@ -5,7 +5,7 @@
 //! The on/off flag is [`crate::SessionInfo::follow`], saved with the
 //! session; [`Follow`] is the in-memory state of one session.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, PathBuf};
 use std::time::{Duration, Instant};
 
 use coris_git::{LineKind, diff_texts};
@@ -25,9 +25,10 @@ pub struct FollowTarget {
     pub verb: &'static str,
 }
 
-/// The place a tool call reads or edits inside `workdir`, or `None` for
-/// calls that do neither (commands, searches) or point elsewhere.
-pub fn target(call: &ToolCall, workdir: &Path) -> Option<FollowTarget> {
+/// The place a tool call reads or edits inside one of `roots`, the folders
+/// the session works in, or `None` for calls that do neither (commands,
+/// searches) or point elsewhere.
+pub fn target(call: &ToolCall, roots: &[PathBuf]) -> Option<FollowTarget> {
     if !matches!(
         call.kind,
         ToolKind::Read | ToolKind::Edit | ToolKind::Create | ToolKind::Delete
@@ -39,7 +40,7 @@ pub fn target(call: &ToolCall, workdir: &Path) -> Option<FollowTarget> {
         .first()
         .or_else(|| call.diffs.first().map(|d| &d.path))?;
     let inside = path.is_absolute()
-        && path.starts_with(workdir)
+        && roots.iter().any(|root| path.starts_with(root))
         && !path.components().any(|c| c == Component::ParentDir);
     if !inside {
         return None;
@@ -152,8 +153,9 @@ mod tests {
         }
     }
 
-    fn w() -> &'static Path {
-        Path::new("/w")
+    fn w() -> &'static [PathBuf] {
+        static ROOTS: std::sync::OnceLock<[PathBuf; 2]> = std::sync::OnceLock::new();
+        ROOTS.get_or_init(|| ["/w".into(), "/added".into()])
     }
 
     #[test]
@@ -184,6 +186,7 @@ mod tests {
                 "{kind:?}"
             );
         }
+        assert!(target(&call(ToolKind::Read, "/added/a.rs", None), w()).is_some());
         assert!(target(&call(ToolKind::Read, "/elsewhere/a.rs", None), w()).is_none());
         assert!(target(&call(ToolKind::Read, "/w/../etc/passwd", None), w()).is_none());
         assert!(target(&call(ToolKind::Read, "a.rs", None), w()).is_none());

@@ -222,13 +222,13 @@ impl Shell {
         let root = s.info.workdir.dir().to_path_buf();
         let title = s.info.title.clone();
         // One diff per turn and file, its path shown relative to the
-        // working directory.
+        // working directory, or with the added folder it is in (`085`).
         let mut diffs = Vec::new();
         let mut files: Vec<(u32, std::path::PathBuf)> = Vec::new();
         for turn in s.review.turns() {
             for f in s.review.files(turn) {
                 let mut diff = f.diff;
-                diff.path = f.path.strip_prefix(&root).unwrap_or(&f.path).to_path_buf();
+                diff.path = coris_agent::folders::shown(&f.path, &root, &s.info.extra_folders);
                 files.push((turn, f.path));
                 diffs.push(diff);
             }

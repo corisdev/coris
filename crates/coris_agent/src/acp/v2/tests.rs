@@ -215,18 +215,20 @@ fn the_requests() {
         },
         async move |c, _rx| {
             let cwd = || PathBuf::from("/w");
-            let opened = c.new_session(cwd(), &launch, false).await.unwrap();
+            let at = || Workdirs {
+                cwd: cwd(),
+                folders: vec!["/web".into()],
+            };
+            let opened = c.new_session(at(), &launch, false).await.unwrap();
             let none = McpLaunch::default();
-            c.load_session("s".into(), cwd(), &none, true)
-                .await
-                .unwrap();
-            c.resume_session("s".into(), cwd(), &none, true)
+            c.load_session("s".into(), at(), &none, true).await.unwrap();
+            c.resume_session("s".into(), at(), &none, true)
                 .await
                 .unwrap();
             let fork = c.fork_session(
                 "s".into(),
                 Some("k".into()),
-                cwd(),
+                at(),
                 Some("plan".into()),
                 &none,
                 true,
@@ -236,7 +238,7 @@ fn the_requests() {
             assert_eq!(c.list_sessions(cwd()).await.unwrap().len(), 2);
             c.set_mode("s", "default".into()).await.unwrap();
             let config = c
-                .set_config("s", "model".into(), "big".into())
+                .set_config("s", "model".into(), "big".into(), false)
                 .await
                 .unwrap();
             assert_eq!(config.len(), 1, "the mode is not among them");
@@ -270,6 +272,12 @@ fn the_requests() {
     assert_eq!(resumed[0]["replayFrom"], json!({ "type": "start" }));
     assert!(resumed[1].get("replayFrom").is_none());
     assert_eq!(of("session/fork")[0]["cursorId"], "k");
+    // Every open request says the whole list of folders (`085`).
+    for open in ["session/new", "session/resume", "session/fork"] {
+        for params in of(open) {
+            assert_eq!(params["additionalDirectories"], json!(["/web"]), "{open}");
+        }
+    }
     let set = of("session/set_config_option");
     assert_eq!(
         (&set[0]["sessionId"], &set[0]["value"]),

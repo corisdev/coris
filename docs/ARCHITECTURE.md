@@ -85,7 +85,7 @@ the agents' quota. The `open_window` table keeps the windows to reopen at start-
 (workspace key, path, which one was focused); it is written when the last window
 closes and on Quit. A window's size, position and state (`WindowPlacement`,
 `044-window-placement`) are kept in its workspace's layout, and the window
-closed last in the `last_window` table (schema 5). The `update_state` table (schema 6, `045`) keeps the skipped, dismissed and failed update versions and the time of the last check. The `adapter_state` table (schema 10, `061`) keeps, per built-in agent, the last adapter check, the newest release it found and the version the user went back from. The `task_cache` table (schema 7, `033`) keeps, per folder and build tool, the tasks that tool listed on Refresh and the build file's modification time; `coris_ui` opens a window
+closed last in the `last_window` table (schema 5). The `update_state` table (schema 6, `045`) keeps the skipped, dismissed and failed update versions and the time of the last check. The `adapter_state` table (schema 10, `061`) keeps, per built-in agent, the last adapter check, the newest release it found and the version the user went back from. The `agent_options` table (schema 15, `085`) keeps, per agent, the models and options it reported last, for a draft whose agent has not answered. The `task_cache` table (schema 7, `033`) keeps, per folder and build tool, the tasks that tool listed on Refresh and the build file's modification time; `coris_ui` opens a window
 there when a display still holds it. Local history (`034`) is a separate file, `local-history.sqlite3`, beside
 `state.sqlite3`, with its own connection used off the UI thread. A window is one workspace: an ordered list of folders (projects), as in a
 VS Code multi-root workspace. It is saved as a `*.coris-workspace` JSON file:
@@ -657,6 +657,34 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   Control on (`040`), background tasks, and sub-agents that go on in the
   background (`073`): while there is one, `idle_for` is zero, and the 30
   minutes start when the last ends. `replace_outdated` reads the same clock.
+- **Models and options (`085`).** The agent's options for the model, effort,
+  speed and the model's settings are `ConfigChoice`s by category; others are
+  not shown. The driver sends choices one at a time, the model first, as each
+  answer can change the others, and holds a message until the agent took them
+  all. A refused choice sends nothing: `SessionEvent::ChoiceRefused` tells
+  why and `SessionEvent::Unsent` gives the message back. Load, resume, Clear
+  and forks apply the session's options again. A draft reads them from the
+  session it opens early, else from the `agent_options` table.
+- **Account (`085`).** An agent that reports its login over ACP
+  (`auth/status`) has an `AccountState` in the `AgentAccount` global, shared by
+  the windows and shown only in the usage panel. It is in memory only: the
+  type has no `Serialize`, and its `Debug` prints no value. Log In… and Log
+  Out… run the agent in Coris's own folder, never in one of the user's.
+  `AgentProcess::logout` is called only by the button of the logout dialog,
+  as it logs out the whole computer.
+- **More folders (`085`).** A session has `SessionInfo::extra_folders` beside
+  its own; every open request names all of them. The driver keeps the list per
+  session (`Driver::folders`) and refuses a file outside of it, also through a
+  link. A change waits for the turn and for background work, or ends that work
+  when the user says so; the driver then opens the session again (`reopen`)
+  and sends its options and mode again. A folder is added by the user only,
+  and must be trusted; one that is gone or no longer trusted is left out, with
+  a line. `Policy::add_folder` counts it as the workspace, and its own settings
+  can only make the policy stricter. Checkpoints do not cover it.
+- **Typed commands (`085`).** `coris_agent::own_control` tells which control
+  of Coris a message means that is only `/model`, `/login`, `/logout` or the
+  like, when the agent does not offer it. The composer and the draft then send
+  nothing and offer that control.
 - **Permissions.** The driver first decides each request with the session's
   `Policy` (`coris_agent::permissions`, `015`), built by `coris_ui` from the
   `permissions` settings of the folder and the trusted folders, and re-sent
@@ -730,7 +758,7 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   while their lines still read as quoted.
 - **Following (`030`).** With following on (`SessionInfo::follow`, saved),
   each tool call's ACP location (`ToolCall::line`, else the first changed
-  line) inside the working directory becomes the session's latest place
+  line) inside the session's folders becomes the session's latest place
   (`coris_agent::Follow`). At most every 250 ms the editor shows it in a
   preview tab of the group right of the chat (split once if needed), with
   the line marked and the focus left where it was. Only the selected

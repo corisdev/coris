@@ -112,6 +112,7 @@ The user wants to try another way without losing this one: they fork the session
 - A worktree removed while its session is kept (`014` cleanup): Restore code and Fork from a checkpoint still work (the checkpoints are in the repository); restoring into the missing worktree is not offered.
 - Large untracked files: they are part of the checkpoint like any other untracked file; ignored files never are.
 - Two sessions working in the same folder: each session's checkpoints are its own; restoring one session's code warns that another session works in the same folder.
+- A session with added folders (`085`): checkpoints cover its own working copy only. Restore leaves the added folders as they are, and the dialog says so with their names.
 - A branch name already taken when forking: the field shows the clash and Fork session is disabled until it is changed.
 - Session deleted: its checkpoints are removed with it. Archived (closed) sessions keep theirs.
 - A restore while the editor has unsaved changes to a file being restored: the dialog lists that file with the hand-edited ones; the unsaved buffer is reloaded only if the user ticked it.

@@ -478,6 +478,7 @@ pub(crate) mod tests {
             agent_name: "Claude Code".into(),
             folder: "/w".into(),
             workdir: SessionWorkdir::Project("/w".into()),
+            extra_folders: vec!["/web".into()],
             run_mode: RunMode::Chat,
             title: "Fix the bug".into(),
             created_at: 1,

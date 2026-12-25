@@ -19,12 +19,22 @@ use crate::conversation::{
 };
 use crate::mcp::McpLaunch;
 use crate::process::Pipes;
-use crate::{AgentError, ConfigChoice, ListedSession, QuotaPool, SessionModes, SlashCommand};
+use crate::{
+    AccountState, AgentError, ConfigChoice, ListedSession, QuotaPool, SessionModes, SlashCommand,
+};
 
 mod patch;
 mod question;
 mod v1;
 mod v2;
+
+/// Where a session works: its own folder, and the ones the user added
+/// (`085`), always the whole list.
+#[derive(Debug, Clone)]
+pub(crate) struct Workdirs {
+    pub cwd: PathBuf,
+    pub folders: Vec<PathBuf>,
+}
 
 /// What the agent offered in `initialize`.
 #[derive(Debug, Clone, Default)]
@@ -37,10 +47,16 @@ pub(crate) struct AgentInfo {
     /// `quota/status` and `quota/status_update` (FR-022).
     pub quota: bool,
     pub login_methods: Vec<LoginMethod>,
+    /// `auth/status` and `auth/status_update` (`085`).
+    pub account: bool,
+    /// `logout`, `auth/logout` with version 2.
+    pub logout: bool,
     /// What a prompt may hold (research R1).
     pub prompt: PromptCaps,
     /// `session/fork` (needs cursors to fork before a message).
     pub fork: bool,
+    /// A session may work in more folders than its own (`085`).
+    pub folders: bool,
     /// `session/close`.
     pub close: bool,
     /// `session/delete`.
@@ -257,6 +273,8 @@ pub(crate) enum Incoming {
     },
     /// `quota/status_update`: the agent's whole quota snapshot.
     Quota(Vec<QuotaPool>),
+    /// `auth/status_update`.
+    Account(AccountState),
 }
 
 /// How the agent's own word on whether it works reads. Only version 2 has
@@ -331,8 +349,8 @@ impl Conn {
         both!(self, c => c.initialize(suggest).await)
     }
 
-    pub fn new_session(&self, cwd: PathBuf, launch: &McpLaunch, suggest: bool) -> Answer<Opened> {
-        both!(self, c => c.new_session(cwd, launch, suggest))
+    pub fn new_session(&self, at: Workdirs, launch: &McpLaunch, suggest: bool) -> Answer<Opened> {
+        both!(self, c => c.new_session(at, launch, suggest))
     }
 
     /// Clear: `session/close` for the old conversation when the agent offers
@@ -341,11 +359,11 @@ impl Conn {
     pub fn clear_session(
         &self,
         old: Option<String>,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> Answer<Opened> {
-        both!(self, c => c.clear_session(old, cwd, launch, suggest))
+        both!(self, c => c.clear_session(old, at, launch, suggest))
     }
 
     /// `session/fork` at a cursor: a new agent session whose history is the
@@ -357,12 +375,12 @@ impl Conn {
         &self,
         session: String,
         cursor: Option<String>,
-        cwd: PathBuf,
+        at: Workdirs,
         mode: Option<String>,
         launch: &McpLaunch,
         suggest: bool,
     ) -> Answer<Opened> {
-        both!(self, c => c.fork_session(session, cursor, cwd, mode, launch, suggest))
+        both!(self, c => c.fork_session(session, cursor, at, mode, launch, suggest))
     }
 
     /// `session/close` when the agent has it, then `session/delete` when it
@@ -381,21 +399,21 @@ impl Conn {
     pub fn load_session(
         &self,
         session: String,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> Answer<Opened> {
-        both!(self, c => c.load_session(session, cwd, launch, suggest))
+        both!(self, c => c.load_session(session, at, launch, suggest))
     }
 
     pub fn resume_session(
         &self,
         session: String,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> Answer<Opened> {
-        both!(self, c => c.resume_session(session, cwd, launch, suggest))
+        both!(self, c => c.resume_session(session, at, launch, suggest))
     }
 
     /// `session/rewind` to a cursor the agent marked for it (`064` R1). The
@@ -451,13 +469,24 @@ impl Conn {
         session: &str,
         id: String,
         value: String,
+        switch: bool,
     ) -> Answer<Vec<ConfigChoice>> {
-        both!(self, c => c.set_config(session, id, value))
+        both!(self, c => c.set_config(session, id, value, switch))
     }
 
     /// Logs in with the method the user picked; never a secret.
     pub fn authenticate(&self, method: String) -> Answer<()> {
         both!(self, c => c.authenticate(method))
+    }
+
+    /// `auth/status`: who is logged in (`085`).
+    pub fn auth_status(&self) -> Answer<AccountState> {
+        both!(self, c => c.auth_status())
+    }
+
+    /// Logs the agent's account out, on the whole computer.
+    pub fn logout(&self) -> Answer<()> {
+        both!(self, c => c.logout())
     }
 
     /// Completes when the agent closes its output (exit or crash).

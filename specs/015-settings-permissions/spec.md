@@ -136,6 +136,8 @@ The saved mode, actions, rules and trust decide what each agent session may do, 
 - **FR-013**: A command line MUST be allowed by rules only when every command in it matches an Allow rule; command substitution and subshells MUST never match an Allow rule; a Deny match on any command MUST deny the line.
 - **FR-014**: Workspace and folder layers MUST only tighten the mode, actions and rules, except the layer of a trusted folder; looser values from other layers MUST be ignored, and the page MUST disable them at those scopes with a tooltip.
 
+- **FR-015**: A folder the user added to a session (`085` User Story 4) MUST count as the workspace for that session's actions, not as outside of it; the settings of that folder MUST only tighten the session's.
+
 ### Key Entities
 
 - **Permission mode**: Ask, Accept edits or Auto; the default for new sessions, per scope.

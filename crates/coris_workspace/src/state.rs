@@ -11,7 +11,7 @@ use crate::session_writer::{SessionRows, SessionWriter};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -132,6 +132,12 @@ CREATE TABLE IF NOT EXISTS session_task (
   task          TEXT NOT NULL,
   json          TEXT NOT NULL,
   PRIMARY KEY (workspace_key, id, task)
+);
+-- Version 15: per agent, the options it reported last, for a draft whose
+-- agent has not answered (085 research R6). Nothing of a folder.
+CREATE TABLE IF NOT EXISTS agent_options (
+  agent_id TEXT PRIMARY KEY,
+  json     TEXT NOT NULL
 );
 ";
 
@@ -722,6 +728,31 @@ impl StateStore {
         Ok(())
     }
 
+    /// The options each agent reported last (`085`), as `(agent, json)`; the
+    /// JSON is opaque here.
+    pub fn agent_options(&self) -> Vec<(String, String)> {
+        let read = || -> rusqlite::Result<Vec<(String, String)>> {
+            self.conn
+                .prepare("SELECT agent_id, json FROM agent_options")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        };
+        read().unwrap_or_default()
+    }
+
+    /// Saves them; a read-only store saves nothing.
+    pub fn save_agent_options(&self, agent_id: &str, json: &str) -> Result<(), StateError> {
+        if self.read_only {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO agent_options (agent_id, json) VALUES (?1, ?2)
+             ON CONFLICT(agent_id) DO UPDATE SET json = excluded.json",
+            params![agent_id, json],
+        )?;
+        Ok(())
+    }
+
     /// The workspace's sessions, in both forms, in sidebar order.
     pub fn load_sessions(&self, key: &WorkspaceKey) -> Result<Vec<StoredSession>, StateError> {
         let mut found: Vec<(i64, StoredSession)> = Vec::new();
@@ -912,7 +943,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         for table in [
             "recent",
             "layout",
@@ -1253,6 +1284,22 @@ mod tests {
         let store = StateStore::open(dir.path()).unwrap();
         store.save_adapter_state("codex", "4").unwrap();
         assert_eq!(store.adapter_state("codex").unwrap(), "2");
+    }
+
+    #[test]
+    fn a_version_14_database_gains_the_agent_options() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch("PRAGMA user_version = 14;").unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(store.agent_options().is_empty());
+        store.save_agent_options("codex", "[1]").unwrap();
+        store.save_agent_options("codex", "[2]").unwrap();
+        drop(store);
+        let store = StateStore::open(dir.path()).unwrap();
+        assert_eq!(store.agent_options(), [("codex".into(), "[2]".into())]);
     }
 
     #[test]

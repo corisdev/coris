@@ -487,7 +487,7 @@ impl Shell {
     }
 
     /// Runs `then` on each folder picked.
-    fn pick_directory(
+    pub(crate) fn pick_directory(
         &mut self,
         multiple: bool,
         window: &mut Window,

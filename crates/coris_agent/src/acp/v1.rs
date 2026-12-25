@@ -3,24 +3,27 @@
 use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthCapabilities, AuthMethod, AuthenticateRequest, AvailableCommandInput, CancelNotification,
-    ClientCapabilities, ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities,
+    AuthAccount, AuthCapabilities, AuthMethod, AuthState, AuthStatusRequest,
+    AuthStatusUpdateNotification, AuthenticateRequest, AvailableCommandInput,
+    BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
+    ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities,
     CompactionStatus as AcpCompactionStatus, CompleteElicitationNotification, ContentBlock,
     CreateElicitationRequest, CursorAnchor as AcpCursorAnchor, CursorAnchorPosition,
     DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource, EnvVariable,
     FileSystemCapabilities, ForkSessionRequest, HttpHeader, ImageContent, InitializeRequest,
-    ListSessionsRequest, LoadSessionRequest, McpServer, McpServerHttp, McpServerSse,
+    ListSessionsRequest, LoadSessionRequest, LogoutRequest, McpServer, McpServerHttp, McpServerSse,
     McpServerStdio, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanCapabilities,
     PlanEntry, PlanEntryStatus, PlanUpdateContent, PromptRequest, PromptSuggestionsCapabilities,
     PromptSuggestionsUpdate, QuotaStatusRequest, QuotaStatusUpdateNotification,
     ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, ResourceLink, ResumeSessionRequest, RewindSessionRequest,
     SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigOptionValue, SessionConfigSelectOptions, SessionCursorsCapabilities,
-    SessionModeState, SessionNotification, SessionRewindCapabilities, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate, StopReason as AcpStopReason,
-    SubagentCapabilities, TextContent, TextResourceContents, ToolCallContent, ToolCallStatus,
-    ToolKind as AcpToolKind, WriteTextFileRequest, WriteTextFileResponse,
+    SessionConfigOptionValue, SessionConfigOptionsCapabilities, SessionConfigSelectOptions,
+    SessionCursorsCapabilities, SessionModeState, SessionNotification, SessionRewindCapabilities,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StateUpdate,
+    StopReason as AcpStopReason, SubagentCapabilities, TextContent, TextResourceContents,
+    ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind, WriteTextFileRequest,
+    WriteTextFileResponse,
 };
 use agent_client_protocol::{Agent, Client, Lines};
 use futures::channel::mpsc;
@@ -33,7 +36,9 @@ use crate::conversation::{
     ProposedDiff, Subagent, SubagentState, ToolKind, ToolStatus,
 };
 use crate::mcp::Launch;
-use crate::{ConfigKind, ConfigValue, ModeChoice, QuotaMeter};
+use crate::{
+    Account, ConfigKind, ConfigValue, ModeChoice, QuotaMeter, SWITCH_OFF, SWITCH_ON, short_line,
+};
 
 /// The MCP servers a session request carries, and the `_meta` for Claude
 /// Code: the tools it hides (`051` R2), the `system/init` messages it
@@ -128,7 +133,8 @@ pub(crate) async fn connect<R>(
         incoming: lines,
     } = pipes;
     let transport = Lines::new(outgoing.sink_map_err(std::io::Error::other), lines);
-    let (updates, permissions, reads, writes, quotas, questions, sdk, done) = (
+    let (updates, permissions, reads, writes, quotas, accounts, questions, sdk, done) = (
+        incoming.clone(),
         incoming.clone(),
         incoming.clone(),
         incoming.clone(),
@@ -168,6 +174,13 @@ pub(crate) async fn connect<R>(
         .on_receive_notification(
             async move |n: QuotaStatusUpdateNotification, _cx| {
                 let _ = quotas.unbounded_send(Incoming::Quota(quota_pools(n.pools)));
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |n: AuthStatusUpdateNotification, _cx| {
+                let _ = accounts.unbounded_send(Incoming::Account(account(n.state, n.accounts)));
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -320,6 +333,11 @@ impl Conn {
             .session({
                 // Rewind at a cursor, for Edit and Restore (`064` R1).
                 let session = ClientSessionCapabilities::new()
+                    // Else on/off options come as lists (`085` R5).
+                    .config_options(
+                        SessionConfigOptionsCapabilities::new()
+                            .boolean(BooleanConfigOptionCapabilities::new()),
+                    )
                     .compaction(CompactionCapabilities::new())
                     .cursors(SessionCursorsCapabilities::new())
                     .rewind(SessionRewindCapabilities::new());
@@ -368,6 +386,7 @@ impl Conn {
                 embedded_context: caps.prompt_capabilities.embedded_context,
             },
             fork: caps.session_capabilities.fork.is_some(),
+            folders: caps.session_capabilities.additional_directories.is_some(),
             close: caps.session_capabilities.close.is_some(),
             delete: caps.session_capabilities.delete.is_some(),
             steering,
@@ -377,6 +396,8 @@ impl Conn {
             resume_session: caps.session_capabilities.resume.is_some(),
             list_sessions: caps.session_capabilities.list.is_some(),
             quota: caps.quota.is_some(),
+            account: caps.auth.status.is_some(),
+            logout: caps.auth.logout.is_some(),
             login_methods: response
                 .auth_methods
                 .into_iter()
@@ -387,14 +408,19 @@ impl Conn {
 
     pub fn new_session(
         &self,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let (servers, meta) = mcp(launch, suggest);
         let sent = self
             .cx
-            .send_request(NewSessionRequest::new(cwd).mcp_servers(servers).meta(meta))
+            .send_request(
+                NewSessionRequest::new(at.cwd)
+                    .additional_directories(at.folders)
+                    .mcp_servers(servers)
+                    .meta(meta),
+            )
             .block_task();
         async move {
             let r = sent.await.map_err(acp_error)?;
@@ -410,7 +436,7 @@ impl Conn {
     pub fn clear_session(
         &self,
         old: Option<String>,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
@@ -424,7 +450,12 @@ impl Conn {
                     .await;
             }
             let r = cx
-                .send_request(NewSessionRequest::new(cwd).mcp_servers(servers).meta(meta))
+                .send_request(
+                    NewSessionRequest::new(at.cwd)
+                        .additional_directories(at.folders)
+                        .mcp_servers(servers)
+                        .meta(meta),
+                )
                 .block_task()
                 .await
                 .map_err(acp_error)?;
@@ -441,14 +472,15 @@ impl Conn {
         &self,
         session: String,
         cursor: Option<String>,
-        cwd: PathBuf,
+        at: Workdirs,
         mode: Option<String>,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let cx = self.cx.clone();
         let (servers, meta) = mcp(launch, suggest);
-        let mut request = ForkSessionRequest::new(session, cwd)
+        let mut request = ForkSessionRequest::new(session, at.cwd)
+            .additional_directories(at.folders)
             .mcp_servers(servers)
             .meta(meta);
         if let Some(cursor) = cursor {
@@ -511,7 +543,7 @@ impl Conn {
     pub fn load_session(
         &self,
         session: String,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
@@ -519,7 +551,8 @@ impl Conn {
         let sent = self
             .cx
             .send_request(
-                LoadSessionRequest::new(session.clone(), cwd)
+                LoadSessionRequest::new(session.clone(), at.cwd)
+                    .additional_directories(at.folders)
                     .mcp_servers(servers)
                     .meta(meta),
             )
@@ -538,7 +571,7 @@ impl Conn {
     pub fn resume_session(
         &self,
         session: String,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
@@ -546,7 +579,8 @@ impl Conn {
         let sent = self
             .cx
             .send_request(
-                ResumeSessionRequest::new(session.clone(), cwd)
+                ResumeSessionRequest::new(session.clone(), at.cwd)
+                    .additional_directories(at.folders)
                     .mcp_servers(servers)
                     .meta(meta),
             )
@@ -708,13 +742,19 @@ impl Conn {
         session: &str,
         id: String,
         value: String,
+        switch: bool,
     ) -> BoxFuture<'static, Result<Vec<ConfigChoice>, AcpError>> {
+        let value = if switch {
+            SessionConfigOptionValue::boolean(value == SWITCH_ON)
+        } else {
+            SessionConfigOptionValue::value_id(value)
+        };
         let sent = self
             .cx
             .send_request(SetSessionConfigOptionRequest::new(
                 session.to_owned(),
                 id,
-                SessionConfigOptionValue::value_id(value),
+                value,
             ))
             .block_task();
         async move {
@@ -732,9 +772,48 @@ impl Conn {
         async move { sent.await.map(|_| ()).map_err(acp_error) }.boxed()
     }
 
+    pub fn auth_status(&self) -> BoxFuture<'static, Result<AccountState, AcpError>> {
+        let sent = self.cx.send_request(AuthStatusRequest::new()).block_task();
+        async move {
+            let r = sent.await.map_err(acp_error)?;
+            Ok(account(r.state, r.accounts))
+        }
+        .boxed()
+    }
+
+    pub fn logout(&self) -> BoxFuture<'static, Result<(), AcpError>> {
+        let sent = self.cx.send_request(LogoutRequest::new()).block_task();
+        async move { sent.await.map(|_| ()).map_err(acp_error) }.boxed()
+    }
+
     pub fn closed(&self) -> BoxFuture<'static, ()> {
         let cx = self.cx.clone();
         async move { cx.incoming_closed().await }.boxed()
+    }
+}
+
+/// The accounts in use: those marked active, or all when none is.
+pub(super) fn account(state: AuthState, accounts: Vec<AuthAccount>) -> AccountState {
+    match state {
+        AuthState::Unauthenticated => AccountState::LoggedOut,
+        AuthState::Authenticated => {
+            let any = accounts.iter().any(|a| a.active == Some(true));
+            let some = |text: Option<String>| text.filter(|t| !t.trim().is_empty());
+            AccountState::LoggedIn(
+                accounts
+                    .into_iter()
+                    .filter(|a| !any || a.active == Some(true))
+                    .map(|a| Account {
+                        label: a.label,
+                        description: some(a.description),
+                        name: some(a.name),
+                        email: some(a.email),
+                        organization: some(a.organization),
+                    })
+                    .collect(),
+            )
+        }
+        _ => AccountState::NotReported,
     }
 }
 
@@ -807,43 +886,73 @@ fn modes(state: SessionModeState) -> SessionModes {
     }
 }
 
-/// The select options of the agent's configuration; booleans are not drawn.
+/// Characters of an option's or a value's name, and of a description, shown
+/// at most (`085` FR-007).
+const OPTION_NAME: usize = 60;
+const OPTION_DESCRIPTION: usize = 200;
+
+/// The agent's configuration. A boolean is a switch with two values.
 pub(super) fn config(options: Vec<SessionConfigOption>) -> Vec<ConfigChoice> {
     options
         .into_iter()
-        .filter_map(|o| match o.kind {
-            SessionConfigKind::Select(select) => {
-                let values = match select.options {
-                    SessionConfigSelectOptions::Ungrouped(list) => list,
-                    SessionConfigSelectOptions::Grouped(groups) => {
-                        groups.into_iter().flat_map(|g| g.options).collect()
-                    }
-                    #[allow(unreachable_patterns)]
-                    _ => Vec::new(),
-                };
-                let id = o.id.0.to_string();
-                let kind = match o.category {
-                    Some(SessionConfigOptionCategory::Model) => ConfigKind::Model,
-                    Some(SessionConfigOptionCategory::ThoughtLevel) => ConfigKind::Effort,
-                    _ if id == "model" => ConfigKind::Model,
-                    _ => ConfigKind::Other,
-                };
-                Some(ConfigChoice {
-                    id,
-                    name: o.name,
-                    kind,
-                    current: select.current_value.0.to_string(),
-                    values: values
+        .filter_map(|o| {
+            let id = o.id.0.to_string();
+            let kind = match o.category {
+                Some(SessionConfigOptionCategory::Model) => ConfigKind::Model,
+                Some(SessionConfigOptionCategory::ThoughtLevel) => ConfigKind::Effort,
+                Some(SessionConfigOptionCategory::Speed) => ConfigKind::Speed,
+                Some(SessionConfigOptionCategory::ModelConfig) => ConfigKind::ModelSetting,
+                _ if id == "model" => ConfigKind::Model,
+                _ => ConfigKind::Other,
+            };
+            let name = short_line(&o.name, OPTION_NAME);
+            let about = |d: String| short_line(&d, OPTION_DESCRIPTION);
+            let description = o.description.map(about);
+            let (current, values, switch) = match o.kind {
+                SessionConfigKind::Select(select) => {
+                    let values = match select.options {
+                        SessionConfigSelectOptions::Ungrouped(list) => list,
+                        SessionConfigSelectOptions::Grouped(groups) => {
+                            groups.into_iter().flat_map(|g| g.options).collect()
+                        }
+                        #[allow(unreachable_patterns)]
+                        _ => Vec::new(),
+                    };
+                    let values = values
                         .into_iter()
                         .map(|v| ConfigValue {
                             value: v.value.0.to_string(),
-                            name: v.name,
-                            description: v.description,
+                            name: short_line(&v.name, OPTION_NAME),
+                            description: v.description.map(about),
                         })
-                        .collect(),
-                })
-            }
-            _ => None,
+                        .collect();
+                    (select.current_value.0.to_string(), values, false)
+                }
+                SessionConfigKind::Boolean(b) => {
+                    let value = |value: &str, name: &str| ConfigValue {
+                        value: value.into(),
+                        name: name.into(),
+                        description: None,
+                    };
+                    let current = if b.current_value {
+                        SWITCH_ON
+                    } else {
+                        SWITCH_OFF
+                    };
+                    let values = vec![value(SWITCH_OFF, "Off"), value(SWITCH_ON, "On")];
+                    (current.to_owned(), values, true)
+                }
+                _ => return None,
+            };
+            Some(ConfigChoice {
+                id,
+                name,
+                kind,
+                current,
+                values,
+                description,
+                switch,
+            })
         })
         .collect()
 }
@@ -1309,6 +1418,42 @@ pub(super) fn plan_text<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `085` R5: categories, groups and long text.
+    #[test]
+    fn options_are_read_by_their_category() {
+        let list = |id: &str, category: &str, options: serde_json::Value| {
+            serde_json::json!({ "id": id, "name": id, "category": category, "type": "select",
+                "currentValue": "a", "options": options })
+        };
+        let flat = || serde_json::json!([{ "value": "a", "name": "A" }]);
+        let groups = serde_json::json!([
+            { "group": "g1", "name": "One", "options": [{ "value": "a", "name": "A" }] },
+            { "group": "g2", "name": "Two", "options": [
+                { "value": "b", "name": "B\nB", "description": "x".repeat(300) }] },
+        ]);
+        let options = serde_json::json!([
+            list("m", "model", groups),
+            list("s", "speed", flat()),
+            list("c", "model_config", flat()),
+            list("u", "_theirs", flat()),
+        ]);
+        let read = config(serde_json::from_value(options).unwrap());
+        let kinds: Vec<ConfigKind> = read.iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ConfigKind::Model,
+                ConfigKind::Speed,
+                ConfigKind::ModelSetting,
+                ConfigKind::Other
+            ]
+        );
+        let grouped = &read[0].values[1];
+        assert_eq!(grouped.name, "B B");
+        let about = grouped.description.as_ref().unwrap();
+        assert_eq!(about.chars().count(), OPTION_DESCRIPTION);
+    }
 
     fn tool_update(json: serde_json::Value) -> ToolCallFields {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();

@@ -32,8 +32,15 @@ use gpui_kit::{
     Context, Entity, EventEmitter, FollowMode, ListAlignment, ListState, ScrollHandle, px,
 };
 
+mod account;
+#[cfg(test)]
+mod account_tests;
 mod checkpoints;
 mod drafts;
+mod folders;
+mod options;
+#[cfg(test)]
+mod options_tests;
 #[cfg(test)]
 mod saving_tests;
 mod side_chat;
@@ -88,6 +95,16 @@ pub enum AgentSessionsEvent {
         tag: u64,
         reply: Result<String, String>,
     },
+    /// An agent said what it offers, to keep for the next draft (`085`).
+    OptionsReported { agent: String, json: String },
+    /// The draft's agent did not take a choice made in the draft (`085`).
+    DraftChoiceRefused {
+        agent: String,
+        choice: coris_agent::Choice,
+        reason: String,
+    },
+    /// What came of a login or a logout (`085`).
+    Login { agent: String, news: LoginNews },
     /// Something to tell in a toast (`064`).
     Notice { error: bool, text: String },
     /// A restored message goes back into the session's composer (`064`).
@@ -115,6 +132,15 @@ pub enum Starter {
 /// replaced in tests.
 pub type Installer = Rc<dyn Fn(&coris_agent::InstallRecipe, &Version, &Path) -> Command>;
 
+pub(crate) use account::LoginMenu;
+pub use account::LoginNews;
+pub use folders::AddedFolder;
+pub(crate) use folders::{
+    one_folder_only, parts as folder_parts, waiting_line as folders_waiting_line,
+};
+pub use options::{DraftOptions, Refused};
+pub(crate) use options::{own_control, own_line};
+
 /// What the New session dialog asks for.
 pub struct StartSession {
     pub agent_id: String,
@@ -128,6 +154,10 @@ pub struct StartSession {
     pub setup: Option<crate::worktree_run::SetupView>,
     /// The attempt of a task it is (`066`).
     pub attempt: Option<coris_agent::attempts::AttemptOf>,
+    /// The options chosen in the draft: the task waits for them (`085`).
+    pub choices: Vec<coris_agent::Choice>,
+    /// The folders it works in beside `folder` (`085` US4): real paths.
+    pub folders: Vec<PathBuf>,
 }
 
 /// One session as the window shows it.
@@ -220,6 +250,18 @@ pub struct SessionView {
     pub skip_confirmed: bool,
     /// The composer popup that is open, if any.
     pub menu: Option<crate::composer::ComposerMenu>,
+    /// The option whose values the model menu lists (`085`).
+    pub unfolded: Option<String>,
+    /// The model button, once the menu was opened by a command: Tab goes on
+    /// into the menu.
+    pub model_focus: Option<gpui_kit::FocusHandle>,
+    /// The choice the agent did not take, until the next one or a message.
+    pub refused: Option<Refused>,
+    /// A command that was not sent, as Coris has its own control for it
+    /// (`085` US5): the line stands while the composer holds it.
+    pub own: Option<String>,
+    /// The added folders once the change that waits is made (`085` US4).
+    pub folders_waiting: Option<Vec<PathBuf>>,
     /// The composer's row cap, from the chat's height (`COMPOSER_MAX_SHARE`).
     pub composer_rows: usize,
     /// The highlighted row of the commands menu, and its scroll.
@@ -326,6 +368,11 @@ impl SessionView {
             running_since: None,
             skip_confirmed: false,
             menu: None,
+            unfolded: None,
+            folders_waiting: None,
+            own: None,
+            model_focus: None,
+            refused: None,
             composer_rows: crate::theme::COMPOSER_MIN_ROWS,
             command_pick: 0,
             copied: None,
@@ -675,6 +722,9 @@ struct Warm {
     agent_id: String,
     folder: PathBuf,
     id: SessionId,
+    state: SessionState,
+    /// Its options, once reported (`085`).
+    config: Option<Vec<coris_agent::ConfigChoice>>,
 }
 
 pub struct AgentSessions {
@@ -688,6 +738,14 @@ pub struct AgentSessions {
     env: Vec<(OsString, OsString)>,
     agents_dir: PathBuf,
     pub(crate) processes: HashMap<String, (AgentProcess, u64)>,
+    /// Where the last process was started.
+    #[cfg(test)]
+    started_in: Option<PathBuf>,
+    /// Agents that log in or out now, and those whose login ended and that
+    /// have not said yet who is logged in (`085`).
+    logging_in: BTreeSet<String>,
+    logging_out: BTreeSet<String>,
+    logged_in: BTreeSet<String>,
     /// The program and `env` each agent's process was last started with
     /// (`061`, `062`).
     programs: HashMap<String, (PathBuf, BTreeMap<String, String>)>,
@@ -707,6 +765,8 @@ pub struct AgentSessions {
     warm: Option<Warm>,
     /// The commands warm sessions read, by agent and folder.
     warm_commands: HashMap<(String, PathBuf), Vec<coris_agent::SlashCommand>>,
+    /// The options each agent reported last (`085`).
+    last_options: HashMap<String, Vec<coris_agent::ConfigChoice>>,
     generation: u64,
     /// Agents whose process has been starting for more than 20 s.
     pub still_starting: BTreeSet<String>,
@@ -738,6 +798,10 @@ pub struct AgentSessions {
     /// What each workspace folder's sessions are decided with (`015` R2);
     /// a folder missing here asks for everything.
     policies: BTreeMap<PathBuf, Policy>,
+    /// What the window knows of the folders added to sessions (`085`).
+    added: BTreeMap<PathBuf, AddedFolder>,
+    /// The agents that said they work in one folder only.
+    one_folder: BTreeSet<String>,
     /// The MCP servers each workspace folder's sessions get (`051`); a
     /// folder missing here gets none.
     mcp: BTreeMap<PathBuf, coris_agent::mcp::McpLaunch>,
@@ -784,6 +848,11 @@ impl AgentSessions {
             env,
             agents_dir,
             processes: HashMap::new(),
+            #[cfg(test)]
+            started_in: None,
+            logging_in: BTreeSet::new(),
+            logging_out: BTreeSet::new(),
+            logged_in: BTreeSet::new(),
             programs: HashMap::new(),
             installed_claude: false,
             suggest: true,
@@ -792,6 +861,7 @@ impl AgentSessions {
             npm: false,
             warm: None,
             warm_commands: HashMap::new(),
+            last_options: HashMap::new(),
             mention_files: HashMap::new(),
             mention_walking: BTreeSet::new(),
             generation: 0,
@@ -811,6 +881,8 @@ impl AgentSessions {
             not_deleted: Vec::new(),
             listed: BTreeMap::new(),
             policies: BTreeMap::new(),
+            added: BTreeMap::new(),
+            one_folder: BTreeSet::new(),
             mcp: BTreeMap::new(),
             mcp_known: BTreeMap::new(),
             mcp_places: Vec::new(),
@@ -1137,6 +1209,7 @@ impl AgentSessions {
         let mut policy = self.policies.get(&info.folder).cloned().unwrap_or_default();
         let dir = info.workdir.dir();
         policy.workdir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        self.add_to_policy(&info.id, &mut policy);
         process.set_policy(&info.id, policy);
         // Checkpoints for the sessions of the list, not side chats or
         // resolvers (`064` R10).
@@ -1384,6 +1457,7 @@ impl AgentSessions {
             agent_name: entry.definition.name.clone(),
             folder: start.folder.clone(),
             workdir: start.workdir.clone(),
+            extra_folders: start.folders.clone(),
             run_mode: start.run_mode,
             title,
             created_at: now_millis(),
@@ -1423,8 +1497,13 @@ impl AgentSessions {
         self.selected = Some(id.clone());
         if start.run_mode == RunMode::Chat {
             self.send_mcp(&id);
+            let left_out = self.send_folders(&id);
             let process = &self.processes[&entry.definition.id].0;
-            process.open(id.clone(), start.workdir.dir().to_path_buf(), None);
+            let dir = start.workdir.dir().to_path_buf();
+            process.open_after(id.clone(), dir, None, 0, false, start.choices);
+            if let Some(text) = left_out {
+                process.tell_folders(&id, text);
+            }
             if let Some(session) = self.session(&id) {
                 self.send_policy(&session.info);
             }
@@ -1459,7 +1538,14 @@ impl AgentSessions {
     /// session there without a prompt, so its commands and skills are
     /// listed before the first message, and that message starts sooner
     /// (`043`).
-    pub fn warm_up(&mut self, agent_id: &str, folder: &Path, cx: &mut Context<Self>) {
+    /// `choices` are those made in the draft before.
+    pub fn warm_up(
+        &mut self,
+        agent_id: &str,
+        folder: &Path,
+        choices: Vec<coris_agent::Choice>,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .warm
             .as_ref()
@@ -1473,13 +1559,20 @@ impl AgentSessions {
             return;
         }
         let id = SessionId::new();
-        self.processes[agent_id]
-            .0
-            .open(id.clone(), folder.to_path_buf(), None);
+        self.processes[agent_id].0.open_after(
+            id.clone(),
+            folder.to_path_buf(),
+            None,
+            0,
+            false,
+            choices,
+        );
         self.warm = Some(Warm {
             agent_id: agent_id.to_owned(),
             folder: folder.to_path_buf(),
             id,
+            state: SessionState::Starting,
+            config: None,
         });
     }
 
@@ -1542,6 +1635,10 @@ impl AgentSessions {
                 self.suggest,
             ),
         };
+        #[cfg(test)]
+        {
+            self.started_in = Some(cwd.to_path_buf());
+        }
         self.generation += 1;
         let generation = self.generation;
         self.processes
@@ -1586,6 +1683,8 @@ impl AgentSessions {
                     break;
                 }
             }
+            let process = (this.entity_id(), generation);
+            cx.update(|cx| crate::windows::AgentAccount::ended(&agent, process, cx));
         })
         .detach();
     }
@@ -1656,6 +1755,11 @@ impl AgentSessions {
                         self.still_starting.insert(agent.to_owned());
                     }
                     ProcessEvent::Stopped { .. } | ProcessEvent::Crashed { .. } => {
+                        let reason = match &event {
+                            ProcessEvent::Crashed { reason, .. } => Some(reason.as_str()),
+                            _ => None,
+                        };
+                        self.login_interrupted(agent, reason, cx);
                         self.still_starting.remove(agent);
                         self.processes.remove(agent);
                         crate::adapter_updates::sweep_later(cx);
@@ -1684,6 +1788,7 @@ impl AgentSessions {
                     .insert(agent.to_owned(), (pools, now_millis()));
                 cx.refresh_windows();
             }
+            event => self.account_event(agent, generation, event, cx),
         }
     }
 
@@ -1705,13 +1810,8 @@ impl AgentSessions {
             event => event,
         };
         let turn_over = matches!(&event, SessionEvent::State(state) if !state.is_live_turn());
-        if let Some(warm) = self.warm.as_ref().filter(|w| w.id == *id) {
-            if let SessionEvent::Commands(commands) = event {
-                let key = (warm.agent_id.clone(), warm.folder.clone());
-                self.warm_commands.insert(key, commands);
-                cx.notify();
-            }
-            return;
+        if self.warm.as_ref().is_some_and(|w| w.id == *id) {
+            return self.warm_event(event, cx);
         }
         // A side chat stays out of alerts and saving (`029` R2).
         let side = self.is_side(id);
@@ -1777,14 +1877,18 @@ impl AgentSessions {
                 session.info.connected = connected;
                 if !connected {
                     session.info.remote_control = None;
+                    // Nothing is left to wait for: the next opening tells.
+                    if let Some(folders) = session.folders_waiting.take() {
+                        session.info.extra_folders = folders;
+                    }
                 }
             }
             SessionEvent::RemoteControl(remote) => session.info.remote_control = remote,
             SessionEvent::Conversation(changes) => {
                 // The agent's place, for following (`030` R2).
-                let workdir = session.info.workdir.dir().to_path_buf();
+                let roots = session.info.roots();
                 let place = changes.iter().rev().find_map(|(_, e)| match e {
-                    Entry::Tool(call) => coris_agent::follow::target(call, &workdir),
+                    Entry::Tool(call) => coris_agent::follow::target(call, &roots),
                     _ => None,
                 });
                 if let Some(place) = place
@@ -1812,7 +1916,19 @@ impl AgentSessions {
                     });
                 }
             }
-            SessionEvent::Caps(caps) => session.info.caps = caps,
+            SessionEvent::Caps(caps) => {
+                session.info.caps = caps;
+                self.folder_caps(id, caps);
+            }
+            SessionEvent::Folders(folders) => {
+                session.info.extra_folders = folders;
+                self.dirty.insert(id.clone());
+                self.folders_changed(id);
+            }
+            SessionEvent::FoldersWaiting(waiting) => {
+                session.folders_waiting = waiting;
+                self.folders_changed(id);
+            }
             SessionEvent::Accepted => {
                 if let Some(row) = session.sending_row() {
                     session.info.queue.sent(row);
@@ -1825,6 +1941,14 @@ impl AgentSessions {
                     self.dirty.insert(id.clone());
                 }
             }
+            SessionEvent::ChoiceRefused { choice, reason } => {
+                session.refused = Some(Refused {
+                    name: choice.name,
+                    reason,
+                    unsent: false,
+                });
+            }
+            SessionEvent::Unsent(message) => self.unsent(id, message, cx),
             SessionEvent::SteerFellBack | SessionEvent::Forked { .. } | SessionEvent::Cleared => {}
             SessionEvent::CheckpointFailed(reason) => {
                 if !side {
@@ -2049,6 +2173,7 @@ impl AgentSessions {
         // Sending brings the transcript back to its end, even when the user
         // had scrolled up, so the message is seen at once.
         session.list.set_follow_mode(FollowMode::Tail);
+        session.refused = None;
         // A sent message ends the suggestion for good (`059` FR-005).
         session.suggestion.spend();
         cx.emit(AgentSessionsEvent::SuggestionChanged(id.clone()));
@@ -2317,10 +2442,15 @@ impl AgentSessions {
             let turn = session.turn;
             // A session Coris has no copy of shows the agent's replay.
             let replay = session.conversation.entries().is_empty();
+            // The agent may be back at its defaults (`085` R4).
+            let choices = coris_agent::kept_choices(&session.info.config);
             self.send_mcp(id);
-            self.processes[&agent]
-                .0
-                .open_after(id.clone(), dir, resume, turn, replay);
+            let left_out = self.send_folders(id);
+            let process = &self.processes[&agent].0;
+            process.open_after(id.clone(), dir, resume, turn, replay, choices);
+            if let Some(text) = left_out {
+                process.tell_folders(id, text);
+            }
             if was_done {
                 self.dirty.insert(id.clone());
             }
@@ -2411,6 +2541,12 @@ impl AgentSessions {
         }
     }
 
+    /// The sessions with `agent` that are in a turn.
+    fn working_with(&self, agent: &str) -> usize {
+        let of = |s: &&SessionView| s.info.agent_id == agent && s.info.state.is_live_turn();
+        self.sessions.iter().filter(of).count()
+    }
+
     /// The agent's process is running.
     pub fn is_running(&self, agent_id: &str) -> bool {
         self.processes
@@ -2470,6 +2606,7 @@ impl AgentSessions {
             agent_name,
             folder,
             workdir: SessionWorkdir::Project(listed.cwd),
+            extra_folders: Vec::new(),
             run_mode: RunMode::Chat,
             title: listed.title.unwrap_or_else(|| UNTITLED.to_owned()),
             created_at: listed.updated_at.unwrap_or_else(now_millis),
@@ -2974,11 +3111,11 @@ impl AgentSessions {
         if !self.ready_for_changes(id, cx) {
             return;
         }
-        if let Some(c) = self
-            .session_mut(id)
-            .and_then(|s| s.info.config.iter_mut().find(|c| c.id == option))
-        {
-            c.current = value.to_owned();
+        if let Some(s) = self.session_mut(id) {
+            s.refused = None;
+            if let Some(c) = s.info.config.iter_mut().find(|c| c.id == option) {
+                c.current = value.to_owned();
+            }
         }
         if let Some(process) = self.process_of(id) {
             process.set_config(id, option.to_owned(), value.to_owned());
@@ -2994,12 +3131,6 @@ impl AgentSessions {
             .is_some_and(|s| s.info.connected && !s.info.state.is_ended())
             && self.process_of(id).is_some();
         open || self.reconnect(id, false, cx).is_ok()
-    }
-
-    pub fn authenticate(&self, id: &SessionId, method: &str) {
-        if let Some(process) = self.process_of(id) {
-            process.authenticate(method.to_owned());
-        }
     }
 
     /// End session: closes it on the agent's side; the row stays as Done.
@@ -3738,6 +3869,7 @@ impl crate::Shell {
                 composers.pop().expect("one composer per session")
             })
         });
+        self.refresh_added_folders(&[], cx);
     }
 
     /// A composer for one session: ⏎ sends, ⇧⏎ adds a line (R15).
@@ -3835,6 +3967,19 @@ impl crate::Shell {
             }
             composer.update(cx, |c, cx| c.set_value("", window, cx));
             self.confirm_clear(&id, window, cx);
+            return;
+        }
+        // A command only the agent's own terminal has leads to Coris's
+        // control (`085` US5).
+        let own = self.agents.read(cx).session(&id);
+        let own = own.and_then(|s| s.own_control(&text, cx));
+        if attachments.is_empty() && own.is_some() {
+            self.agents.update(cx, |a, cx| {
+                if let Some(s) = a.session_mut(&id) {
+                    s.own = Some(text);
+                }
+                cx.notify();
+            });
             return;
         }
         // Attachments alone are a message too (US3.5).
@@ -4007,6 +4152,23 @@ impl crate::Shell {
             AgentSessionsEvent::SuggestionChanged(id) => {
                 self.sync_composer_placeholder(id, window, cx);
                 cx.notify();
+            }
+            AgentSessionsEvent::OptionsReported { agent, json } => {
+                if let Err(error) = self.state.save_agent_options(agent, json) {
+                    eprintln!("coris: the options of {agent} were not saved: {error}");
+                }
+            }
+            AgentSessionsEvent::DraftChoiceRefused {
+                agent,
+                choice,
+                reason,
+            } => {
+                if let Some(draft) = &self.draft {
+                    draft.update(cx, |d, cx| d.choice_refused(agent, choice, reason, cx));
+                }
+            }
+            AgentSessionsEvent::Login { agent, news } => {
+                self.on_login_news(agent, news, window, cx)
             }
             AgentSessionsEvent::Notice { error, text } => {
                 let toast = if *error {
@@ -4722,17 +4884,46 @@ impl crate::Shell {
     /// Starts the draft's agent in its folder, only a trusted one: an
     /// agent's start runs the folder's own setup, such as its hooks (`043`).
     fn warm_draft(&mut self, cx: &mut Context<Self>) {
-        let Some((agent, folder)) = self.draft.as_ref().and_then(|d| d.read(cx).warm_target())
+        let Some((agent, folder, choices)) =
+            self.draft.as_ref().and_then(|d| d.read(cx).warm_target())
         else {
             self.agents.update(cx, |a, _| a.cool_down());
             return;
         };
         if self.state.is_trusted(&folder).unwrap_or(false) {
             self.agents
-                .update(cx, |a, cx| a.warm_up(&agent, &folder, cx));
+                .update(cx, |a, cx| a.warm_up(&agent, &folder, choices, cx));
         } else {
             self.agents.update(cx, |a, _| a.cool_down());
         }
+    }
+
+    /// "Trust Folder…" in the draft: once the user agrees, its agent starts
+    /// and lists its models and skills.
+    pub(crate) fn trust_draft_folder(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((folder, agent)) = self.draft.as_ref().and_then(|d| {
+            let d = d.read(cx);
+            Some((d.folder_root()?.clone(), d.agent_name()))
+        }) else {
+            return;
+        };
+        let name = coris_agent::folders::name(&folder);
+        let shell = cx.entity().downgrade();
+        let trust = Rc::new(
+            move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                shell
+                    .update(cx, |this, cx| {
+                        this.set_folder_trust(folder.clone(), true, window, cx);
+                        this.warm_draft(cx);
+                    })
+                    .ok();
+            },
+        );
+        crate::dialog::trust_draft_folder(&name, &agent, trust, window, cx);
     }
 
     /// The draft shows in the Chat tab while no session is selected.
@@ -5008,7 +5199,10 @@ impl crate::Shell {
             attachments: request.attachments.clone(),
             setup: self.plan_setup(&request.folder, &workdir),
             attempt: request.attempt.clone(),
+            choices: request.choices.clone(),
+            folders: request.folders.clone(),
         };
+        self.refresh_added_folders(&request.folders, cx);
         let result = self
             .agents
             .update(cx, |agents, cx| agents.start(start, composer, cx));
@@ -5298,44 +5492,6 @@ impl crate::Shell {
             })
             .detach();
         }
-    }
-
-    /// A login method that runs in a terminal: the agent's command with the
-    /// method's arguments (R9). Coris never sees the secret.
-    pub(crate) fn login_in_terminal(
-        &mut self,
-        id: &SessionId,
-        args: Vec<String>,
-        window: &mut gpui_kit::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let agents = self.agents.read(cx);
-        let Some(session) = agents.session(id) else {
-            return;
-        };
-        let Some(acp) = agents
-            .registry()
-            .get(&session.info.agent_id)
-            .and_then(|e| e.acp().cloned())
-        else {
-            return;
-        };
-        let env = agents
-            .registry()
-            .get(&session.info.agent_id)
-            .map(|e| e.definition.env.clone())
-            .unwrap_or_default();
-        let mut all = acp.args.clone();
-        all.extend(args);
-        let command = coris_terminal::SpawnCommand {
-            program: Some(acp.program.to_string_lossy().into_owned()),
-            args: all,
-            cwd: Some(session.info.workdir.dir().to_path_buf()),
-            env,
-            shell: false,
-            tap: None,
-        };
-        self.open_terminal_with(command, window, cx);
     }
 
     /// Saves the changed sessions after a short pause: copied here a little

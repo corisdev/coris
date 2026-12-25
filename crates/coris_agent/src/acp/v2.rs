@@ -12,13 +12,14 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::schema as v1s;
 use agent_client_protocol::v2::schema::{
-    AgentAuthCapabilities, AuthMethod, AvailableCommand, BackgroundWork, CancelSessionNotification,
-    CancelTerminalRequest, CancelToolCallRequest, ClientAuthCapabilities, ClientCapabilities,
-    ClientSessionCapabilities, CloseSessionRequest, CompleteElicitationNotification, ContentBlock,
-    CreateElicitationRequest, CreateElicitationResponse, DeleteSessionRequest, Diff,
-    DiffChangeOperation, EnvVariable, ForkSessionRequest, HttpHeader, Implementation,
-    InitializeRequest, ListSessionsRequest, LoginAuthRequest, McpServer, McpServerHttp,
-    McpServerStdio, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PromptRequest,
+    AuthAccount, AuthMethod, AuthState, AuthStatusRequest, AuthStatusUpdateNotification,
+    AvailableCommand, BackgroundWork, CancelSessionNotification, CancelTerminalRequest,
+    CancelToolCallRequest, ClientAuthCapabilities, ClientCapabilities, ClientSessionCapabilities,
+    CloseSessionRequest, CompleteElicitationNotification, ContentBlock, CreateElicitationRequest,
+    CreateElicitationResponse, DeleteSessionRequest, Diff, DiffChangeOperation, EnvVariable,
+    ForkSessionRequest, HttpHeader, Implementation, InitializeRequest, ListSessionsRequest,
+    LoginAuthRequest, LogoutAuthRequest, McpServer, McpServerHttp, McpServerStdio,
+    NewSessionRequest, PermissionOptionKind as AcpOptionKind, PromptRequest,
     PromptSuggestionsCapabilities, QuotaStatusRequest, QuotaStatusUpdateNotification, ReplayFrom,
     ReplayFromStart, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     RequestPermissionSubject, ResumeSessionRequest, RewindSessionRequest,
@@ -35,10 +36,10 @@ use futures::future::BoxFuture;
 use futures::{FutureExt as _, SinkExt as _};
 
 use super::*;
-use crate::ModeChoice;
 use crate::conversation::{PermissionOptionKind, ProposedDiff, ToolStatus};
 use crate::mcp::Launch;
 use crate::{BackgroundTask, StoppedBy, TaskChange, TaskId, TaskKind, TaskOutput, TaskState};
+use crate::{ModeChoice, SWITCH_ON};
 
 /// What Claude Code first shows as the output of a command it sent to the
 /// background; replaced once the command writes (`073` R9).
@@ -190,7 +191,8 @@ pub(crate) async fn connect<R>(
     let transport = Lines::new(outgoing.sink_map_err(std::io::Error::other), lines);
     let sessions = Sessions::default();
     let (tracked, conn_sessions) = (sessions.clone(), sessions);
-    let (updates, permissions, quotas, questions, done) = (
+    let (updates, permissions, quotas, accounts, questions, done) = (
+        incoming.clone(),
         incoming.clone(),
         incoming.clone(),
         incoming.clone(),
@@ -230,6 +232,13 @@ pub(crate) async fn connect<R>(
                 if let Some(pools) = same(&n.pools) {
                     let _ = quotas.unbounded_send(Incoming::Quota(v1::quota_pools(pools)));
                 }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |n: AuthStatusUpdateNotification, _cx| {
+                let _ = accounts.unbounded_send(Incoming::Account(account(&n.state, &n.accounts)));
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -370,7 +379,6 @@ impl Conn {
         let caps = response.capabilities;
         let session = caps.session.unwrap_or_default();
         let prompt = session.prompt.unwrap_or_default();
-        let _: Option<AgentAuthCapabilities> = caps.auth;
         Ok(Initialized::Ready(AgentInfo {
             reports_turns: true,
             prompt: PromptCaps {
@@ -378,6 +386,7 @@ impl Conn {
                 embedded_context: prompt.embedded_context.is_some(),
             },
             fork: session.fork.is_some(),
+            folders: session.additional_directories.is_some(),
             delete: session.delete.is_some(),
             // Every agent of this version has these.
             close: true,
@@ -390,6 +399,9 @@ impl Conn {
             // This version has no such transport (`051`).
             mcp_sse: false,
             quota: caps.quota.is_some(),
+            account: caps.auth.is_some_and(|a| a.status.is_some()),
+            // This version has it with every login.
+            logout: !response.auth_methods.is_empty(),
             login_methods: response
                 .auth_methods
                 .into_iter()
@@ -429,22 +441,23 @@ impl Conn {
 
     pub fn new_session(
         &self,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
-        self.clear_session(None, cwd, launch, suggest)
+        self.clear_session(None, at, launch, suggest)
     }
 
     pub fn clear_session(
         &self,
         old: Option<String>,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let conn = self.clone();
-        let request = NewSessionRequest::new(cwd)
+        let request = NewSessionRequest::new(at.cwd)
+            .additional_directories(at.folders)
             .mcp_servers(servers(launch))
             .meta(meta(launch, suggest));
         async move {
@@ -467,13 +480,14 @@ impl Conn {
         &self,
         session: String,
         cursor: Option<String>,
-        cwd: PathBuf,
+        at: Workdirs,
         mode: Option<String>,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let conn = self.clone();
-        let mut request = ForkSessionRequest::new(session, cwd)
+        let mut request = ForkSessionRequest::new(session, at.cwd)
+            .additional_directories(at.folders)
             .mcp_servers(servers(launch))
             .meta(meta(launch, suggest));
         if let Some(cursor) = cursor {
@@ -530,13 +544,14 @@ impl Conn {
     fn reopen(
         &self,
         session: String,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
         replay: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
         let conn = self.clone();
-        let mut request = ResumeSessionRequest::new(session.clone(), cwd)
+        let mut request = ResumeSessionRequest::new(session.clone(), at.cwd)
+            .additional_directories(at.folders)
             .mcp_servers(servers(launch))
             .meta(meta(launch, suggest));
         if replay {
@@ -553,21 +568,21 @@ impl Conn {
     pub fn load_session(
         &self,
         session: String,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
-        self.reopen(session, cwd, launch, suggest, true)
+        self.reopen(session, at, launch, suggest, true)
     }
 
     pub fn resume_session(
         &self,
         session: String,
-        cwd: PathBuf,
+        at: Workdirs,
         launch: &McpLaunch,
         suggest: bool,
     ) -> BoxFuture<'static, Result<Opened, AcpError>> {
-        self.reopen(session, cwd, launch, suggest, false)
+        self.reopen(session, at, launch, suggest, false)
     }
 
     pub fn rewind(
@@ -736,7 +751,7 @@ impl Conn {
         let option = self
             .with(session, |s| s.mode.clone())
             .unwrap_or_else(|| "mode".into());
-        let set = self.set_config(session, option, mode);
+        let set = self.set_config(session, option, mode, false);
         async move { set.await.map(|_| ()) }.boxed()
     }
 
@@ -745,13 +760,19 @@ impl Conn {
         session: &str,
         id: String,
         value: String,
+        switch: bool,
     ) -> BoxFuture<'static, Result<Vec<ConfigChoice>, AcpError>> {
+        let value = if switch {
+            SessionConfigOptionValue::boolean(value == SWITCH_ON)
+        } else {
+            SessionConfigOptionValue::id(value)
+        };
         let sent = self
             .cx
             .send_request(SetSessionConfigOptionRequest::new(
                 session.to_owned(),
                 id,
-                SessionConfigOptionValue::id(value),
+                value,
             ))
             .block_task();
         async move {
@@ -766,6 +787,20 @@ impl Conn {
             .cx
             .send_request(LoginAuthRequest::new(method))
             .block_task();
+        async move { sent.await.map(|_| ()).map_err(acp_error) }.boxed()
+    }
+
+    pub fn auth_status(&self) -> BoxFuture<'static, Result<AccountState, AcpError>> {
+        let sent = self.cx.send_request(AuthStatusRequest::new()).block_task();
+        async move {
+            let r = sent.await.map_err(acp_error)?;
+            Ok(account(&r.state, &r.accounts))
+        }
+        .boxed()
+    }
+
+    pub fn logout(&self) -> BoxFuture<'static, Result<(), AcpError>> {
+        let sent = self.cx.send_request(LogoutAuthRequest::new()).block_task();
         async move { sent.await.map(|_| ()).map_err(acp_error) }.boxed()
     }
 
@@ -1270,6 +1305,12 @@ fn ended(reason: AcpStopReason, usage: Option<Usage>) -> Result<Prompted, AcpErr
         cache_write: u.cached_write_tokens,
     });
     Ok(Prompted { stop, tokens })
+}
+
+fn account(state: &AuthState, accounts: &[AuthAccount]) -> AccountState {
+    same(state)
+        .zip(same(&accounts))
+        .map_or(AccountState::NotReported, |(s, a)| v1::account(s, a))
 }
 
 fn login_method(method: AuthMethod) -> LoginMethod {

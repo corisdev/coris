@@ -3,21 +3,21 @@
 //! a meter of its tightest limit, and a popover with the limits the agent
 //! reports over ACP's `quota` (FR-022) and what Coris counted for it.
 
-use coris_agent::{Installed, QuotaPool, now_millis, tightest_limit};
+use coris_agent::{Account, AccountState, Installed, QuotaPool, now_millis, tightest_limit};
 
 use crate::icons::{Codicon, codicon};
-use crate::windows::AgentQuota;
+use crate::windows::{AgentAccount, AgentQuota};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, anchored, deferred, div,
 };
 
 use crate::Shell;
 use crate::history::age;
 use crate::theme::{self, color, size};
-use crate::widgets::{dot, heading};
+use crate::widgets::{chip, dot, heading};
 
 /// What "In Coris" counts: the sessions started in the last day.
 const RECENT_MILLIS: u64 = 24 * 60 * 60 * 1000;
@@ -29,6 +29,8 @@ struct AgentRow {
     /// A turn of one of its sessions is running.
     busy: bool,
     tightest: Option<u32>,
+    /// The agent says that nobody is logged in.
+    logged_out: bool,
 }
 
 fn rows(shell: &Shell, cx: &App) -> Vec<AgentRow> {
@@ -46,6 +48,8 @@ fn rows(shell: &Shell, cx: &App) -> Vec<AgentRow> {
                     .sessions()
                     .iter()
                     .any(|s| s.info.agent_id == id && s.info.state.is_live_turn()),
+                logged_out: AgentAccount::get(&id, cx)
+                    .is_some_and(|l| l.state == AccountState::LoggedOut),
                 tightest: AgentQuota::get(&id, cx).and_then(|(pools, _)| tightest_limit(&pools)),
                 id,
             }
@@ -138,12 +142,24 @@ impl Shell {
             self.agent_usage = None;
         } else {
             self.agent_usage = Some(agent.to_owned());
-            self.agents.read(cx).refresh_quota(agent);
+            self.ask_usage(agent, cx);
         }
         cx.notify();
     }
 
+    /// Asks a running agent for its limits and its account; starts none.
+    fn ask_usage(&self, agent: &str, cx: &App) {
+        let agents = self.agents.read(cx);
+        agents.refresh_quota(agent);
+        agents.refresh_account(agent);
+    }
+
+    /// Closes the list of logins, else the popover.
     pub(crate) fn close_agent_usage(&mut self, cx: &mut Context<Self>) {
+        if self.login_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.agent_usage.take().is_some() {
             cx.notify();
         }
@@ -213,6 +229,14 @@ pub fn section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                             .child(row.name.clone()),
                     )
                     .map(|r| match (row.installed, row.tightest) {
+                        _ if row.logged_out => r.child(
+                            div()
+                                .id(format!("agent-usage-login-{}", row.id))
+                                .text_size(theme::text(theme::TEXT_SM))
+                                .text_color(color(theme::WARNING))
+                                .child("Log in")
+                                .test_support(),
+                        ),
                         (false, _) => r.child(
                             div()
                                 .text_size(theme::text(theme::TEXT_SM))
@@ -345,7 +369,8 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
                 .border_color(color(if on { theme::PRIMARY } else { theme::ELEVATED }))
                 .child(tab.name.clone())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.agents.read(cx).refresh_quota(&id);
+                    this.ask_usage(&id, cx);
+                    this.login_menu = None;
                     this.agent_usage = Some(id.clone());
                     cx.notify();
                 }))
@@ -358,7 +383,7 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
         .child(
             icon_button("agent-usage-refresh", Codicon::Refresh, theme::AGENTS_ICON)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.agents.read(cx).refresh_quota(&refresh);
+                    this.ask_usage(&refresh, cx);
                 }))
                 .test_support(),
         )
@@ -395,6 +420,10 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
                 .test_support(),
         );
         return frame(tabs, body);
+    }
+
+    if let Some(account) = account_section(shell, &row.id, &row.name, cx) {
+        body = body.child(account);
     }
 
     let (snapshot, running) = {
@@ -555,6 +584,191 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
             .test_support(),
     );
     frame(tabs, body)
+}
+
+/// ACCOUNT, first in the popover (`085` US3): what the agent reports, and
+/// the ways in and out it offers. `None` when it has nothing of it.
+fn account_section(
+    shell: &Shell,
+    agent: &str,
+    name: &str,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let known = AgentAccount::get(agent, cx).cloned();
+    let (can_log_in, can_log_out) = match &known {
+        Some(login) => (!login.offers.methods.is_empty(), login.offers.logout),
+        // It is asked when a button is pressed.
+        None => (true, true),
+    };
+    let state = known.as_ref().map(|l| &l.state);
+    let reported = matches!(
+        state,
+        Some(AccountState::LoggedIn(_) | AccountState::LoggedOut)
+    );
+    if !reported && !can_log_in && !can_log_out {
+        return None;
+    }
+    // What logging out did not remove.
+    let left = known.as_ref().is_some_and(|l| l.logged_out);
+    let (rows, log_in) = match state {
+        Some(AccountState::LoggedIn(accounts)) => {
+            let mut rows: Vec<_> = accounts.iter().map(|a| account_row(a, left)).collect();
+            if rows.is_empty() {
+                rows.push(("Logged in".to_owned(), String::new()));
+            }
+            (rows, "Switch\u{2026}")
+        }
+        Some(AccountState::LoggedOut) => (
+            vec![(
+                "Not logged in".to_owned(),
+                format!("{name} cannot answer until you log in."),
+            )],
+            "Log In\u{2026}",
+        ),
+        _ => (Vec::new(), "Log In\u{2026}"),
+    };
+    let logged_out = state == Some(&AccountState::LoggedOut);
+    let can_log_out = can_log_out && !logged_out && !left;
+    let tint = if logged_out {
+        theme::WARNING
+    } else {
+        theme::MUTED
+    };
+    let button = |id: &'static str, label: &'static str| {
+        chip()
+            .id(id)
+            .cursor_pointer()
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(format!("{label} {name}"))
+            .hover(|b| b.bg(color(theme::BORDER_STRONG)))
+            .child(label)
+    };
+    let (log_in_to, log_out_of) = (agent.to_owned(), agent.to_owned());
+    let mut names = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_6));
+    for (i, (title, detail)) in rows.into_iter().enumerate() {
+        names = names.child(
+            div()
+                .id(format!("agent-account-{i}"))
+                .aria_label(format!("{title}. {detail}"))
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_2))
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(title),
+                )
+                .when(!detail.is_empty(), |r| {
+                    r.child(
+                        div()
+                            .text_size(theme::text(theme::TEXT_SM))
+                            .text_color(color(theme::MUTED))
+                            .child(detail),
+                    )
+                })
+                .test_support(),
+        );
+    }
+    let row = div()
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_10))
+        .when(reported, |r| {
+            r.child(codicon(Codicon::Account, theme::ICON_SIZE, tint))
+        })
+        .child(names)
+        .when(can_log_in, |r| {
+            r.child(
+                button("agent-account-login", log_in)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.log_in(&log_in_to, window, cx)
+                    }))
+                    .test_support(),
+            )
+        })
+        .when(can_log_out, |r| {
+            r.child(
+                button("agent-account-logout", "Log Out\u{2026}")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.confirm_log_out(&log_out_of, window, cx)
+                    }))
+                    .test_support(),
+            )
+        });
+    let menu = shell.login_menu.as_ref().filter(|m| m.agent == agent);
+    let methods = known.map(|l| l.offers.methods).unwrap_or_default();
+    let menu = menu.map(|menu| {
+        let mut list = div()
+            .id("agent-login-menu")
+            .track_focus(&menu.focus)
+            .mt(size(theme::SPACE_8))
+            .py(size(theme::SPACE_4))
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_CARD))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG));
+        for (i, method) in methods.into_iter().enumerate() {
+            let agent = agent.to_owned();
+            list = list.child(
+                div()
+                    .id(format!("agent-login-{i}"))
+                    .min_h(size(theme::COMPOSER_MENU_ROW_HEIGHT))
+                    .px(size(theme::SPACE_12))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .role(Role::Button)
+                    .aria_label(method.name.clone())
+                    .hover(|r| r.bg(color(theme::BORDER_STRONG)))
+                    .child(method.name.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.log_in_with(&agent, &method, window, cx)
+                    }))
+                    .test_support(),
+            );
+        }
+        list.test_support()
+    });
+    Some(
+        div()
+            .id("agent-usage-account")
+            .pt(size(theme::SPACE_10))
+            .px(size(theme::SPACE_14))
+            .pb(size(theme::SPACE_12))
+            .border_b_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .child(section_heading("ACCOUNT").mb(size(theme::SPACE_6)))
+            .child(row)
+            .children(menu)
+            .test_support()
+            .into_any_element(),
+    )
+}
+
+/// An account's title and the line under it, with what the agent reports of
+/// it. `left` when logging out did not remove it.
+fn account_row(account: &Account, left: bool) -> (String, String) {
+    let title = match &account.organization {
+        Some(organization) => format!("{} \u{b7} {organization}", account.label),
+        None => account.label.clone(),
+    };
+    if left {
+        let source = account.description.as_ref();
+        let from = source.map_or(String::new(), |s| format!("From {s}. "));
+        return (title, format!("{from}Logging out does not remove it."));
+    }
+    let parts = [&account.name, &account.email, &account.description];
+    let parts: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
+    (title, parts.join(" \u{b7} "))
 }
 
 fn no_limits(snapshot: &Option<(Vec<QuotaPool>, u64)>) -> bool {

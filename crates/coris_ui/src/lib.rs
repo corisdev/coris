@@ -630,6 +630,10 @@ pub struct Shell {
     history: Option<history::History>,
     /// The agent whose usage popover is open (`ec65498`).
     agent_usage: Option<String>,
+    /// The ways to log in, listed in that popover (`085`).
+    login_menu: Option<agent_sessions::LoginMenu>,
+    /// An agent started to say how one logs in to it.
+    login_wanted: Option<String>,
     /// The split of the Chat tab, while open (`011`).
     split: Option<split::Split>,
     /// Whether the Settings tab is open, and its current section (`007`).
@@ -758,6 +762,7 @@ impl Shell {
             agents.update(cx, |a, _| a.set_declined(declined));
             cx.observe(&adapters, |_, _, cx| cx.notify()).detach();
         }
+        agents.update(cx, |a, _| a.set_last_options(boot.state.agent_options()));
         Self::init_agents(&agents, window, cx);
         let diagrams = diagrams::Diagrams::global(cx);
         cx.subscribe(&diagrams, |this, _, settled, cx| {
@@ -988,6 +993,8 @@ impl Shell {
             hinting: Default::default(),
             history: None,
             agent_usage: None,
+            login_menu: None,
+            login_wanted: None,
             split: None,
             settings_tab: false,
             settings_section: settings_view::SettingsSection::default(),
@@ -1193,13 +1200,16 @@ impl Shell {
         shell
     }
 
-    /// Whether each available workspace folder is trusted now.
-    fn trusted_now(&self) -> Vec<bool> {
+    /// Whether each available workspace folder, and each one added to a
+    /// session, is trusted now.
+    fn trusted_now(&self, cx: &gpui_kit::App) -> Vec<bool> {
         self.workspace
             .projects
             .iter()
             .filter(|p| p.available)
-            .map(|p| self.state.is_trusted(&p.root).unwrap_or(false))
+            .map(|p| p.root.clone())
+            .chain(self.agents.read(cx).added_folders())
+            .map(|root| self.state.is_trusted(&root).unwrap_or(false))
             .collect()
     }
 
@@ -1209,7 +1219,7 @@ impl Shell {
     fn refresh_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sources = self.git_sources();
         let shown = self.git.read(cx).repos.iter().map(|b| &b.root);
-        if self.trusted_now() != self.trusted_seen || !shown.eq(sources.iter().map(|s| &s.root)) {
+        if self.trusted_now(cx) != self.trusted_seen || !shown.eq(sources.iter().map(|s| &s.root)) {
             self.sync_git(window, cx);
         }
     }
@@ -1230,7 +1240,7 @@ impl Shell {
     /// Gives the git panel one repository per workspace folder in a
     /// repository, each followed by its linked worktrees.
     pub(crate) fn sync_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.trusted_seen = self.trusted_now();
+        self.trusted_seen = self.trusted_now(cx);
         let sources = self.git_sources();
         self.git
             .update(cx, |git, cx| git.set_sources(sources, window, cx));

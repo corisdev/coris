@@ -256,6 +256,32 @@ pub fn destructive_with(
     );
 }
 
+/// "Log out of Claude Code?" (`085` US3.5): it reaches past Coris, and
+/// `working` sessions may stop.
+pub fn log_out(agent: &str, working: usize, on_confirm: Action, window: &mut Window, cx: &mut App) {
+    let sessions = match working {
+        0 => String::new(),
+        1 => "1 session is working and may stop with an error. ".into(),
+        n => format!("{n} sessions are working and may stop with an error. "),
+    };
+    destructive(
+        Destructive {
+            title: format!("Log out of {agent}?").into(),
+            names: Vec::new(),
+            consequence: format!(
+                "This logs out the account of {agent} on this computer, also in your terminal \
+                 and other apps. {sessions}Your sessions stay."
+            )
+            .into(),
+            confirm: "Log Out".into(),
+            on_confirm,
+            typed: None,
+        },
+        window,
+        cx,
+    );
+}
+
 /// Something happened; nothing is at risk.
 pub fn info(d: Info, window: &mut Window, cx: &mut App) {
     let Info {
@@ -977,6 +1003,81 @@ pub fn trust_git(folder: SharedString, on_confirm: Action, window: &mut Window, 
         "Git runs this repository\u{2019}s hooks and the programs its config names, \
          such as core.fsmonitor and filters. Only do this for folders you trust.",
         on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// "Trust web?" (`085` US4.3), before a folder that is not trusted is added
+/// to a session.
+pub fn trust_folder(
+    folder: &str,
+    agent: &str,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    warning(
+        format!("Trust {folder}?").into(),
+        Vec::new(),
+        format!(
+            "{agent} may run hooks and load skills from this folder, as it does from the \
+             session\u{2019}s own. Add it only if you trust its code."
+        )
+        .into(),
+        "Trust and Add",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// The question before an agent starts in a folder for its draft (`085`
+/// US1.2).
+pub fn trust_draft_folder(
+    folder: &str,
+    agent: &str,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    warning(
+        format!("Trust {folder}?").into(),
+        Vec::new(),
+        format!(
+            "{agent} starts in this folder and may run its hooks and load its skills. \
+             Trust it only if you trust its code."
+        )
+        .into(),
+        "Trust Folder",
+        on_confirm,
+        window,
+        cx,
+    );
+}
+
+/// "Add Now" (`085` US4.4): the folders of a session change without waiting
+/// for `tasks`, which end. `what` is "Add web", `confirm` the button.
+pub fn folders_now(
+    what: &str,
+    confirm: &'static str,
+    tasks: Option<EndingTasks>,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    destructive_with(
+        Destructive {
+            title: format!("{what} now?").into(),
+            names: Vec::new(),
+            consequence: "The agent starts again for it, and what it runs in the background ends. \
+                          The conversation is kept."
+                .into(),
+            confirm: confirm.into(),
+            on_confirm,
+            typed: None,
+        },
+        tasks,
         window,
         cx,
     );
@@ -2222,6 +2323,9 @@ pub struct RestoreCheckpoint {
     pub by_hand: Vec<RestoreFile>,
     /// A turn runs: it is stopped first (US3.9).
     pub running: bool,
+    /// The names of the folders added to the session, which it leaves alone
+    /// (`085` FR-018).
+    pub untouched: Option<String>,
     pub on_restore: RestoreAction,
 }
 
@@ -2235,6 +2339,7 @@ pub fn restore_checkpoint(d: RestoreCheckpoint, window: &mut Window, cx: &mut Ap
         files,
         by_hand,
         running,
+        untouched,
         on_restore,
     } = d;
     let has_code = !files.is_empty() || !by_hand.is_empty();
@@ -2294,6 +2399,16 @@ pub fn restore_checkpoint(d: RestoreCheckpoint, window: &mut Window, cx: &mut Ap
                         &hand_tick,
                     )))
                 })
+                .children(untouched.as_ref().map(|names| {
+                    let text = format!("Checkpoints do not cover {names}: nothing changes there.");
+                    div()
+                        .id("dialog-restore-folders")
+                        .text_size(theme::text(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .aria_label(text.clone())
+                        .child(text)
+                        .test_support()
+                }))
                 .child(
                     div()
                         .id("dialog-restore-warning")

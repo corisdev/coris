@@ -3,12 +3,12 @@
 //! and the menus last sent. Each window's own state stays on its `Shell`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
-use coris_agent::QuotaPool;
+use coris_agent::{AccountState, Logins, QuotaPool};
 use coris_workspace::local_history::{Limits, LocalHistory};
 use coris_workspace::updates::{ApplyMode, UpdateState};
 use coris_workspace::{OpenWindow, StateStore, Workspace, WorkspaceKey, user_data_dir};
@@ -431,6 +431,66 @@ impl Global for AgentQuota {}
 impl AgentQuota {
     pub fn get(agent_id: &str, cx: &App) -> Option<(Vec<QuotaPool>, u64)> {
         cx.try_global::<Self>()?.0.get(agent_id).cloned()
+    }
+}
+
+/// Who each agent says is logged in, and what it offers around it (`085`):
+/// the agent's, so the same in every window. In memory only (FR-010), and
+/// gone when the agent's last process ends.
+#[derive(Default)]
+pub(crate) struct AgentAccount(BTreeMap<String, AgentLogin>);
+
+impl Global for AgentAccount {}
+
+#[derive(Clone)]
+pub(crate) struct AgentLogin {
+    pub state: AccountState,
+    pub offers: Logins,
+    /// The user logged out: an account still reported is a key that logging
+    /// out does not remove.
+    pub logged_out: bool,
+    /// The processes that run, by their window's sessions and generation.
+    processes: BTreeSet<(EntityId, u64)>,
+}
+
+impl AgentAccount {
+    pub fn get<'a>(agent: &str, cx: &'a App) -> Option<&'a AgentLogin> {
+        cx.try_global::<Self>()?.0.get(agent)
+    }
+
+    /// A process of `agent` is ready.
+    pub fn ready(agent: &str, process: (EntityId, u64), offers: Logins, cx: &mut App) {
+        let accounts = &mut cx.default_global::<Self>().0;
+        let login = accounts
+            .entry(agent.to_owned())
+            .or_insert_with(|| AgentLogin {
+                state: AccountState::NotReported,
+                offers: Logins::default(),
+                logged_out: false,
+                processes: BTreeSet::new(),
+            });
+        login.offers = offers;
+        login.processes.insert(process);
+    }
+
+    /// What `agent` holds now, changed by `f`; nothing without a process.
+    pub fn change(agent: &str, f: impl FnOnce(&mut AgentLogin), cx: &mut App) {
+        if let Some(login) = cx.default_global::<Self>().0.get_mut(agent) {
+            f(login);
+        }
+        cx.refresh_windows();
+    }
+
+    pub fn ended(agent: &str, process: (EntityId, u64), cx: &mut App) {
+        let accounts = &mut cx.default_global::<Self>().0;
+        let Some(login) = accounts.get_mut(agent) else {
+            return;
+        };
+        login.processes.remove(&process);
+        if login.processes.is_empty() {
+            accounts.remove(agent);
+            cx.refresh_windows();
+        }
     }
 }
 

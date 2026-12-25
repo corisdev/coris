@@ -21,7 +21,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use crate::CompactionStatus;
 use crate::acp::{
     self, AcpError, AgentInfo, AgentUpdate, Conn, FsError, Incoming, Initialized, Opened, Reply,
-    TurnChange, Version,
+    TurnChange, Version, Workdirs,
 };
 use crate::compose::{OutgoingMessage, compose_prompt};
 use crate::conversation::{
@@ -33,8 +33,9 @@ use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
 use crate::queue::TurnOutcome;
 use crate::review::ChangeSource;
 use crate::{
-    AgentDefinition, ConfigChoice, ConfigKind, ListedSession, QuotaPool, RequestId, SessionId,
-    SessionModes, SessionState, SessionUsage, SlashCommand, sleep,
+    AccountState, AgentDefinition, Choice, ConfigChoice, ConfigKind, FolderChange, ListedSession,
+    Logins, QuotaPool, RequestId, SessionId, SessionModes, SessionState, SessionUsage,
+    SlashCommand, kept_choices, sleep,
 };
 
 /// What happens to the agent's process.
@@ -110,6 +111,21 @@ pub enum SessionEvent {
     SendFailed {
         reason: String,
     },
+    /// The agent did not take a choice for one of its options, or no longer
+    /// has the option (`085` FR-005). [`SessionEvent::Config`] came before
+    /// with what holds, and the choices still waiting were dropped.
+    ChoiceRefused {
+        choice: Choice,
+        reason: String,
+    },
+    /// A message that waited for a choice did not go out and is no longer in
+    /// the conversation.
+    Unsent(OutgoingMessage),
+    /// The folders added to the session, as the agent has them (`085`).
+    Folders(Vec<PathBuf>),
+    /// The list that waits to take their place, or `None` when none does any
+    /// more.
+    FoldersWaiting(Option<Vec<PathBuf>>),
     /// The session was opened as a fork of `from`.
     Forked {
         from: SessionId,
@@ -159,6 +175,16 @@ pub enum AgentEvent {
     /// The agent's quota snapshot (FR-022), pushed by the agent or
     /// answering [`AgentProcess::refresh_quota`]; it replaces the last one.
     Quota(Vec<QuotaPool>),
+    /// What the agent offers around its login, once it is ready (`085`).
+    Logins(Logins),
+    /// Who is logged in, pushed by the agent or answering
+    /// [`AgentProcess::refresh_account`]; it replaces the last one.
+    Account(AccountState),
+    /// [`AgentProcess::authenticate`] is done, or failed with the agent's
+    /// reason.
+    LoginEnded(Result<(), String>),
+    /// [`AgentProcess::logout`] is done, or failed with the agent's reason.
+    LogoutEnded(Result<(), String>),
 }
 
 /// Why a hidden command did not run (`040` US7).
@@ -209,6 +235,8 @@ enum AgentCommand {
         /// After the CLI had the session (`012` R3): of a `session/load`
         /// replay, only what follows this many user messages is shown.
         tail_after: Option<usize>,
+        /// Sent once open, before any message (`085` R3).
+        choices: Vec<Choice>,
     },
     /// The session goes to the agent's CLI (`012` R2).
     HandOff {
@@ -218,6 +246,8 @@ enum AgentCommand {
         cwd: PathBuf,
     },
     Quota,
+    Account,
+    Logout,
     Prompt {
         session: SessionId,
         message: OutgoingMessage,
@@ -295,6 +325,18 @@ enum AgentCommand {
     SetMcp {
         session: SessionId,
         launch: Box<crate::mcp::McpLaunch>,
+    },
+    SetFolders {
+        session: SessionId,
+        folders: Vec<PathBuf>,
+        change: FolderChange,
+    },
+    KeepFolders {
+        session: SessionId,
+    },
+    TellFolders {
+        session: SessionId,
+        text: String,
     },
     AnswerRead {
         request: RequestId,
@@ -542,13 +584,14 @@ impl AgentProcess {
     /// `session/new` in `workdir`, or with `resume` the agent's session
     /// through `session/load` or `session/resume` (R7).
     pub fn open(&self, session: SessionId, workdir: PathBuf, resume: Option<String>) {
-        self.open_after(session, workdir, resume, 0, false);
+        self.open_after(session, workdir, resume, 0, false, Vec::new());
     }
 
     /// [`open`](Self::open) for a session whose turns so far end at `turn`,
     /// so new turns continue its numbering. With `replay`, the past
     /// conversation a `session/load` replays is shown (a session Coris has
-    /// no copy of); otherwise it is dropped.
+    /// no copy of); otherwise it is dropped. `choices` are the values the
+    /// session's options must have before a message goes out.
     pub fn open_after(
         &self,
         session: SessionId,
@@ -556,6 +599,7 @@ impl AgentProcess {
         resume: Option<String>,
         turn: u32,
         replay: bool,
+        choices: Vec<Choice>,
     ) {
         self.send(AgentCommand::Open {
             session,
@@ -564,6 +608,7 @@ impl AgentProcess {
             turn,
             replay,
             tail_after: None,
+            choices,
         });
     }
 
@@ -587,6 +632,8 @@ impl AgentProcess {
             turn,
             replay: false,
             tail_after: Some(users),
+            // What the CLI left it at.
+            choices: Vec::new(),
         });
     }
 
@@ -610,6 +657,19 @@ impl AgentProcess {
     /// reports quota (FR-022); nothing otherwise.
     pub fn refresh_quota(&self) {
         self.send(AgentCommand::Quota);
+    }
+
+    /// `auth/status`, answered with [`AgentEvent::Account`] when the agent
+    /// reports its account (`085`); nothing otherwise.
+    pub fn refresh_account(&self) {
+        self.send(AgentCommand::Account);
+    }
+
+    /// Logs the agent out on the whole computer, answered with
+    /// [`AgentEvent::LogoutEnded`]. Only for the user who asked for just
+    /// that (`085` FR-012).
+    pub fn logout(&self) {
+        self.send(AgentCommand::Logout);
     }
 
     /// Sends the message as a prompt. It enters the transcript at once and
@@ -841,6 +901,35 @@ impl AgentProcess {
         });
     }
 
+    /// The folders the session works in beside its own: real paths the user
+    /// added and trusts, always the whole list (`085` R10). Sent before the
+    /// session is opened, they go with its requests; an open session is
+    /// opened again with them as `change` says, its conversation kept. Told
+    /// with [`SessionEvent::FoldersWaiting`] and [`SessionEvent::Folders`].
+    pub fn set_folders(&self, session: &SessionId, folders: Vec<PathBuf>, change: FolderChange) {
+        self.send(AgentCommand::SetFolders {
+            session: session.clone(),
+            folders,
+            change,
+        });
+    }
+
+    /// Takes back a change of the folders that still waits. A folder that is
+    /// no longer trusted leaves all the same.
+    pub fn keep_folders(&self, session: &SessionId) {
+        self.send(AgentCommand::KeepFolders {
+            session: session.clone(),
+        });
+    }
+
+    /// A line in the conversation about its folders.
+    pub fn tell_folders(&self, session: &SessionId, text: String) {
+        self.send(AgentCommand::TellFolders {
+            session: session.clone(),
+            text,
+        });
+    }
+
     /// The MCP servers the session's next `session/new`, load, resume, fork
     /// or clear passes, and its turned-off tools, refused from then on
     /// (`051`). Sent before the session is opened; kept until it closes.
@@ -961,6 +1050,7 @@ fn run(
                     children: HashMap::new(),
                     forks: HashMap::new(),
                     mcp: HashMap::new(),
+                    folders: HashMap::new(),
                     buffered: HashMap::new(),
                     permissions: HashMap::new(),
                     questions: HashMap::new(),
@@ -1133,14 +1223,25 @@ enum Done {
     },
     ConfigSet {
         session: SessionId,
+        choice: Choice,
         result: Result<Vec<ConfigChoice>, AcpError>,
+    },
+    /// The session was opened again with `folders`, or with the ones it had
+    /// after the agent refused `folders` for the reason `refused`.
+    FoldersSet {
+        session: SessionId,
+        folders: Vec<PathBuf>,
+        refused: Option<String>,
+        result: Result<Opened, AcpError>,
     },
     Listed {
         cwd: PathBuf,
         result: Result<Vec<ListedSession>, AcpError>,
     },
     Quota(Result<Vec<QuotaPool>, AcpError>),
-    Authenticated,
+    Account(Result<AccountState, AcpError>),
+    Authenticated(Result<(), AcpError>),
+    LoggedOut(Result<(), AcpError>),
     Nothing,
 }
 
@@ -1177,7 +1278,8 @@ struct Session {
     /// See [`AgentCommand::Open`]: the replay is gathered unseen and cut
     /// when the load ends.
     tail_after: Option<usize>,
-    /// A prompt sent while the session was still opening.
+    /// A prompt sent while the session was still opening or a choice was
+    /// still on its way; the session is `Starting` while it waits.
     queued_prompt: Option<OutgoingMessage>,
     /// The agent has taken the prompt of the running turn.
     accepted: bool,
@@ -1202,10 +1304,19 @@ struct Session {
     context_used: Option<u64>,
     compaction_after: Option<String>,
     cost_before: Option<(u64, String)>,
-    /// A mode and config values chosen while the session was still opening,
-    /// sent once it is open.
+    /// A mode chosen while the session was still opening, sent once it is
+    /// open.
     queued_mode: Option<String>,
-    queued_config: Vec<(String, String)>,
+    /// The agent's options as last reported.
+    config: Vec<ConfigChoice>,
+    /// Choices for them not yet sent, and the one the agent has not answered
+    /// (`085` R3).
+    choices: Vec<Choice>,
+    choosing: bool,
+    /// Folders that wait to be told to the agent (`085` R10), and whether
+    /// the session is being opened again with a new list.
+    folder_change: Option<PendingFolders>,
+    reopening: bool,
     /// Texts of the targets of running edit calls (R5).
     snapshots: HashMap<String, Vec<(PathBuf, Option<String>)>>,
     modes: SessionModes,
@@ -1230,6 +1341,27 @@ impl Session {
     fn in_turn(&self) -> bool {
         self.prompting || self.remote_turn.is_some()
     }
+
+    /// The waiting change of the folders can be made: nothing runs that it
+    /// would end, and no answer is on its way.
+    fn folders_due(&self) -> bool {
+        self.folder_change.as_ref().is_some_and(|c| {
+            c.change != FolderChange::WhenQuiet
+                || self.tasks.running_count() + self.background_agents == 0
+        }) && self.acp.is_some()
+            && self.state == SessionState::Idle
+            && !self.in_turn()
+            && !self.reopening
+            && !self.choosing
+            && self.choices.is_empty()
+            && self.hidden.is_none()
+            && self.cut.is_none()
+    }
+}
+
+struct PendingFolders {
+    folders: Vec<PathBuf>,
+    change: FolderChange,
 }
 
 /// A cut on its way: where it cuts and what the restore records.
@@ -1279,6 +1411,9 @@ struct Driver {
     forks: HashMap<SessionId, SessionId>,
     /// The MCP servers each session passes (`051`), set before it opens.
     mcp: HashMap<SessionId, crate::mcp::McpLaunch>,
+    /// The folders each session works in beside its own (`085`), as the
+    /// agent has them: trusted, and there when they were added.
+    folders: HashMap<SessionId, Vec<PathBuf>>,
     /// Updates for an agent session id not yet known (R2).
     buffered: HashMap<String, Vec<AgentUpdate>>,
     permissions: HashMap<RequestId, PendingPermission>,
@@ -1312,6 +1447,12 @@ impl Driver {
             Start::Stop => return None,
         };
         self.emit_process(ProcessEvent::Ready);
+        let _ = self.events.unbounded_send(AgentEvent::Logins(Logins {
+            account: self.info.account,
+            logout: self.info.logout,
+            methods: self.info.login_methods.clone(),
+        }));
+        self.account();
         for command in queued {
             if self.command(command) {
                 return None;
@@ -1329,6 +1470,7 @@ impl Driver {
                     None => { self.shutdown(false); return None }
                 },
             }
+            self.change_folders();
         }
     }
 
@@ -1497,10 +1639,22 @@ impl Driver {
                 turn,
                 replay,
                 tail_after,
-            } => self.open(session, workdir, resume, turn, replay, tail_after),
+                choices,
+            } => self.open(
+                session,
+                workdir,
+                resume,
+                (turn, replay, tail_after),
+                choices,
+            ),
             AgentCommand::HandOff { session } => self.hand_off(&session),
             AgentCommand::List { cwd } => self.list(cwd),
             AgentCommand::Quota => self.quota(),
+            AgentCommand::Account => self.account(),
+            AgentCommand::Logout => {
+                let future = self.conn.logout();
+                self.pending.push(future.map(Done::LoggedOut).boxed());
+            }
             AgentCommand::Prompt { session, message } => self.prompt(&session, message),
             AgentCommand::Hidden {
                 session,
@@ -1565,14 +1719,22 @@ impl Driver {
             AgentCommand::SetMcp { session, launch } => {
                 self.mcp.insert(session, *launch);
             }
+            AgentCommand::SetFolders {
+                session,
+                folders,
+                change,
+            } => self.set_folders(&session, folders, change),
+            AgentCommand::KeepFolders { session } => self.keep_folders(&session),
+            AgentCommand::TellFolders { session, text } => {
+                self.apply(&session, Update::Notice(Notice::Folders(text)));
+            }
             AgentCommand::AnswerRead { request, text } => self.answer_read(request, text),
             AgentCommand::AnswerWrite { request, written } => self.answer_write(request, written),
             AgentCommand::SetMode { session, mode } => self.set_mode(session, mode),
-            AgentCommand::SetConfig { session, id, value } => self.set_config(session, id, value),
+            AgentCommand::SetConfig { session, id, value } => self.choose(&session, id, value),
             AgentCommand::Authenticate { method } => {
                 let future = self.conn.authenticate(method);
-                self.pending
-                    .push(future.map(|_| Done::Authenticated).boxed());
+                self.pending.push(future.map(Done::Authenticated).boxed());
             }
             AgentCommand::Close { session } => self.close(&session),
             AgentCommand::Shutdown { idle } => {
@@ -1606,25 +1768,286 @@ impl Driver {
         }
     }
 
-    /// `session/set_config_option`, or queued while the session is still
-    /// opening (the last value of an option wins).
-    fn set_config(&mut self, session: SessionId, id: String, value: String) {
-        match self.acp_id(&session) {
-            Some(acp) => {
-                let future = self.conn.set_config(&acp, id, value);
-                self.pending.push(
-                    future
-                        .map(move |result| Done::ConfigSet { session, result })
-                        .boxed(),
-                );
-            }
-            None => {
-                if let Some(s) = self.sessions.get_mut(&session) {
-                    s.queued_config.retain(|(option, _)| *option != id);
-                    s.queued_config.push((id, value));
+    /// The user's choice for one of the agent's options; the last value of an
+    /// option wins.
+    fn choose(&mut self, id: &SessionId, option: String, value: String) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let choice = match session.config.iter().find(|c| c.id == option) {
+            Some(c) => c.choice(&value),
+            None => Choice {
+                name: value.clone(),
+                option,
+                value,
+                kind: ConfigKind::Other,
+                kept: false,
+            },
+        };
+        session.choices.retain(|c| c.option != choice.option);
+        session.choices.push(choice);
+        self.next_choice(id);
+    }
+
+    /// Sends the next waiting choice, the model first and one at a time, as
+    /// each answer can change the other options (`085` R3). With none left,
+    /// the message that waited goes out.
+    fn next_choice(&mut self, id: &SessionId) {
+        loop {
+            let free = |s: &&mut Session| !s.choosing && !s.reopening;
+            let Some(session) = self.sessions.get_mut(id).filter(free) else {
+                return;
+            };
+            let Some(acp) = session.acp.clone() else {
+                return;
+            };
+            let place = |c: &Choice| {
+                let at = session.config.iter().position(|o| o.id == c.option);
+                (at.map_or(c.kind, |at| session.config[at].kind), at)
+            };
+            let first = (0..session.choices.len()).min_by_key(|&i| place(&session.choices[i]));
+            let Some(first) = first else {
+                if let Some(message) = session.queued_prompt.take() {
+                    self.begin_turn(id, message, false);
                 }
+                return;
+            };
+            let choice = session.choices.remove(first);
+            let option = session.config.iter().find(|c| c.id == choice.option);
+            if option.is_some_and(|o| o.current == choice.value) {
+                continue;
+            }
+            let offered = option.is_some_and(|o| o.values.iter().any(|v| v.value == choice.value));
+            // The agent decides about a model it does not list: some take
+            // more than they show.
+            if choice.kept && !offered && choice.kind != ConfigKind::Model {
+                continue;
+            }
+            // An agent that has reported nothing yet is asked.
+            if !choice.kept && option.is_none() && !session.config.is_empty() {
+                let reason = "the agent no longer has this option".into();
+                return self.refuse_choice(id, choice, reason);
+            }
+            let switch = option.is_some_and(|o| o.switch);
+            session.choosing = true;
+            let session = id.clone();
+            self.pending.push(
+                self.conn
+                    .set_config(&acp, choice.option.clone(), choice.value.clone(), switch)
+                    .map(move |result| Done::ConfigSet {
+                        session,
+                        choice,
+                        result,
+                    })
+                    .boxed(),
+            );
+            return;
+        }
+    }
+
+    fn chosen(
+        &mut self,
+        id: &SessionId,
+        choice: Choice,
+        result: Result<Vec<ConfigChoice>, AcpError>,
+    ) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.choosing = false;
+        match result {
+            Ok(config) => {
+                self.config_reported(id, config);
+                self.next_choice(id);
+            }
+            // The crash handling fails the message.
+            Err(error) if error.closed => {}
+            Err(error) => self.refuse_choice(id, choice, error.message),
+        }
+    }
+
+    /// The options go back to what holds, and a waiting message to the user:
+    /// it never goes out with other options than chosen (`085` FR-005).
+    fn refuse_choice(&mut self, id: &SessionId, choice: Choice, reason: String) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.choices.clear();
+        let held = session.queued_prompt.take();
+        let config = session.config.clone();
+        self.emit(id, SessionEvent::Config(config));
+        self.emit(id, SessionEvent::ChoiceRefused { choice, reason });
+        if let Some(message) = held {
+            self.unsend(id, message, TurnOutcome::Failed);
+        }
+    }
+
+    /// `message` waited and does not go out: the user has it back.
+    fn unsend(&mut self, id: &SessionId, message: OutgoingMessage, outcome: TurnOutcome) {
+        self.emit(id, SessionEvent::Unsent(message));
+        self.apply(id, Update::Unsent);
+        self.refresh_state(id);
+        self.emit(id, SessionEvent::TurnEnded(outcome));
+    }
+
+    fn set_folders(&mut self, id: &SessionId, folders: Vec<PathBuf>, mut change: FolderChange) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            self.folders.insert(id.clone(), folders);
+            return;
+        };
+        if change == FolderChange::Untrusted {
+            let mut left = false;
+            if let Some(now) = self.folders.get_mut(id) {
+                let had = now.len();
+                now.retain(|f| folders.contains(f));
+                left = now.len() < had;
+            }
+            // Said twice: the agent is told once.
+            if !left {
+                change = FolderChange::WhenQuiet;
             }
         }
+        let untrusted = |c: &PendingFolders| c.change == FolderChange::Untrusted;
+        if session.folder_change.as_ref().is_some_and(untrusted) {
+            change = FolderChange::Untrusted;
+        }
+        session.folder_change = Some(PendingFolders { folders, change });
+        self.tell_waiting(id);
+    }
+
+    fn keep_folders(&mut self, id: &SessionId) {
+        let now = self.folders.get(id).cloned().unwrap_or_default();
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.folder_change = session
+            .folder_change
+            .take()
+            .filter(|c| c.change == FolderChange::Untrusted)
+            .map(|c| PendingFolders { folders: now, ..c });
+        self.tell_waiting(id);
+    }
+
+    fn tell_waiting(&self, id: &SessionId) {
+        if let Some(session) = self.sessions.get(id) {
+            let waiting = session.folder_change.as_ref().map(|c| c.folders.clone());
+            self.emit(id, SessionEvent::FoldersWaiting(waiting));
+        }
+    }
+
+    /// Opens the sessions again whose folders changed and that are quiet
+    /// (`085` R10). Checked after every event, so before the next message.
+    fn change_folders(&mut self) {
+        let due: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.folders_due())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            let Some(session) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            let Some(pending) = session.folder_change.take() else {
+                continue;
+            };
+            let same = self.folders.get(&id).map_or(&[][..], |f| f) == pending.folders;
+            if same && pending.change != FolderChange::Untrusted {
+                self.tell_waiting(&id);
+                continue;
+            }
+            session.reopening = true;
+            self.end_tasks(&id, crate::End::ByUser);
+            self.set_state(&id, SessionState::Starting);
+            self.reopen(&id, pending.folders, None);
+        }
+    }
+
+    /// Opens the live session `id` once more, with `folders`.
+    fn reopen(&mut self, id: &SessionId, folders: Vec<PathBuf>, refused: Option<String>) {
+        let launch = self.launch(id);
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let Some(acp) = session.acp.clone() else {
+            return;
+        };
+        let at = Workdirs {
+            cwd: session.workdir.clone(),
+            folders: folders.clone(),
+        };
+        let future = if self.info.resume_session {
+            self.conn.resume_session(acp, at, &launch, self.suggestions)
+        } else {
+            session.replaying = true;
+            session.show_replay = false;
+            self.conn.load_session(acp, at, &launch, self.suggestions)
+        };
+        let session = id.clone();
+        self.pending.push(
+            future
+                .map(move |result| Done::FoldersSet {
+                    session,
+                    folders,
+                    refused,
+                    result,
+                })
+                .boxed(),
+        );
+    }
+
+    /// The agent has the new list, or not: then the session goes on with
+    /// the folders it had, and says so. The options and the mode may be back
+    /// at the agent's own.
+    fn folders_set(
+        &mut self,
+        id: &SessionId,
+        folders: Vec<PathBuf>,
+        refused: Option<String>,
+        result: Result<Opened, AcpError>,
+    ) {
+        let now = self.folders.get(id).cloned().unwrap_or_default();
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.replaying = false;
+        match result {
+            // The crash handling fails the session.
+            Err(error) if error.closed => return,
+            Err(error) if refused.is_none() => {
+                let text = crate::folders::failed(&now, &folders, &error.message);
+                return self.reopen(id, now, Some(text));
+            }
+            // Neither list: the next message tells what the agent makes of it.
+            Err(_) => session.reopening = false,
+            Ok(opened) => {
+                session.reopening = false;
+                let kept = kept_choices(&session.config);
+                let mode = session.modes.current.clone();
+                let lost = opened.modes.as_ref().is_some_and(|m| m.current != mode);
+                if let Some(config) = opened.config {
+                    session.choices = kept;
+                    self.config_reported(id, config);
+                }
+                if let Some(mode) = mode.filter(|_| lost) {
+                    self.set_mode(id.clone(), mode);
+                }
+                self.folders.insert(id.clone(), folders.clone());
+                self.emit(id, SessionEvent::Folders(folders));
+            }
+        }
+        if let Some(text) = refused {
+            self.apply(id, Update::Notice(Notice::Folders(text)));
+        }
+        self.tell_waiting(id);
+        if self
+            .sessions
+            .get(id)
+            .is_some_and(|s| s.queued_prompt.is_none())
+        {
+            self.set_state(id, SessionState::Idle);
+        }
+        self.next_choice(id);
     }
 
     fn acp_id(&self, session: &SessionId) -> Option<String> {
@@ -1654,6 +2077,13 @@ impl Driver {
         }
     }
 
+    fn account(&mut self) {
+        if self.info.account {
+            let future = self.conn.auth_status();
+            self.pending.push(future.map(Done::Account).boxed());
+        }
+    }
+
     /// The MCP servers `id` passes, without those the agent does not take.
     fn launch(&self, id: &SessionId) -> crate::mcp::McpLaunch {
         self.mcp
@@ -1662,17 +2092,30 @@ impl Driver {
             .unwrap_or_default()
     }
 
+    /// Where the requests of `id` say it works, an added folder left out for
+    /// an agent that knows only one.
+    fn workdirs(&self, id: &SessionId, cwd: PathBuf) -> Workdirs {
+        let folders = self.folders.get(id).filter(|_| self.info.folders);
+        Workdirs {
+            cwd,
+            folders: folders.cloned().unwrap_or_default(),
+        }
+    }
+
     fn open(
         &mut self,
         id: SessionId,
         workdir: PathBuf,
         resume: Option<String>,
-        turn: u32,
-        show_replay: bool,
-        tail_after: Option<usize>,
+        (turn, show_replay, tail_after): (u32, bool, Option<usize>),
+        choices: Vec<Choice>,
     ) {
         self.insert_session(&id, &workdir, turn, show_replay);
+        if let Some(s) = self.sessions.get_mut(&id) {
+            s.choices = choices;
+        }
         let launch = self.launch(&id);
+        let at = self.workdirs(&id, workdir);
         let (how, future) = match resume {
             Some(agent_id) if self.info.load_session => {
                 // Registered first, so the replay is routed here and dropped.
@@ -1687,21 +2130,21 @@ impl Driver {
                 (
                     OpenHow::Load,
                     self.conn
-                        .load_session(agent_id, workdir, &launch, self.suggestions),
+                        .load_session(agent_id, at, &launch, self.suggestions),
                 )
             }
             Some(agent_id) if self.info.resume_session => (
                 OpenHow::Resume,
                 self.conn
-                    .resume_session(agent_id, workdir, &launch, self.suggestions),
+                    .resume_session(agent_id, at, &launch, self.suggestions),
             ),
             Some(_) => (
                 OpenHow::CannotResume,
-                self.conn.new_session(workdir, &launch, self.suggestions),
+                self.conn.new_session(at, &launch, self.suggestions),
             ),
             None => (
                 OpenHow::New,
-                self.conn.new_session(workdir, &launch, self.suggestions),
+                self.conn.new_session(at, &launch, self.suggestions),
             ),
         };
         self.pending.push(
@@ -1718,6 +2161,13 @@ impl Driver {
     /// A session of this agent with nothing in it yet, still starting.
     fn insert_session(&mut self, id: &SessionId, workdir: &Path, turn: u32, show_replay: bool) {
         let canonical = std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+        // Opened again while folders wait: this opening tells them (`085`).
+        let waiting = self.sessions.remove(id).and_then(|s| s.folder_change);
+        if let Some(waiting) = waiting {
+            self.folders.insert(id.clone(), waiting.folders.clone());
+            self.emit(id, SessionEvent::Folders(waiting.folders));
+            self.emit(id, SessionEvent::FoldersWaiting(None));
+        }
         self.sessions.insert(
             id.clone(),
             Session {
@@ -1750,7 +2200,11 @@ impl Driver {
                 compaction_after: None,
                 cost_before: None,
                 queued_mode: None,
-                queued_config: Vec::new(),
+                config: Vec::new(),
+                choices: Vec::new(),
+                choosing: false,
+                folder_change: None,
+                reopening: false,
                 snapshots: HashMap::new(),
                 modes: SessionModes::default(),
                 policy: Policy::default(),
@@ -1775,6 +2229,7 @@ impl Driver {
         }
         let (workdir, policy, turn) = (old.workdir.clone(), old.policy.clone(), old.turn);
         let (acp, checkpoints) = (old.acp.clone(), old.checkpoints);
+        let choices = kept_choices(&old.config);
         if let Some(acp) = &acp {
             self.by_acp.remove(acp);
         }
@@ -1783,14 +2238,16 @@ impl Driver {
         if let Some(s) = self.sessions.get_mut(id) {
             s.policy = policy;
             s.checkpoints = checkpoints;
+            s.choices = choices;
         }
         self.emit(id, SessionEvent::Cleared);
         self.set_state(id, SessionState::Starting);
         let old = acp.filter(|_| self.info.close);
         let id = id.clone();
+        let at = self.workdirs(&id, workdir);
         self.pending.push(
             self.conn
-                .clear_session(old, workdir, &self.launch(&id), self.suggestions)
+                .clear_session(old, at, &self.launch(&id), self.suggestions)
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Clear,
@@ -1808,9 +2265,10 @@ impl Driver {
             s.policy = Policy::deny_all();
         }
         let launch = self.launch(&id);
+        let at = self.workdirs(&id, workdir);
         self.pending.push(
             self.conn
-                .new_session(workdir, &launch, false)
+                .new_session(at, &launch, false)
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::New,
@@ -1830,9 +2288,15 @@ impl Driver {
         workdir: PathBuf,
         (side, given): (Option<Option<String>>, Option<String>),
     ) {
+        let choices = self
+            .sessions
+            .get(source)
+            .map(|s| kept_choices(&s.config))
+            .unwrap_or_default();
         self.insert_session(&id, &workdir, 0, false);
         if let Some(s) = self.sessions.get_mut(&id) {
             s.read_only = side.is_some();
+            s.choices = choices;
         }
         let source_acp = given.or_else(|| self.sessions.get(source).and_then(|s| s.acp.clone()));
         let Some(source_acp) = source_acp.filter(|_| self.info.fork) else {
@@ -1852,26 +2316,25 @@ impl Driver {
             return;
         };
         self.forks.insert(id.clone(), source.clone());
-        // A fork passes its own servers when it was given them, else its
-        // source's.
+        // A fork passes its own folders and servers when it was given them,
+        // else its source's.
+        if !self.folders.contains_key(&id)
+            && let Some(folders) = self.folders.get(source).cloned()
+        {
+            self.folders.insert(id.clone(), folders);
+        }
         if !self.mcp.contains_key(&id)
             && let Some(launch) = self.mcp.get(source).cloned()
         {
             self.mcp.insert(id.clone(), launch);
         }
         let launch = self.launch(&id);
+        let at = self.workdirs(&id, workdir);
         // A side chat never asks for suggestions (`059` FR-009).
         let suggest = self.suggestions && side.is_none();
         self.pending.push(
             self.conn
-                .fork_session(
-                    source_acp,
-                    cursor,
-                    workdir,
-                    side.flatten(),
-                    &launch,
-                    suggest,
-                )
+                .fork_session(source_acp, cursor, at, side.flatten(), &launch, suggest)
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Fork,
@@ -1938,6 +2401,7 @@ impl Driver {
                 let caps = crate::AgentCaps {
                     prompt: self.info.prompt,
                     fork: self.info.fork,
+                    folders: self.info.folders,
                     close: self.info.close,
                     delete: self.info.delete,
                     steering: self.info.steering,
@@ -1966,8 +2430,7 @@ impl Driver {
                     self.emit(&id, SessionEvent::Modes(modes));
                 }
                 if let Some(config) = opened.config {
-                    self.note_model(&id, &config);
-                    self.emit(&id, SessionEvent::Config(config));
+                    self.config_reported(&id, config);
                 }
                 // Updates that arrived before the id was known (R2).
                 for update in self.buffered.remove(&opened.session_id).unwrap_or_default() {
@@ -1976,26 +2439,18 @@ impl Driver {
                 if !self.draft_mode(&id) {
                     return;
                 }
-                self.set_state(&id, SessionState::Idle);
+                let Some(session) = self.sessions.get_mut(&id) else {
+                    return;
+                };
                 // Choices made while opening, after the agent's own state.
-                let (mode, config) = self
-                    .sessions
-                    .get_mut(&id)
-                    .map(|s| (s.queued_mode.take(), std::mem::take(&mut s.queued_config)))
-                    .unwrap_or_default();
+                let mode = session.queued_mode.take();
+                if session.queued_prompt.is_none() || session.choices.is_empty() {
+                    self.set_state(&id, SessionState::Idle);
+                }
                 if let Some(mode) = mode {
                     self.set_mode(id.clone(), mode);
                 }
-                for (option, value) in config {
-                    self.set_config(id.clone(), option, value);
-                }
-                let queued = self
-                    .sessions
-                    .get_mut(&id)
-                    .and_then(|s| s.queued_prompt.take());
-                if let Some(message) = queued {
-                    self.begin_turn(&id, message, false);
-                }
+                self.next_choice(&id);
             }
             Err(error) => {
                 if let Some(acp) = self
@@ -2010,9 +2465,10 @@ impl Driver {
                     OpenHow::Load | OpenHow::Resume => {
                         // Start a new conversation with the transcript kept.
                         let workdir = session.workdir.clone();
-                        let future =
-                            self.conn
-                                .new_session(workdir, &self.launch(&id), self.suggestions);
+                        let at = self.workdirs(&id, workdir);
+                        let future = self
+                            .conn
+                            .new_session(at, &self.launch(&id), self.suggestions);
                         self.pending.push(
                             future
                                 .map(move |result| Done::Opened {
@@ -2028,6 +2484,7 @@ impl Driver {
                             Notice::LoginNeeded {
                                 message: error.message.clone(),
                                 methods: self.info.login_methods.clone(),
+                                done: false,
                             }
                         } else {
                             Notice::Failed {
@@ -2174,6 +2631,9 @@ impl Driver {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
+        if session.reopening {
+            return self.begin_turn(id, message, true);
+        }
         if session.acp.is_none() {
             if session.state == SessionState::Starting {
                 // Drawn at once; sent when the agent's session is open.
@@ -2275,6 +2735,18 @@ impl Driver {
     /// Starts a turn with `message`; `show` adds it to the transcript (a
     /// message queued while starting is already there).
     fn begin_turn(&mut self, id: &SessionId, message: OutgoingMessage, show: bool) {
+        if let Some(session) = self.sessions.get_mut(id)
+            && (session.choosing || session.reopening || !session.choices.is_empty())
+        {
+            // It goes out once the agent has the choices and the folders
+            // (`085` FR-005).
+            session.queued_prompt = Some(message.clone());
+            if show {
+                self.apply(id, Update::UserPrompt(message));
+            }
+            self.set_state(id, SessionState::Starting);
+            return;
+        }
         let parts = compose_prompt(&message, self.info.prompt);
         let remote_control = crate::remote_control(&crate::compose::prompt_text(&message));
         let Some(session) = self.sessions.get_mut(id) else {
@@ -2430,11 +2902,12 @@ impl Driver {
             restore,
         });
         let workdir = session.workdir.clone();
+        let at = self.workdirs(id, workdir);
         // The conversation as it is now is forked aside first, so Undo and
         // Fork it can have it back (research R6).
         let aside = self.info.fork.then(|| {
             self.conn
-                .fork_session(acp.clone(), None, workdir, None, &self.launch(id), false)
+                .fork_session(acp.clone(), None, at, None, &self.launch(id), false)
         });
         let close = self.info.close;
         let conn = self.conn.clone();
@@ -2532,12 +3005,12 @@ impl Driver {
         self.by_acp.insert(kept.clone(), id.clone());
         self.set_state(id, SessionState::Starting);
         let launch = self.launch(id);
+        let at = self.workdirs(id, workdir);
         let future = if self.info.load_session {
-            self.conn
-                .load_session(kept, workdir, &launch, self.suggestions)
+            self.conn.load_session(kept, at, &launch, self.suggestions)
         } else {
             self.conn
-                .resume_session(kept, workdir, &launch, self.suggestions)
+                .resume_session(kept, at, &launch, self.suggestions)
         };
         let session = id.clone();
         self.pending.push(
@@ -2598,8 +3071,8 @@ impl Driver {
         }
     }
 
-    /// The model's name among the session's config choices.
-    fn note_model(&mut self, id: &SessionId, config: &[ConfigChoice]) {
+    /// The agent's options, and the model's name among them.
+    fn config_reported(&mut self, id: &SessionId, config: Vec<ConfigChoice>) {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
@@ -2611,6 +3084,8 @@ impl Driver {
                 .map(|v| v.name.clone())
                 .or_else(|| Some(model.current.clone()));
         }
+        session.config.clone_from(&config);
+        self.emit(id, SessionEvent::Config(config));
     }
 
     fn prompted(&mut self, id: SessionId, turn: u32, result: Result<acp::Prompted, AcpError>) {
@@ -2694,6 +3169,7 @@ impl Driver {
             Err(e) if e.is_auth_required() => Some(Notice::LoginNeeded {
                 message: e.message,
                 methods: self.info.login_methods.clone(),
+                done: false,
             }),
             Err(e) => Some(Notice::Failed {
                 reason: e.message,
@@ -2807,6 +3283,12 @@ impl Driver {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
+        if session.acp.is_some()
+            && let Some(message) = session.queued_prompt.take()
+        {
+            // It waited for a choice: nothing went out.
+            return self.unsend(id, message, TurnOutcome::Stopped);
+        }
         if !session.in_turn() {
             return;
         }
@@ -3030,6 +3512,7 @@ impl Driver {
         self.cancel_requests(id);
         self.end_tasks(id, crate::End::ByUser);
         self.mcp.remove(id);
+        self.folders.remove(id);
         if let Some(session) = self.sessions.remove(id) {
             if session.in_turn()
                 && let Some(acp) = &session.acp
@@ -3186,6 +3669,20 @@ impl Driver {
                 let _ = self.events.unbounded_send(AgentEvent::Quota(pools));
             }
             Done::Quota(Err(_)) => {}
+            Done::Account(result) => {
+                let state = result.unwrap_or(AccountState::NotReported);
+                let _ = self.events.unbounded_send(AgentEvent::Account(state));
+            }
+            Done::Authenticated(result) => {
+                let result = result.map_err(|e| e.to_string());
+                let _ = self.events.unbounded_send(AgentEvent::LoginEnded(result));
+                self.account();
+            }
+            Done::LoggedOut(result) => {
+                let result = result.map_err(|e| e.to_string());
+                let _ = self.events.unbounded_send(AgentEvent::LogoutEnded(result));
+                self.account();
+            }
             Done::QuestionCancelled(request) => {
                 if let Some(q) = self.questions.remove(&request) {
                     (q.reply)(crate::FormReply::Cancel);
@@ -3265,13 +3762,18 @@ impl Driver {
                     self.emit(&session, SessionEvent::Modes(modes));
                 }
             }
-            Done::ConfigSet { session, result } => {
-                if let Ok(config) = result {
-                    self.note_model(&session, &config);
-                    self.emit(&session, SessionEvent::Config(config));
-                }
-            }
-            Done::Authenticated | Done::Nothing => {}
+            Done::ConfigSet {
+                session,
+                choice,
+                result,
+            } => self.chosen(&session, choice, result),
+            Done::FoldersSet {
+                session,
+                folders,
+                refused,
+                result,
+            } => self.folders_set(&session, folders, refused, result),
+            Done::Nothing => {}
         }
     }
 
@@ -3279,6 +3781,9 @@ impl Driver {
         match incoming {
             Incoming::Quota(pools) => {
                 let _ = self.events.unbounded_send(AgentEvent::Quota(pools));
+            }
+            Incoming::Account(state) => {
+                let _ = self.events.unbounded_send(AgentEvent::Account(state));
             }
             Incoming::Update { session, update } => {
                 if let Some(id) = self.by_acp.get(&session).cloned() {
@@ -3409,7 +3914,7 @@ impl Driver {
             .sessions
             .get(id)
             .ok_or_else(|| FsError::InvalidParams("unknown session".into()))?;
-        contained(&session.workdir, path)
+        contained(&roots(&session.workdir, self.folders.get(id)), path)
     }
 
     /// The session an agent session id belongs to: its own, or the root of
@@ -3689,8 +4194,7 @@ impl Driver {
                 }
             }
             AgentUpdate::Config(config) => {
-                self.note_model(id, &config);
-                self.emit(id, SessionEvent::Config(config));
+                self.config_reported(id, config);
             }
             AgentUpdate::Subagent(_) | AgentUpdate::Message { .. } => {}
             AgentUpdate::Usage { context, cost } => {
@@ -3868,8 +4372,8 @@ impl Driver {
         if !call.kind.changes_files() {
             return;
         }
-        let workdir = session.workdir.clone();
-        let inside = |p: &PathBuf| contained(&workdir, p).ok();
+        let roots = roots(&session.workdir, self.folders.get(id));
+        let inside = |p: &PathBuf| contained(&roots, p).ok();
         if !call.status.is_finished() {
             let taken = session.snapshots.entry(call.id.clone()).or_default();
             for path in call.targets().iter().filter_map(inside) {
@@ -4254,8 +4758,15 @@ impl Driver {
     }
 }
 
+/// The folders a session may read and write: its own, then the added ones.
+fn roots(workdir: &Path, added: Option<&Vec<PathBuf>>) -> Vec<PathBuf> {
+    std::iter::once(workdir.to_path_buf())
+        .chain(added.into_iter().flatten().cloned())
+        .collect()
+}
+
 /// See [`Driver::contained`].
-fn contained(workdir: &Path, path: &Path) -> Result<PathBuf, FsError> {
+fn contained(roots: &[PathBuf], path: &Path) -> Result<PathBuf, FsError> {
     if !path.is_absolute() {
         return Err(FsError::InvalidParams(format!(
             "{} is not an absolute path",
@@ -4286,7 +4797,7 @@ fn contained(workdir: &Path, path: &Path) -> Result<PathBuf, FsError> {
             rest.iter().rev().fold(base, |p, n| p.join(n))
         }
     };
-    if canonical.starts_with(workdir) {
+    if roots.iter().any(|root| canonical.starts_with(root)) {
         Ok(canonical)
     } else {
         Err(FsError::InvalidParams(format!(

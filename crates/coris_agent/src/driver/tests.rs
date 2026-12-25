@@ -925,6 +925,7 @@ fn a_session_without_a_copy_shows_the_replay_but_records_no_change() {
         Some("fake-old".into()),
         0,
         true,
+        Vec::new(),
     );
     h.until_state(&id, SessionState::Idle);
     assert_eq!(h.agent_text(&id), ["old history"]);
@@ -1357,9 +1358,9 @@ fn shutdown_stops_and_reports_idle() {
 fn the_path_rule_resolves_missing_files_through_their_parent() {
     let tmp = dir();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
-    assert!(contained(&root, &root.join("new/dir/file.rs")).is_ok());
-    assert!(contained(&root, Path::new("relative.rs")).is_err());
-    assert!(contained(&root, &root.join("../escape")).is_err());
+    assert!(contained(std::slice::from_ref(&root), &root.join("new/dir/file.rs")).is_ok());
+    assert!(contained(std::slice::from_ref(&root), Path::new("relative.rs")).is_err());
+    assert!(contained(std::slice::from_ref(&root), &root.join("../escape")).is_err());
 }
 
 #[test]
@@ -4848,4 +4849,807 @@ fn a_crash_ends_a_turn_the_agent_started() {
     });
     assert_eq!(h.states[&id], SessionState::Idle);
     assert_eq!(turn_ends(&h), [TurnOutcome::Ended, TurnOutcome::Failed]);
+}
+
+// ---- options and choices (`085`) -------------------------------------------
+
+/// Two models, an effort only the first has, a switch and a setting.
+fn with_options() -> Script {
+    let mut script = Script::new()
+        .supports_load(true, Vec::new())
+        .on_prompt("*", vec![Step::say("", &["ok"])]);
+    script.models = vec![
+        ("big".into(), "Big".into()),
+        ("small".into(), "Small".into()),
+    ];
+    script.efforts = vec![("low".into(), "Low".into()), ("high".into(), "High".into())];
+    script.plain_models = vec!["small".into()];
+    script.options = vec![
+        crate::testing::FakeOption::new("fast", "Fast mode", "speed").about("Costs more."),
+        crate::testing::FakeOption::new("context", "Context", "model_config")
+            .values(&["200K", "1M"]),
+    ];
+    script
+}
+
+/// The choices and prompts the agent got, in order.
+fn sent(script: &Script) -> Vec<String> {
+    script
+        .calls()
+        .iter()
+        .filter_map(|c| {
+            c.strip_prefix("session/set_config_option:")
+                .or_else(|| c.strip_prefix("session/prompt:"))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+impl Harness {
+    fn config(&self, id: &SessionId) -> Vec<ConfigChoice> {
+        let last = self.seen.iter().rev().find_map(|e| match e {
+            AgentEvent::Session {
+                session,
+                event: SessionEvent::Config(c),
+            } if session == id => Some(c.clone()),
+            _ => None,
+        });
+        last.unwrap_or_default()
+    }
+
+    fn current(&self, id: &SessionId, option: &str) -> String {
+        let config = self.config(id);
+        let option = config.iter().find(|c| c.id == option);
+        option.map(|c| c.current.clone()).unwrap_or_default()
+    }
+
+    fn until_ended(&mut self, id: &SessionId) -> TurnOutcome {
+        let ended = self.until("the end", |e| {
+            matches!(e, AgentEvent::Session { session, event: SessionEvent::TurnEnded(_) } if session == id)
+        });
+        match ended {
+            AgentEvent::Session {
+                event: SessionEvent::TurnEnded(outcome),
+                ..
+            } => outcome,
+            _ => unreachable!(),
+        }
+    }
+
+    /// What was refused, and the messages that came back.
+    fn refused(&self) -> (Vec<String>, Vec<String>) {
+        let (mut names, mut unsent) = (Vec::new(), Vec::new());
+        for e in &self.seen {
+            match e {
+                AgentEvent::Session {
+                    event: SessionEvent::ChoiceRefused { choice, .. },
+                    ..
+                } => names.push(choice.name.clone()),
+                AgentEvent::Session {
+                    event: SessionEvent::Unsent(m),
+                    ..
+                } => unsent.push(m.text.clone()),
+                _ => {}
+            }
+        }
+        (names, unsent)
+    }
+}
+
+fn choice(option: &str, value: &str, kind: ConfigKind, kept: bool) -> Choice {
+    Choice {
+        option: option.into(),
+        value: value.into(),
+        name: value.into(),
+        kind,
+        kept,
+    }
+}
+
+#[test]
+fn switches_and_settings_are_read_and_sent_as_they_are() {
+    let tmp = dir();
+    let script = with_options();
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    let config = h.config(&id);
+    let kinds: Vec<_> = config.iter().map(|c| (c.kind, c.switch)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (ConfigKind::Model, false),
+            (ConfigKind::Effort, false),
+            (ConfigKind::Speed, true),
+            (ConfigKind::ModelSetting, false),
+        ]
+    );
+    let fast = &config[2];
+    assert_eq!(fast.current, crate::SWITCH_OFF);
+    assert_eq!(fast.description.as_deref(), Some("Costs more."));
+    h.process
+        .set_config(&id, "fast".into(), crate::SWITCH_ON.into());
+    h.until("fast", |e| {
+        matches!(e, AgentEvent::Session { event: SessionEvent::Config(c), .. } if c[2].is_faster())
+    });
+    assert_eq!(sent(&script), ["fast=true"]);
+}
+
+#[test]
+fn a_message_waits_for_the_choices_made_before_it() {
+    let tmp = dir();
+    let script = with_options();
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = SessionId::new();
+    // Out of order, one twice, and one that is current already.
+    let choices = vec![
+        choice("context", "1m", ConfigKind::ModelSetting, false),
+        choice("effort", "high", ConfigKind::Effort, false),
+        choice("model", "big", ConfigKind::Model, false),
+    ];
+    h.process.open_after(
+        id.clone(),
+        tmp.path().to_path_buf(),
+        None,
+        0,
+        false,
+        choices,
+    );
+    h.process.set_config(&id, "context".into(), "200k".into());
+    h.process.set_config(&id, "context".into(), "1m".into());
+    h.process.prompt(&id, "hi".into());
+    assert_eq!(h.until_ended(&id), TurnOutcome::Ended);
+    assert_eq!(sent(&script), ["effort=high", "context=1m", "hi"]);
+    // Just before Send on an open session.
+    h.process.set_config(&id, "fast".into(), "true".into());
+    h.process.set_config(&id, "effort".into(), "low".into());
+    h.process.prompt(&id, "again".into());
+    assert_eq!(h.until_ended(&id), TurnOutcome::Ended);
+    let sent = sent(&script);
+    assert_eq!(sent.last().unwrap(), "again");
+    assert_eq!(sent.len(), 6);
+    let users = h.entries(&id);
+    let users = users.iter().filter(|e| matches!(e, Entry::User { .. }));
+    assert_eq!(users.count(), 2);
+}
+
+#[test]
+fn a_refused_choice_gives_the_message_back() {
+    let tmp = dir();
+    let mut script = with_options();
+    script.refuse_config = vec!["model=small".into()];
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.set_config(&id, "model".into(), "small".into());
+    h.process.prompt(&id, "hi".into());
+    assert_eq!(h.until_ended(&id), TurnOutcome::Failed);
+    assert_eq!(h.refused(), (vec!["Small".into()], vec!["hi".into()]));
+    assert_eq!(h.current(&id, "model"), "big");
+    assert_eq!(h.states[&id], SessionState::Idle);
+    assert!(h.entries(&id).is_empty());
+    // Sent again, it goes with what the agent has.
+    h.process.prompt(&id, "hi".into());
+    assert_eq!(h.until_ended(&id), TurnOutcome::Ended);
+    assert_eq!(sent(&script), ["model=small", "hi"]);
+}
+
+#[test]
+fn a_choice_the_new_model_does_not_have_is_refused() {
+    let tmp = dir();
+    let script = with_options();
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = SessionId::new();
+    let choices = vec![
+        choice("model", "small", ConfigKind::Model, false),
+        choice("effort", "high", ConfigKind::Effort, false),
+    ];
+    h.process.open_after(
+        id.clone(),
+        tmp.path().to_path_buf(),
+        None,
+        0,
+        false,
+        choices,
+    );
+    h.process.prompt(&id, "hi".into());
+    assert_eq!(h.until_ended(&id), TurnOutcome::Failed);
+    assert_eq!(h.refused(), (vec!["high".into()], vec!["hi".into()]));
+    assert_eq!(sent(&script), ["model=small"]);
+}
+
+#[test]
+fn a_session_opened_again_gets_its_options_back() {
+    let tmp = dir();
+    let mut script = with_options();
+    script.resume_forgets_config = true;
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let resume = |h: &Harness, choices| {
+        let id = SessionId::new();
+        h.process.open_after(
+            id.clone(),
+            tmp.path().to_path_buf(),
+            Some("fake-old".into()),
+            1,
+            false,
+            choices,
+        );
+        h.process.prompt(&id, "hi".into());
+        id
+    };
+    // The effort and the gone setting are not worth stopping a message for.
+    let id = resume(
+        &h,
+        vec![
+            choice("gone", "x", ConfigKind::ModelSetting, true),
+            choice("effort", "high", ConfigKind::Effort, true),
+            choice("model", "small", ConfigKind::Model, true),
+        ],
+    );
+    assert_eq!(h.until_ended(&id), TurnOutcome::Ended);
+    assert_eq!(sent(&script), ["model=small", "hi"]);
+    assert_eq!(h.current(&id, "model"), "small");
+    assert_eq!(h.refused().0, Vec::<String>::new());
+}
+
+#[test]
+fn a_session_whose_model_is_gone_does_not_send() {
+    let tmp = dir();
+    let mut script = with_options();
+    script.resume_forgets_config = true;
+    script.refuse_config = vec!["model=retired".into()];
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = SessionId::new();
+    h.process.open_after(
+        id.clone(),
+        tmp.path().to_path_buf(),
+        Some("fake-old".into()),
+        1,
+        false,
+        vec![choice("model", "retired", ConfigKind::Model, true)],
+    );
+    h.process.prompt(&id, "hi".into());
+    assert_eq!(h.until_ended(&id), TurnOutcome::Failed);
+    assert_eq!(h.refused(), (vec!["retired".into()], vec!["hi".into()]));
+    assert_eq!(sent(&script), ["model=retired"]);
+}
+
+#[test]
+fn stop_takes_back_a_message_that_waits_for_a_choice() {
+    let tmp = dir();
+    let mut script = with_options();
+    script.silent_config = true;
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.set_config(&id, "model".into(), "small".into());
+    h.process.prompt(&id, "hi".into());
+    h.process.cancel(&id);
+    assert_eq!(h.until_ended(&id), TurnOutcome::Stopped);
+    assert_eq!(h.refused(), (Vec::new(), vec!["hi".into()]));
+    assert!(h.entries(&id).is_empty());
+    assert_eq!(h.states[&id], SessionState::Idle);
+    assert!(!sent(&script).contains(&"hi".to_owned()));
+}
+
+#[test]
+fn clearing_a_session_keeps_its_options() {
+    let tmp = dir();
+    let script = with_options();
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.set_config(&id, "effort".into(), "high".into());
+    h.until("high", |e| {
+        matches!(e, AgentEvent::Session { event: SessionEvent::Config(c), .. } if c[1].current == "high")
+    });
+    h.process.clear(&id);
+    h.process.prompt(&id, "hi".into());
+    assert_eq!(h.until_ended(&id), TurnOutcome::Ended);
+    assert_eq!(h.current(&id, "effort"), "high");
+}
+
+// ---- the account (`085`) ----------------------------------------------------
+
+fn account(label: &str, email: &str, active: Option<bool>) -> crate::testing::FakeAccount {
+    crate::testing::FakeAccount {
+        label: label.into(),
+        name: Some("Ada Example".into()),
+        email: Some(email.into()),
+        organization: Some("Example Ltd".into()),
+        active,
+        ..Default::default()
+    }
+}
+
+fn with_account() -> Script {
+    let mut script = Script::new();
+    script.accounts = Some(vec![account("Max", "ada@example.com", None)]);
+    script.logins = vec![
+        ("sub".into(), "Subscription".into(), true),
+        ("key".into(), "Console".into(), false),
+    ];
+    script.logout = Some(crate::testing::FakeLogout::Leaves(Vec::new()));
+    script
+}
+
+impl Harness {
+    fn account(&mut self) -> AccountState {
+        match self.until("the account", |e| matches!(e, AgentEvent::Account(_))) {
+            AgentEvent::Account(state) => state,
+            _ => unreachable!(),
+        }
+    }
+
+    fn logins(&mut self) -> Logins {
+        match self.until("the logins", |e| matches!(e, AgentEvent::Logins(_))) {
+            AgentEvent::Logins(logins) => logins,
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn labels(state: &AccountState) -> Vec<&str> {
+    match state {
+        AccountState::LoggedIn(accounts) => accounts.iter().map(|a| a.label.as_str()).collect(),
+        state => panic!("{state:?}"),
+    }
+}
+
+#[test]
+fn the_account_is_read_at_start_and_when_asked() {
+    let script = with_account();
+    let mut h = Harness::new(script.clone());
+    let logins = h.logins();
+    assert!(logins.account && logins.logout);
+    let ways: Vec<_> = logins
+        .methods
+        .iter()
+        .map(|m| (m.id.as_str(), m.terminal_args.is_some()))
+        .collect();
+    assert_eq!(ways, [("sub", true), ("key", false)]);
+    let AccountState::LoggedIn(accounts) = h.account() else {
+        panic!("logged out");
+    };
+    assert_eq!(accounts[0].label, "Max");
+    assert_eq!(accounts[0].email.as_deref(), Some("ada@example.com"));
+    assert_eq!(accounts[0].organization.as_deref(), Some("Example Ltd"));
+    h.process.refresh_account();
+    assert_eq!(labels(&h.account()), ["Max"]);
+    let asked = |c: &&String| *c == "auth/status";
+    assert_eq!(script.calls().iter().filter(asked).count(), 2);
+}
+
+#[test]
+fn only_the_active_accounts_show() {
+    let mut script = with_account();
+    script.accounts = Some(vec![
+        account("Max", "ada@example.com", Some(false)),
+        account("Key", "ops@example.com", Some(true)),
+    ]);
+    assert_eq!(labels(&Harness::new(script).account()), ["Key"]);
+}
+
+#[test]
+fn a_state_coris_does_not_know_is_not_reported() {
+    for state in ["unknown", "not_required", "_vendor"] {
+        let mut script = with_account();
+        script.auth_state = Some(state.into());
+        assert_eq!(Harness::new(script).account(), AccountState::NotReported);
+    }
+}
+
+#[test]
+fn an_agent_without_an_account_is_not_asked() {
+    let script = Script::new();
+    let mut h = Harness::new(script.clone());
+    assert_eq!(h.logins(), Logins::default());
+    h.process.refresh_account();
+    h.open(dir().path());
+    assert!(!script.calls().iter().any(|c| c.starts_with("auth/")));
+}
+
+#[test]
+fn logging_out_and_in_reports_the_account_again() {
+    let script = with_account();
+    let mut h = Harness::new(script.clone());
+    h.account();
+    h.process.logout();
+    h.until("logged out", |e| *e == AgentEvent::LogoutEnded(Ok(())));
+    assert_eq!(h.account(), AccountState::LoggedOut);
+    h.process.authenticate("key".into());
+    h.until("logged in", |e| *e == AgentEvent::LoginEnded(Ok(())));
+    h.until("the account", |e| {
+        matches!(e, AgentEvent::Account(AccountState::LoggedIn(_)))
+    });
+    let logouts = script
+        .calls()
+        .iter()
+        .filter(|c| *c == "auth/logout")
+        .count();
+    assert_eq!(logouts, 1);
+}
+
+#[test]
+fn a_logout_that_fails_says_why_and_the_account_stays() {
+    let mut script = with_account();
+    script.logout = Some(crate::testing::FakeLogout::Fails("no network".into()));
+    let mut h = Harness::new(script);
+    h.account();
+    h.process.logout();
+    h.until("the reason", |e| {
+        *e == AgentEvent::LogoutEnded(Err("no network".into()))
+    });
+    assert_eq!(labels(&h.account()), ["Max"]);
+}
+
+#[test]
+fn the_account_is_in_no_log_and_no_debug_text() {
+    let mut script = with_account();
+    script.logout = Some(crate::testing::FakeLogout::Leaves(vec![account(
+        "Key",
+        "ops@example.com",
+        None,
+    )]));
+    let mut h = Harness::new(script);
+    h.account();
+    h.process.authenticate("key".into());
+    h.until("logged in", |e| matches!(e, AgentEvent::LoginEnded(_)));
+    h.account();
+    h.process.logout();
+    h.until("logged out", |e| matches!(e, AgentEvent::LogoutEnded(_)));
+    while labels(&h.account()) != ["Key"] {}
+    let mut text = h.process.traffic().join("\n");
+    assert!(text.contains("auth/status"));
+    text.push_str(&format!("{:?}", h.seen));
+    for word in ["ada@", "ops@", "Ada", "Example Ltd"] {
+        assert!(!text.contains(word), "{word} in {text}");
+    }
+}
+
+/// The answer to `session/load` may leave the options out: a choice made
+/// while it is on its way is not taken for one that is gone.
+#[test]
+fn a_choice_made_while_a_session_opens_reaches_an_agent_that_told_no_options() {
+    let tmp = dir();
+    let mut script = Script::new().supports_load(true, Vec::new());
+    script.models = vec![
+        ("small".into(), "Small".into()),
+        ("big".into(), "Big".into()),
+    ];
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = SessionId::new();
+    h.process
+        .open(id.clone(), tmp.path().to_path_buf(), Some("old".into()));
+    h.process.set_config(&id, "model".into(), "big".into());
+    h.turn(&id, "hello");
+    assert_eq!(sent(&script), ["model=big", "hello"]);
+}
+
+// ---- more folders than one (`085` US4)
+
+/// An agent that takes more folders and has background tasks at hand.
+fn with_folders() -> Script {
+    let mut script = with_options();
+    script.folders = true;
+    script.resume = true;
+    script
+}
+
+fn canonical(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().canonicalize().unwrap()
+}
+
+/// The folders of the open requests, as `resume:<name>,<name>`.
+fn told(script: &Script) -> Vec<(String, Vec<PathBuf>)> {
+    script
+        .calls()
+        .iter()
+        .filter_map(|c| c.strip_prefix("folders:")?.split_once(':'))
+        .map(|(request, paths)| {
+            let paths = paths.split(',').filter(|p| !p.is_empty());
+            (request.to_owned(), paths.map(PathBuf::from).collect())
+        })
+        .collect()
+}
+
+impl Harness {
+    fn until_folders(&mut self, id: &SessionId) -> Vec<PathBuf> {
+        let event = self.until("folders", |e| {
+            matches!(e, AgentEvent::Session { session, event: SessionEvent::Folders(_) } if session == id)
+        });
+        match event {
+            AgentEvent::Session {
+                event: SessionEvent::Folders(folders),
+                ..
+            } => folders,
+            _ => unreachable!(),
+        }
+    }
+
+    fn until_waiting(&mut self, id: &SessionId, want: Option<Vec<PathBuf>>) {
+        self.until("folders waiting", |e| {
+            matches!(e, AgentEvent::Session { session, event: SessionEvent::FoldersWaiting(w) } if session == id && *w == want)
+        });
+    }
+}
+
+#[test]
+fn every_open_request_says_the_folders() {
+    let (tmp, web) = (dir(), dir());
+    let folders = vec![canonical(&web)];
+    let mut script = with_folders();
+    script.fork = true;
+    script.close = true;
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = SessionId::new();
+    h.process
+        .set_folders(&id, folders.clone(), FolderChange::WhenQuiet);
+    h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+    h.until_state(&id, SessionState::Idle);
+    let fork = SessionId::new();
+    h.process
+        .fork(&id, fork.clone(), "c".into(), tmp.path().to_path_buf());
+    h.until_state(&fork, SessionState::Idle);
+    h.process.clear(&id);
+    h.until_state(&id, SessionState::Idle);
+    let again = SessionId::new();
+    h.process
+        .set_folders(&again, folders.clone(), FolderChange::WhenQuiet);
+    h.process.open(
+        again.clone(),
+        tmp.path().to_path_buf(),
+        Some("fake-1".into()),
+    );
+    h.until_state(&again, SessionState::Idle);
+    let told = told(&script);
+    let requests: Vec<&str> = told.iter().map(|(r, _)| r.as_str()).collect();
+    assert_eq!(requests, ["new", "fork", "new", "load"]);
+    assert!(told.iter().all(|(_, f)| *f == folders), "{told:?}");
+}
+
+#[test]
+fn an_agent_with_one_folder_is_not_told_of_more() {
+    let (tmp, web) = (dir(), dir());
+    let mut script = with_folders();
+    script.folders = false;
+    script.refuse_folders = vec![crate::folders::name(&canonical(&web))];
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = SessionId::new();
+    h.process
+        .set_folders(&id, vec![canonical(&web)], FolderChange::WhenQuiet);
+    h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+    h.until_state(&id, SessionState::Idle);
+}
+
+#[test]
+fn an_added_folder_is_reached_and_a_third_or_a_link_out_is_not() {
+    // Version 2 has no files of the client.
+    if over_v2() {
+        return;
+    }
+    let (tmp, web, third) = (dir(), dir(), dir());
+    std::fs::write(web.path().join("a.txt"), "in web").unwrap();
+    std::fs::write(third.path().join("secret"), "no").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(third.path().join("secret"), web.path().join("link")).unwrap();
+    let read = |path: PathBuf| Step::Read {
+        path,
+        line: None,
+        limit: None,
+    };
+    let mut script = with_folders().on_prompt(
+        "files",
+        vec![
+            read(web.path().join("a.txt")),
+            read(third.path().join("secret")),
+            read(web.path().join("link")),
+            Step::Write {
+                path: web.path().join("new.txt"),
+                text: "hello".into(),
+            },
+        ],
+    );
+    script.prompts.rotate_right(1);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = SessionId::new();
+    h.process
+        .set_folders(&id, vec![canonical(&web)], FolderChange::WhenQuiet);
+    h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+    h.until_state(&id, SessionState::Idle);
+    h.process.prompt(&id, "files".into());
+    answer_files(&mut h, None, false);
+    let text = h.agent_text(&id).concat();
+    assert!(text.contains("read: in web"), "{text}");
+    assert!(!text.contains("read: no"), "{text}");
+    assert_eq!(text.matches("read error").count(), 2, "{text}");
+    let new = web.path().join("new.txt");
+    assert_eq!(std::fs::read_to_string(new).unwrap(), "hello");
+    assert!(h.seen.iter().any(|e| matches!(e,
+        AgentEvent::Session { event: SessionEvent::FileChanged { path, .. }, .. }
+            if *path == canonical(&web).join("new.txt"))));
+}
+
+#[test]
+fn a_folder_is_added_between_two_turns_with_the_options_kept() {
+    let (tmp, web) = (dir(), dir());
+    let folders = vec![canonical(&web)];
+    let mut script = with_folders().on_prompt("long", vec![Step::WaitFor("on".into())]);
+    script.prompts.rotate_right(1);
+    script.resume_forgets_config = true;
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.set_config(&id, "model".into(), "small".into());
+    h.process.prompt(&id, "long".into());
+    h.until_state(&id, SessionState::Running);
+    h.process
+        .set_folders(&id, folders.clone(), FolderChange::WhenQuiet);
+    h.until_waiting(&id, Some(folders.clone()));
+    assert_eq!(told(&script).len(), 1, "nothing before the turn is over");
+    script.release("on");
+    h.until_ended(&id);
+    // Sent as the next queued message is: right after the turn.
+    h.process.prompt(&id, "next".into());
+    assert_eq!(h.until_folders(&id), folders);
+    h.until_waiting(&id, None);
+    h.until_ended(&id);
+    assert_eq!(told(&script)[1], ("resume".to_owned(), folders));
+    // The model is set again before the next message goes out.
+    assert_eq!(
+        sent(&script),
+        ["model=small", "long", "model=small", "next"]
+    );
+    // The conversation is kept, and no message was sent for it.
+    let users = h.entries(&id);
+    let users = users.iter().filter(|e| matches!(e, Entry::User { .. }));
+    assert_eq!(users.count(), 2);
+}
+
+#[test]
+fn a_waiting_change_is_taken_back() {
+    let (tmp, web) = (dir(), dir());
+    let mut script = with_folders().on_prompt("long", vec![Step::WaitFor("on".into())]);
+    script.prompts.rotate_right(1);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "long".into());
+    h.until_state(&id, SessionState::Running);
+    h.process
+        .set_folders(&id, vec![canonical(&web)], FolderChange::WhenQuiet);
+    h.until_waiting(&id, Some(vec![canonical(&web)]));
+    h.process.keep_folders(&id);
+    h.until_waiting(&id, None);
+    script.release("on");
+    h.until_ended(&id);
+    h.turn(&id, "next");
+    assert_eq!(told(&script).len(), 1);
+}
+
+#[test]
+fn background_work_is_waited_for_unless_told_otherwise() {
+    // Version 1 reports none.
+    if !over_v2() {
+        return;
+    }
+    let (tmp, web) = (dir(), dir());
+    let folders = vec![canonical(&web)];
+    let mut script = leaves_running().after_prompt(vec![
+        Step::WaitFor("end".into()),
+        Step::task_exit("t1", Some(0)),
+        Step::background(&[]),
+    ]);
+    (script.folders, script.resume) = (true, true);
+    let start = |script: &Script| {
+        let mut h = Harness::new(script.clone());
+        h.ready();
+        let id = h.open(tmp.path());
+        h.turn(&id, "go");
+        h.until_tasks(&id, "a task", |l| l.running_count() == 1);
+        h.process
+            .set_folders(&id, vec![canonical(&web)], FolderChange::WhenQuiet);
+        h.until_waiting(&id, Some(vec![canonical(&web)]));
+        (h, id)
+    };
+    let (mut h, id) = start(&script);
+    assert_eq!(told(&script).len(), 1);
+    script.release("end");
+    assert_eq!(h.until_folders(&id), folders);
+    assert_eq!(h.tasks[&id].running_count(), 0);
+    drop(h);
+
+    // "Add Now" ends it.
+    let mut script = leaves_running();
+    (script.folders, script.resume) = (true, true);
+    let (mut h, id) = start(&script);
+    h.process
+        .set_folders(&id, folders.clone(), FolderChange::Now);
+    assert_eq!(h.until_folders(&id), folders);
+    let ended = h.tasks[&id].of_call("t1").unwrap().state;
+    assert!(matches!(ended, crate::TaskState::Stopped(_)), "{ended:?}");
+}
+
+#[test]
+fn a_folder_the_agent_refuses_leaves_the_old_ones_and_a_line() {
+    let (tmp, web, docs) = (dir(), dir(), dir());
+    let mut script = with_folders();
+    script.refuse_folders = vec![crate::folders::name(&canonical(&docs))];
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = SessionId::new();
+    h.process
+        .set_folders(&id, vec![canonical(&web)], FolderChange::WhenQuiet);
+    h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+    h.until_state(&id, SessionState::Idle);
+    h.process.set_folders(
+        &id,
+        vec![canonical(&web), canonical(&docs)],
+        FolderChange::WhenQuiet,
+    );
+    assert_eq!(h.until_folders(&id), [canonical(&web)]);
+    h.until_state(&id, SessionState::Idle);
+    let name = crate::folders::name(&canonical(&docs));
+    let line = h.entries(&id).into_iter().find_map(|e| match e {
+        Entry::Notice(Notice::Folders(text)) => Some(text),
+        _ => None,
+    });
+    let line = line.expect("a line");
+    assert!(
+        line.starts_with(&format!("{name} is not added: ")),
+        "{line}"
+    );
+    h.turn(&id, "go on");
+}
+
+#[test]
+fn an_untrusted_folder_is_refused_at_once_and_told_after_the_turn() {
+    // Version 2 has no files of the client.
+    if over_v2() {
+        return;
+    }
+    let (tmp, web) = (dir(), dir());
+    std::fs::write(web.path().join("a.txt"), "in web").unwrap();
+    let mut script = with_folders().on_prompt(
+        "long",
+        vec![
+            Step::WaitFor("on".into()),
+            Step::Read {
+                path: web.path().join("a.txt"),
+                line: None,
+                limit: None,
+            },
+        ],
+    );
+    script.prompts.rotate_right(1);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = SessionId::new();
+    h.process
+        .set_folders(&id, vec![canonical(&web)], FolderChange::WhenQuiet);
+    h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+    h.until_state(&id, SessionState::Idle);
+    h.process.prompt(&id, "long".into());
+    h.until_state(&id, SessionState::Running);
+    h.process
+        .set_folders(&id, Vec::new(), FolderChange::Untrusted);
+    // Cancel does not bring it back.
+    h.process.keep_folders(&id);
+    h.until_waiting(&id, Some(Vec::new()));
+    script.release("on");
+    assert_eq!(h.until_folders(&id), Vec::<PathBuf>::new());
+    let text = h.agent_text(&id).concat();
+    assert!(
+        text.contains("read error") && !text.contains("in web"),
+        "{text}"
+    );
+    assert_eq!(told(&script).last().unwrap().1, Vec::<PathBuf>::new());
 }

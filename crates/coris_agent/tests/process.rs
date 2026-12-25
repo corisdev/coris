@@ -207,6 +207,7 @@ fn a_crash_mid_turn_disconnects_and_the_next_process_continues() {
         Some(agent_id),
         1,
         false,
+        Vec::new(),
     );
     until(&mut events, state_is(&id, SessionState::Idle));
     process.prompt(&id, "again".into());
