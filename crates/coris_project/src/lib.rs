@@ -6,9 +6,10 @@
 //! [`create_entry`]; [`rename_entry`], [`trash_entry`] and [`reveal`] serve
 //! the Explorer's context menu. Nothing here runs anything from the folder
 //! on its own: the processes started are the system's file manager, by
-//! [`reveal`], and a worktree's setup commands, by [`worktree_setup`], each
-//! on the user's request (setup only once the user trusted the folder and
-//! approved its commands).
+//! [`reveal`], a worktree's setup commands, by [`worktree_setup`], and the
+//! project's own formatter, by [`formatter`], each on the user's request
+//! (setup only once the user trusted the folder and approved its commands, a
+//! formatter only once they trusted the folder and agreed to it).
 
 pub mod change;
 mod create;
@@ -17,6 +18,7 @@ pub mod doc;
 pub mod edit;
 mod entries;
 pub mod files;
+pub mod formatter;
 mod ignore_rules;
 pub mod indent;
 pub mod listing;

@@ -11,7 +11,7 @@ use crate::session_writer::{SessionRows, SessionWriter};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -138,6 +138,12 @@ CREATE TABLE IF NOT EXISTS session_task (
 CREATE TABLE IF NOT EXISTS agent_options (
   agent_id TEXT PRIMARY KEY,
   json     TEXT NOT NULL
+);
+-- Version 16: per folder, the user's answer about the project's own
+-- formatter (086 research R9). Forgotten with the folder's trust.
+CREATE TABLE IF NOT EXISTS project_formatter (
+  folder TEXT PRIMARY KEY,
+  json   TEXT NOT NULL
 );
 ";
 
@@ -567,9 +573,45 @@ impl StateStore {
                 params![path],
             )?;
         } else {
-            self.conn
-                .execute("DELETE FROM trusted_folder WHERE path = ?1", params![path])?;
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute("DELETE FROM trusted_folder WHERE path = ?1", params![path])?;
+            // What the user agreed to run there goes with the trust, also in
+            // the folders below that had it from this one.
+            let answered: Vec<String> = tx
+                .prepare("SELECT folder FROM project_formatter")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            for folder in answered {
+                if !self.is_trusted(Path::new(&folder))? {
+                    tx.execute(
+                        "DELETE FROM project_formatter WHERE folder = ?1",
+                        params![folder],
+                    )?;
+                }
+            }
+            tx.commit()?;
         }
+        Ok(())
+    }
+
+    /// The user's answer about the project's formatter in `folder` (`086`);
+    /// the JSON is opaque here.
+    pub fn project_formatter(&self, folder: &Path) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT json FROM project_formatter WHERE folder = ?1",
+                params![canonical(folder).to_str()?],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    pub fn save_project_formatter(&self, folder: &Path, json: &str) -> Result<(), StateError> {
+        self.conn.execute(
+            "INSERT INTO project_formatter (folder, json) VALUES (?1, ?2)
+             ON CONFLICT(folder) DO UPDATE SET json = excluded.json",
+            params![canonical(folder).to_string_lossy(), json],
+        )?;
         Ok(())
     }
 
@@ -943,7 +985,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 15);
+        assert_eq!(version, 16);
         for table in [
             "recent",
             "layout",
@@ -1300,6 +1342,51 @@ mod tests {
         drop(store);
         let store = StateStore::open(dir.path()).unwrap();
         assert_eq!(store.agent_options(), [("codex".into(), "[2]".into())]);
+    }
+
+    #[test]
+    fn a_version_15_database_gains_the_project_formatter() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch("PRAGMA user_version = 15;").unwrap();
+        }
+        let web = dir.path().join("web");
+        std::fs::create_dir(&web).unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        assert_eq!(store.project_formatter(&web), None);
+        store.save_project_formatter(&web, "1").unwrap();
+        store
+            .save_project_formatter(&web.join("..").join("web"), "2")
+            .unwrap();
+        drop(store);
+        let store = StateStore::open(dir.path()).unwrap();
+        assert_eq!(store.project_formatter(&web).as_deref(), Some("2"));
+        assert_eq!(store.project_formatter(dir.path()), None);
+    }
+
+    /// `086` FR-007: with the trust of the folder, or of one above it.
+    #[test]
+    fn taking_trust_away_forgets_the_project_formatter() {
+        let dir = tempfile::tempdir().unwrap();
+        let [web, admin, api] = ["web", "web/admin", "api"].map(|d| dir.path().join(d));
+        for d in [&admin, &api] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let store = StateStore::in_memory();
+        store.set_trusted(&web, true).unwrap();
+        store.set_trusted(&api, true).unwrap();
+        for folder in [&web, &admin, &api] {
+            store.save_project_formatter(folder, "1").unwrap();
+        }
+        store.set_trusted(&web, false).unwrap();
+        assert_eq!(store.project_formatter(&web), None);
+        assert_eq!(store.project_formatter(&admin), None);
+        assert!(store.project_formatter(&api).is_some());
+        // Still trusted through the folder above it: nothing is forgotten.
+        store.set_trusted(dir.path(), true).unwrap();
+        store.set_trusted(&api, false).unwrap();
+        assert!(store.project_formatter(&api).is_some());
     }
 
     #[test]

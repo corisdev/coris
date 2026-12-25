@@ -65,6 +65,9 @@ saphyr = "0.4.1"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
+# What a project's formatter changed in a text (`086`), only inside
+# `coris_project::formatter` (already in the lock file through gpui-kit).
+similar = "2.7"
 # The Explorer's Delete moves entries to the system Trash, only inside
 # `coris_project`: NSFileManager on macOS, the freedesktop Trash on Linux.
 trash = "5.4"

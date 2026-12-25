@@ -181,15 +181,20 @@ impl Stopper {
     pub fn stop(&self) {
         if let Ok(mut child) = self.0.lock() {
             // The whole group: what the shell started holds the output open.
-            #[cfg(unix)]
-            {
-                use nix::sys::signal::{Signal, killpg};
-                use nix::unistd::Pid;
-                let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
-            }
-            let _ = child.kill();
+            kill_group(&mut child);
         }
     }
+}
+
+/// Ends a child that leads its own process group, with all of the group.
+pub(crate) fn kill_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{Signal, killpg};
+        use nix::unistd::Pid;
+        let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
+    }
+    let _ = child.kill();
 }
 
 impl CommandRun {
