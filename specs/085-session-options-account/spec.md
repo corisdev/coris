@@ -42,6 +42,7 @@ Choices made while writing this spec; each can still be changed before the plan.
 - Q: Is the last choice remembered for the next draft? → A: No. A new draft starts at the agent's default, as its own terminal does.
 - Q: Which options show? → A: Those the agent puts in the protocol's categories for speed and for the model's settings, by category and not by name, so that another agent's options work without a change. Coris does not guess what an option of another category means.
 - Q: Is Log Out safe to offer? → A: It logs out the agent for the whole computer, the user's terminal too. The dialog says so, and nothing in Coris presses it for the user.
+- Q: What did planning change? → A: A list of two values is not drawn as a switch, a change of folders waits for background tasks, and attempts take no added folders (research R5, R10, R12).
 - Q: Do added folders loosen anything? → A: They widen where the agent may work, so only the user adds one, it must be trusted, and the rules of Permissions stay the same.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -57,7 +58,7 @@ The developer opens a new session, picks Claude Code, picks a cheaper model and 
 **Acceptance Scenarios**:
 
 1. **Given** a chat draft in a trusted folder, **When** its agent has answered, **Then** the composer shows the model and effort where "Default model" was, and a click opens the model menu of a running session, with the agent's models, effort and options.
-2. **Given** the agent has not answered yet, **When** the draft shows, **Then** the button reads "Reading models…" if no list is known, else it shows the last known list. The message can be written and sent.
+2. **Given** the agent has not answered yet, **When** the draft shows, **Then** the button reads "Reading models…" if no list is known, else it shows the last known list. The message can be written and sent. In a folder that is not trusted the agent does not start, and a line over the composer says so with "Trust Folder…"; once the user confirms, the agent starts and its models and skills show.
 3. **Given** a model picked in the draft, **When** the agent offers other efforts or options for it, **Then** the menu shows those of the picked model.
 4. **Given** choices in the draft, **When** the user sends the first message, **Then** the new session takes them before the message goes out, and its composer shows them.
 5. **Given** the agent refuses one, **When** the message would go out, **Then** it does not: a line reads "Claude Code did not take Fable 5.2. Your message was not sent." with "Choose a Model" and "Send with Default", and the text and attachments are still there.
@@ -78,7 +79,7 @@ The developer turns on Fast mode for one session from the same menu, and sees th
 **Acceptance Scenarios**:
 
 1. **Given** a session or a draft whose agent offers options for speed or for the model's settings, **When** the model menu opens, **Then** each has a row under Effort, with the agent's name and description for it.
-2. **Given** an option, **When** it is on or off, **Then** it is a switch; with three or four values a row of choices; with more a menu.
+2. **Given** an option, **When** it is on or off, **Then** it is a switch; a list of two to four values is a row of choices; a longer one a menu.
 3. **Given** the user changes one, **When** the agent takes it, **Then** the menu stays open and shows it. When the agent refuses, it goes back and a line says why.
 4. **Given** a speed that is not the slowest, **When** the composer shows, **Then** the model button has a rocket, with the option's name and value in its tooltip.
 5. **Given** the agent says why an option is not possible, **When** the menu opens, **Then** its text shows in the row. The switch can still be pressed.
@@ -121,7 +122,7 @@ A change in the API needs one in the web client. The developer lets the session 
 1. **Given** a draft, **When** the user opens the folder picker, **Then** "Also work in" lists the other folders of the workspace with a check each, and "Another Folder…". The picker reads "api +1", and the line under the composer names the added ones.
 2. **Given** a running session, **When** the user picks "Add folder…" in the composer's "+", **Then** a list of the session's folders opens, with "Add Folder…" and a × on each added one.
 3. **Given** a folder that is not trusted, **When** the user adds it, **Then** Coris asks "Trust web?" and says that hooks and skills in it may run. Cancel adds nothing.
-4. **Given** a turn that goes on, **When** a folder is added or removed, **Then** it happens after the turn, with a line that says so and Cancel. The conversation is kept and no message is sent.
+4. **Given** a turn that goes on, **When** a folder is added or removed, **Then** it happens after the turn, with a line that says so and Cancel. The conversation is kept and no message is sent. While background tasks of the session run it waits for them too; "Add Now" asks first and names what ends.
 5. **Given** an added folder, **When** the agent edits a file in it, **Then** the rules of Permissions hold as in the session's own folder, the change shows in the chat and in Review diff with the folder's name, and it can be kept or rejected.
 6. **Given** a session in a worktree, **When** a folder is added, **Then** the list says "Edits in web go straight into that folder, not into a worktree. Checkpoints do not cover it."
 7. **Given** a saved session with added folders, **When** it is opened again, **Then** it has them again, except those no longer trusted or no longer there, which a line names.
@@ -148,6 +149,7 @@ The developer types `/logout` out of habit and is shown Coris's own control.
 - **A known list that is out of date**: when the agent answers, the list is replaced; a chosen model that is gone goes back to the default and the button says so before anything is sent.
 - **The agent cannot start, or needs a login**: the draft shows it as today; the model button keeps the last known list.
 - **Attempts (`066`)**: the choice counts for every attempt with the first attempt's agent; other agents use their default, and the line under the composer says so.
+- **Attempts and added folders**: with more than one attempt "Also work in" is disabled, with "Attempts work in their own worktrees only": they would all write into the same folder at once.
 - **Fork, side chat, clear**: they start with the options and folders of their session, as far as the agent takes them.
 - **A queued message**: a change of model or option made meanwhile counts for it, as today.
 - **An option that vanishes while its menu is open**: the row goes; nothing is sent.
@@ -238,7 +240,7 @@ The developer types `/logout` out of habit and is shown Coris's own control.
 
 ## Assumptions
 
-- Seen on 2026-12-25 with the adapters of Claude Code (0.119.2) and Codex (2.18.0): both report models, efforts and a speed option, and take more folders; Claude Code reports Ultracode as an option of the model's settings; both can log out. The versions Coris starts by default are older (0.117.1 and 2.14.1); the plan checks what those offer, and whether to raise them.
-- The protocol has a request for the account's state and one for logging out; the plan checks that both protocol versions Coris speaks have them, and what Codex reports.
-- That an open conversation takes a changed list of folders when it is opened again was read in the protocol, not tried. The plan tries it with both agents first; if one does not, adding is offered for it only in the draft.
+- Seen on 2026-12-25 with the adapters of Claude Code (0.119.2) and Codex (2.18.0): both report models, efforts and a speed option, and take more folders; Claude Code reports Ultracode as an option of the model's settings; both can log out. The versions Coris starts by default (0.117.1 and 2.14.1) offer all that is needed and stay (research R1).
+- Both protocol versions have a request for the account's state and one for logging out; Codex reports a name and an address (research R7).
+- That an open conversation takes a changed list of folders when it is opened again was tried with both agents on 2026-12-25: the conversation was kept (research R10). An agent that cannot reopen a conversation gets more folders only in the draft.
 - User Stories 1 and 2 ship together and are useful alone; 3 and 4 can follow in either order.
