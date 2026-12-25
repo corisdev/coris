@@ -1103,8 +1103,9 @@ mod tests {
         use crate::scrollbars::tests::{bounds, drag_scrolls};
         let o = open_proj(cx, |proj| {
             branches_repo(proj);
+            // All at one commit: the newest come first, then by name.
             for i in 0..20 {
-                git(proj, &["branch", &format!("many-{i:02}")]);
+                git(proj, &["branch", &format!("many-{i:02}"), "topic"]);
             }
         });
         click(cx, o.window, "right-tab-Changes");

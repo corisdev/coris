@@ -2052,11 +2052,18 @@ mod tests {
         with(cx, o.window, |w, cx| {
             host.update(cx, |s, cx| s.focus(w, cx))
         });
+        let first = code(cx, &o);
         keys(cx, &o, "alt-f12");
-        wait(cx, "the third question", |_| {
-            script.recorder.with(DEFINITION).len() == 3
+        // The first panel stays until the answer is here.
+        wait(cx, "the second panel", |cx| {
+            cx.update(|cx| {
+                let shell = o.shell.read(cx);
+                let code = shell.peek_of(shell.center).and_then(|p| p.code());
+                code.is_some_and(|c| c.state != first)
+            })
         });
         wait_code(cx, &o);
+        assert_eq!(script.recorder.with(DEFINITION).len(), 3);
         assert_eq!(cx.update(|cx| o.shell.read(cx).peeks.len()), 2);
         with(cx, o.window, |w, cx| {
             host.update(cx, |s, cx| s.focus(w, cx))
