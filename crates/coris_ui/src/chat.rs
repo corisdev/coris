@@ -2579,10 +2579,99 @@ pub(crate) fn markdown_style(view: TextView, mono: &SharedString) -> TextView {
             .table(table)
             .table_head(head)
             .table_cell(cell)
-            .code_block(gpui_kit::StyleRefinement::default().font_features(theme::ligatures())),
+            .code_block(
+                gpui_kit::StyleRefinement::default()
+                    .font_features(theme::ligatures())
+                    // Keeps the text clear of the language and Copy.
+                    .pt(size(theme::CODE_BLOCK_TOP))
+                    // `code_block_corner` ends where the block does.
+                    .overflow_hidden(),
+            ),
     )
     .inline_code_style(crate::widgets::markdown_inline_code(mono.clone()))
+    .code_block_actions(|block, window, cx| {
+        code_block_corner(block.lang(), block.code(), window, cx)
+    })
     .selectable(true)
+}
+
+/// The top right corner of a code block: its language, and Copy instead while
+/// the pointer is over the block. The text view has no hover group of its own
+/// for a block, so this one reaches left and down from the corner over all of
+/// it, and the block clips the rest.
+fn code_block_corner(
+    lang: Option<SharedString>,
+    code: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    const GROUP: &str = "code-block";
+    let copied = window.use_keyed_state("code-copied", cx, |_, _| false);
+    let (icon, tip) = if *copied.read(cx) {
+        (Codicon::Check, "Copied")
+    } else {
+        (Codicon::Copy, "Copy")
+    };
+    div()
+        .group(GROUP)
+        .absolute()
+        // The text view puts the corner 8 px inside the block.
+        .top(px(-8.))
+        .right(px(-8.))
+        .size(px(100_000.))
+        .children(lang.filter(|lang| !lang.is_empty()).map(|lang| {
+            div()
+                .absolute()
+                .top(size(theme::SPACE_7))
+                .right(size(theme::SPACE_12))
+                .font_family(cx.global::<Fonts>().ui.clone())
+                .text_size(theme::text(theme::TEXT_XS))
+                .line_height(theme::line(theme::SPACE_16, theme::TEXT_XS))
+                .text_color(color(theme::MUTED))
+                .group_hover(GROUP, |s| s.invisible())
+                .child(lang)
+        }))
+        .child(
+            div()
+                .id("code-copy")
+                .aria_label(tip)
+                .absolute()
+                .top(size(theme::SPACE_4))
+                .right(size(theme::SPACE_4))
+                .size(size(theme::TOOLBAR_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(size(theme::RADIUS_ICON_BUTTON))
+                .cursor_pointer()
+                .invisible()
+                .group_hover(GROUP, |s| s.visible())
+                .hover(|b| b.bg(color(theme::ELEVATED)))
+                .child(codicon(icon, theme::ICON_SIZE_SMALL, theme::MUTED))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code.to_string()));
+                    copied.update(cx, |copied, cx| {
+                        *copied = true;
+                        cx.notify();
+                    });
+                    let copied = copied.downgrade();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(theme::COPY_CHECK_MS))
+                            .await;
+                        copied
+                            .update(cx, |copied, cx| {
+                                *copied = false;
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .detach();
+                })
+                .test_support(),
+        )
 }
 
 fn entry_element(

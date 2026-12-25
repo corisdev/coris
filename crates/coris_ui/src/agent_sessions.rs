@@ -10713,6 +10713,60 @@ pub(crate) mod window_tests {
         assert_eq!(text.as_deref(), Some("one"));
     }
 
+    /// `027`: Copy shows on the code block under the pointer only, and takes
+    /// its code without the fence.
+    #[gpui_kit::test]
+    fn a_code_block_under_the_pointer_can_be_copied(cx: &mut TestAppContext) {
+        let reply = "Run it:\n\n```sh\ncargo test\ncargo fmt\n```\n\nThen:\n\n```\nplain\n```\n";
+        let script = Script::new().on_prompt("*", vec![Step::say("m", &[reply])]);
+        let o = open_with(cx, script, "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        send(cx, &o, &id, "how");
+        turn_done(cx, &o, &id);
+        let shown = |cx: &mut TestAppContext| {
+            with(cx, o.window, |w, _| {
+                let all = w.find_all("code-copy");
+                all.iter().map(|b| b.visible()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(shown(cx), [false, false]);
+        // Over the code itself, far from the button.
+        let over = |cx: &mut TestAppContext, block: usize| {
+            let button = with(cx, o.window, |w, _| w.find_all("code-copy")[block].bounds());
+            let at = button.bottom_left() + gpui_kit::point(gpui_kit::px(-200.), gpui_kit::px(8.));
+            let mut mouse = gpui_kit::VisualTestContext::from_window(o.window.into(), cx);
+            mouse.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+            cx.run_until_parked();
+        };
+        over(cx, 0);
+        assert_eq!(shown(cx), [true, false]);
+        over(cx, 1);
+        assert_eq!(shown(cx), [false, true]);
+
+        let first = with(cx, o.window, |w, _| {
+            let path = w.find_all("code-copy")[0].path().to_vec();
+            path[path.len() - 3].clone()
+        });
+        over(cx, 0);
+        let block = first.clone();
+        with(cx, o.window, |w, cx| w.within(block).click("code-copy", cx));
+        cx.run_until_parked();
+        let text = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(text.as_deref(), Some("cargo test\ncargo fmt"));
+        let name = |cx: &mut TestAppContext| {
+            let block = first.clone();
+            with(cx, o.window, |w, _| {
+                w.within(block).find("code-copy").label().map(str::to_owned)
+            })
+        };
+        assert_eq!(name(cx).as_deref(), Some("Copied"));
+        cx.executor()
+            .advance_clock(Duration::from_millis(crate::theme::COPY_CHECK_MS));
+        cx.run_until_parked();
+        assert_eq!(name(cx).as_deref(), Some("Copy"));
+    }
+
     #[gpui_kit::test]
     fn there_is_no_edit_without_a_fork_cursor(cx: &mut TestAppContext) {
         let o = open_with(cx, slow(), "", |_| {});

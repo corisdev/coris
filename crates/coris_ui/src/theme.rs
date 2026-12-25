@@ -622,6 +622,8 @@ pub const SELECTION_BUTTON_HEIGHT: f32 = 24.;
 /// The session row's right-click menu (`037`).
 pub const SESSION_MENU_WIDTH: f32 = 200.;
 pub const TOOLBAR_BUTTON: f32 = 24.;
+/// The space over the text of a code block, for its language and Copy.
+pub const CODE_BLOCK_TOP: f32 = 30.;
 pub const QUEUE_ROW_HEIGHT: Dense = Dense(26., 22.);
 pub const COMPOSER_MIN_ROWS: usize = 2;
 /// The side chat panel (`SideChat.dc.html` card 1): its width and the
