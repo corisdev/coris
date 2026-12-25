@@ -8,9 +8,9 @@
 
 **Input**: User description: "Format on Save as in VS Code: Coris finds out by itself whether a project uses Prettier, Biome or oxfmt, asks once, and then formats each file on save with it"
 
-**Design reference**: `shoaldev/shoal-design` @ `5e78eed`, folder `coris/`
+**Design reference**: `shoaldev/shoal-design` @ `9e0c034`, folder `coris/`
 
-**Screens**: `screens/CodeEdits.dc.html` ("Saved without formatting"), `screens/SettingsGeneral.dc.html` and `screens/SettingsGeneralWorkspace.dc.html` ("Format on save"). The question and the "Project formatter" row are not drawn yet; they are to be drawn before the plan.
+**Screens**: `screens/ProjectFormatter.dc.html` (every state of this feature), `screens/SettingsGeneral.dc.html` and `screens/SettingsGeneralWorkspace.dc.html` ("Format on save", "Project formatter"), `screens/CodeEdits.dc.html` (the text under "Format on save")
 
 **Depends on**: `075-lsp-code-edits` (Format on save, Format Document, Save without Formatting), `015-settings-permissions` (trust).
 
@@ -42,7 +42,7 @@ Agreed with the user:
 Choices made while writing this spec; each can still be changed before the plan.
 
 - Q: What shows that a project uses a formatter? → A: Its configuration (FR-001), not only that it is installed: a package can bring one along that the project does not use.
-- Q: And when a folder has configuration for two? → A: The question lists both and the user picks. Biome is often used for lint only, next to Prettier, so Coris cannot tell.
+- Q: And when there is configuration for two in the same place? → A: The question lists both and the user picks. Biome is often used for lint only, next to Prettier, so Coris cannot tell.
 - Q: Where is the answer kept? → A: In Coris's own database beside the folder's trust, never in a settings file, so that a repository cannot give it (constitution III; as in `082`).
 - Q: Does the answer last, unlike the switch of language servers? → A: Yes. A formatter runs only when the user saves or formats, never because a folder was opened.
 - Q: What if the user has "Format on save" off in Settings and says yes here? → A: The project's formatter runs. The setting then speaks only for files it does not format.
@@ -60,11 +60,11 @@ The developer opens a web project that uses Prettier, edits a file and saves. Co
 **Acceptance Scenarios**:
 
 1. **Given** a trusted folder with a formatter's configuration and no answer yet, **When** the user saves a file the formatter is for, **Then** the file is saved at once as it would be today, and a message asks "Format with Prettier on save?" with "Format on Save" and "Not in This Project".
-2. **Given** the question, **When** it shows, **Then** it names the folder and says: "Runs the Prettier installed in this project. Its configuration and plugins are code from the repository."
+2. **Given** the question, **When** it shows, **Then** it stays until answered or closed, names the folder and says: "Runs the Prettier installed in this project. Its configuration and plugins are code from the repository."
 3. **Given** "Format on Save", **When** the user picks it, **Then** the file just saved is formatted and saved again, unless it was edited since, and later saves in the folder are formatted without a question.
 4. **Given** "Not in This Project", **When** the user picks it, **Then** Coris does not ask again for this folder, and saving works as today.
 5. **Given** the question closed without an answer, **When** the user goes on, **Then** nothing runs, and it is asked again only after the folder is opened the next time.
-6. **Given** a folder with configuration for two formatters, **When** the question shows, **Then** it reads "Format on save?" and has a button for each, and "Not in This Project".
+6. **Given** configuration for two formatters in the same place, **When** the question shows, **Then** it reads "Format on save?" and has a button for each, and "Not in This Project".
 7. **Given** a folder without such configuration, **When** the user saves, **Then** nothing is asked and saving works as today.
 
 ---
@@ -98,7 +98,7 @@ The developer said no months ago, and the team has since agreed on Prettier.
 
 **Acceptance Scenarios**:
 
-1. **Given** Settings › General at a folder's scope, **When** the page shows, **Then** under "Format on save" a row "Project formatter" shows Off or the formatter in use, and offers Off and those found in the folder.
+1. **Given** Settings › General at a folder's scope, **When** the page shows, **Then** under "Format on save" a row "Project formatter" shows Off or the formatters in use, and offers Off and those found in the folder. Of two in the same place one can be on; in different packages, both. At the User and Workspace scopes the row is not there.
 2. **Given** a folder without a formatter's configuration, **When** the page shows, **Then** the row reads "None found" and is disabled.
 3. **Given** a folder that is not trusted, **When** the user picks a formatter there, **Then** the question of trust comes first; without trust it stays off.
 4. **Given** a formatter picked there, **When** nothing was answered before, **Then** this is the answer, and the question does not come.
@@ -123,7 +123,7 @@ The developer formats a file without saving it and gets the same result as on sa
 
 - **A folder that is not trusted**: no question and no formatter. Once trusted, the question comes with the next save.
 - **Trust taken away**: the answer is forgotten and nothing runs. Trusted again, Coris asks again.
-- **Another formatter's configuration appears later**, from a pull or an agent: a yes counts only for the formatters it named. For another one Coris asks, and until then the old one is used for the files it was used for.
+- **Another formatter's configuration appears later**, from a pull or an agent: a yes counts only for the formatters it named. For another one Coris asks, naming the new configuration, with "Use Biome" and "Keep As It Is"; until then, and after "Keep As It Is", the old one is used for the files it was used for. "Keep As It Is" is remembered.
 - **The chosen formatter's configuration is removed**: nothing runs, and saving works as today. The answer is kept in case it comes back with another branch.
 - **Several packages in one folder**: for each file the nearest configuration counts, from the file's folder up to the workspace folder. Each formatter runs only where its own configuration is nearest, once the user agreed to it. With two in the same place, the one picked runs.
 - **The program is in a parent folder**, as in a workspace of packages: the nearest one counts, from the file up to the workspace folder and no further.
@@ -177,14 +177,8 @@ The developer formats a file without saving it and gets the same result as on sa
 ### Key Entities
 
 - **Formatter**: Prettier, Biome or oxfmt; the configuration that shows it, and its program in the project.
-- **Answer**: a folder, and either no or the formatters the user agreed to, with the one picked where two meet. Kept beside the folder's trust.
+- **Answer**: a folder, and either no or the formatters the user agreed to and those they declined, with the one picked where two meet. Kept beside the folder's trust.
 - **Run**: one file's text, the formatter, and its outcome: formatted, unchanged, ignored, not handled, or failed with a reason.
-
-## Deviations from the design
-
-| Where | Design | This spec | Why |
-|---|---|---|---|
-| `SettingsGeneral`, text under "Format on save" | "By the language server; not when auto save writes the file" | "By the project's formatter or the language server; not when auto save writes the file" | There are two now |
 
 ## Success Criteria *(mandatory)*
 

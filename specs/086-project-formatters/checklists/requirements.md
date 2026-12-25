@@ -33,5 +33,5 @@
 
 - `node_modules`, tool versions and the quality gates (SC-001) appear on purpose: they are what the user's project holds, what was tried, and the repository's spec convention.
 - The first three points under Clarifications were agreed with the user. The others were chosen by the author of the spec; review them before `/speckit-plan`.
-- Open before the plan: the question and the "Project formatter" row are not drawn in `../shoal-design/coris`.
+- The screens are drawn: `coris/screens/ProjectFormatter.dc.html` of `../shoal-design`, commit `9e0c034`.
 - Open in the plan: how Biome is asked about ignored files (FR-011).
