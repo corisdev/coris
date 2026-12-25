@@ -30,6 +30,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - Q: What does "Choose a font…" open? → A: a list of the installed fonts in the menu itself, with a search field. Not the system's font picker, which Linux does not have.
 - Q: What is the default chat width? → A: 960 px, as built (`037`); the choices are 640, 760, 960 and Full width.
 - Q: How do the font sizes here go with those of the General page (`007`)? → A: `editor.font_size`, `terminal.font_size` and `chat.font_size` win where a layer sets them; where none does, they follow this page.
+- Q: What if the default font itself is not installed? Coris ships no font. → A: with no font chosen there is no warning: the chip names the font in use, "System UI" or "System monospace". Only a font named in the settings file is marked "Not installed".
 
 ## What is built
 
@@ -119,8 +120,11 @@ The choices are saved for the user and every part of the window follows them at 
 ### Edge Cases
 
 - A chosen font that is not installed: the setting is kept and the window uses the default font. The chip still names the chosen font, with a `warning` icon and the tooltip "Berkeley Mono is not installed. Using JetBrains Mono."; the menu shows it ticked, disabled, with "Not installed".
+- No font is chosen and the default one is not installed: the window uses the system's font, the chip reads "System UI" (or "System monospace" for code) without a warning, and the menu shows that row ticked and leaves the default out.
+- A font named in the settings is not installed, and the default one is not either: as for a chosen font that is not installed, and the tooltip names the system's font: "Berkeley Mono is not installed. Using System monospace."
 - A size already at 11 or 18: − or + does nothing.
 - A settings file with a size out of range: it is clamped to 11–18 when read. The sizes of the General page keep their own range, 8–32.
+- A density, chat width or reduce motion that is not one of the choices: the default is used, and the other settings still apply.
 - A workspace or folder layer that sets appearance values by hand: they are ignored; appearance belongs to the user only.
 
 ## Requirements *(mandatory)*
@@ -136,7 +140,7 @@ The choices are saved for the user and every part of the window follows them at 
 **The page**
 
 - **FR-001**: Appearance MUST open from the Settings navigation and show THEME, CODE COLORS, FONTS, LAYOUT and PREVIEW as in `SettingsAppearance.dc.html`, with only the User scope. FONTS and LAYOUT follow with User Story 2; until then they are not shown.
-- **FR-002**: One theme MUST be selected at a time over the cards and chips together; the preview MUST follow the theme, the three switches, both font sizes, ligatures and density.
+- **FR-002**: One theme MUST be selected at a time over the cards and chips together; the preview MUST follow the theme, the three switches, both fonts and their sizes, ligatures and density.
 - **FR-003**: Font sizes MUST stay between 11 and 18.
 - **FR-004**: The font, chat width and reduce motion chips MUST open their menus as in `Menus.dc.html` (User Story 2, scenarios 6 to 10). Fonts MUST be chosen inside Coris, the same way on macOS and Linux.
 - **FR-005**: Colors, sizes and fonts MUST come from `crates/coris_ui/src/theme.rs` and the theme in use; a swatch draws its theme's own colours, from `themes.rs`.
@@ -158,10 +162,10 @@ The choices are saved for the user and every part of the window follows them at 
 | Rows of lists: agents, problems, timeline, queue | 26 | 22 |
 | Rows of a tool card | 32 | 26 |
 | Git Graph rows | 28 | 24 |
-| Terminal tabs, pane headers | 30 | 26 |
+| Terminal tabs; headers of the two panes of a split | 30 | 26 |
 | Title of the right sidebar; its icon bar | 35; 36 | 30; 30 |
 | Tree rows of the right sidebar | 22 | 22 |
-| Title bar, status bar, menus, settings | as built | the same |
+| Title bar, status bar, menus, settings; headers of a subagent's pane, the merge editor and a side-by-side diff | as built | the same |
 
 ## Out of scope
 
@@ -184,7 +188,7 @@ Light themes and themes other than the 18 (Clarifications); changing single colo
 
 - **SC-001**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
 - **SC-002**: At 1440×900 the theme swatches are 48 high, font rows 44, and the preview 380 wide, matching `SettingsAppearance.dc.html` within 1 px.
-- **SC-003**: Window tests show the preview following each theme, size, ligature and density change, and sizes stopping at 11 and 18.
+- **SC-003**: Window tests show the preview following each theme, font, size, ligature and density change, and sizes stopping at 11 and 18.
 - **SC-004**: A change applies to the whole window within one frame of being made, and survives a restart.
 
 ## Assumptions
