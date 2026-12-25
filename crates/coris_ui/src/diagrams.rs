@@ -354,6 +354,15 @@ fn spawn(job: Job, cx: &App) -> oneshot::Receiver<Answer> {
 /// Text to pixels, on a thread of its own.
 fn work(job: Job) -> Answer {
     let renderer = job.renderer.clone();
+    // The first text loads the system's fonts, which on a slow machine takes
+    // longer than a drawing may: before its time starts.
+    let any = SvgTextFont {
+        family: &job.look.ui_font,
+        size: job.look.text_size as f32,
+        weight: "normal",
+        style: "normal",
+    };
+    renderer.measure_text_width("a", &any).ok();
     let measure: Measure = Arc::new(move |run: &TextRun| {
         let font = SvgTextFont {
             family: run.font,
