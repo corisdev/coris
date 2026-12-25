@@ -29,19 +29,22 @@ use crate::diagrams;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 
-/// Characters on a line of a plan, for counting wrapped lines: the widest
-/// card's text width over half the font size, as for a long message.
-const COLUMNS: usize = ((theme::CHAT_MAX_WIDTH
-    - 2. * (theme::SPACE_24 + theme::SPACE_14 + theme::SPACE_12))
-    / (theme::TEXT_MESSAGE / 2.)) as usize;
+/// Characters on a line of a plan at `font`, for counting wrapped lines: the
+/// widest card's text width over half the font size, as for a long message.
+fn columns(font: f32) -> usize {
+    let room = 2. * (theme::SPACE_24 + theme::SPACE_14 + theme::SPACE_12);
+    ((theme::chat_width_px() - room) / (font / 2.)) as usize
+}
 
-/// A plan split into its parts, worked out once per text.
+/// A plan split into its parts, worked out once per text and
+/// [`columns`].
 pub(crate) struct ReadPlan {
     pub text: String,
     /// Where the text without its title starts.
     body: usize,
     /// The parts of the body.
     pub parts: Vec<Part>,
+    columns: usize,
     /// The lines it takes, about.
     lines: usize,
     /// The end of what a cut card draws, in the body.
@@ -49,14 +52,15 @@ pub(crate) struct ReadPlan {
 }
 
 impl ReadPlan {
-    pub fn new(plan: &PlanReview) -> Self {
+    fn new(plan: &PlanReview, columns: usize) -> Self {
         let body = plan.body();
         let parts = plan::parts(body);
         Self {
             text: plan.text.clone(),
             body: plan.text.len() - body.len(),
-            lines: plan::drawn_lines(&parts, COLUMNS),
-            head: plan::head(body, &parts, COLUMNS, theme::PLAN_CUT_LINES).len(),
+            lines: plan::drawn_lines(&parts, columns),
+            head: plan::head(body, &parts, columns, theme::PLAN_CUT_LINES).len(),
+            columns,
             parts,
         }
     }
@@ -85,20 +89,22 @@ pub struct PlanViews {
 }
 
 impl PlanViews {
-    pub(crate) fn read(&self, plan: &PlanReview) -> Rc<ReadPlan> {
+    /// `plan` as drawn with messages at `font`.
+    pub(crate) fn read(&self, plan: &PlanReview, font: f32) -> Rc<ReadPlan> {
+        let columns = columns(font);
         let mut read = self.read.borrow_mut();
         match read.get(&plan.at) {
-            Some(found) if found.text == plan.text => found.clone(),
+            Some(found) if found.columns == columns && found.text == plan.text => found.clone(),
             _ => {
-                let new = Rc::new(ReadPlan::new(plan));
+                let new = Rc::new(ReadPlan::new(plan, columns));
                 read.insert(plan.at, new.clone());
                 new
             }
         }
     }
 
-    fn compare(&self, old: &PlanReview, new: &PlanReview) -> Marks {
-        let (a, b) = (self.read(old), self.read(new));
+    fn compare(&self, old: &PlanReview, new: &PlanReview, font: f32) -> Marks {
+        let (a, b) = (self.read(old, font), self.read(new, font));
         self.marks
             .borrow_mut()
             .entry((old.at, new.at))
@@ -122,8 +128,9 @@ pub(crate) struct CardState {
 }
 
 impl CardState {
-    /// The card of entry `ix`; `None` when it is not a plan.
-    pub fn of(s: &SessionView, ix: usize) -> Option<Self> {
+    /// The card of entry `ix`, with messages at `font`; `None` when it is not
+    /// a plan.
+    pub fn of(s: &SessionView, ix: usize, font: f32) -> Option<Self> {
         let entries = s.conversation.entries();
         let Entry::PlanReview(plan) = entries.get(ix)? else {
             return None;
@@ -134,14 +141,16 @@ impl CardState {
             .and_then(|r| r.previous)
             .filter(|_| plan.state() == PlanState::Waiting)
             .and_then(|i| match &entries[i] {
-                Entry::PlanReview(old) => Some((s.plans.read(old), s.plans.compare(old, plan))),
+                Entry::PlanReview(old) => {
+                    Some((s.plans.read(old, font), s.plans.compare(old, plan, font)))
+                }
                 _ => None,
             });
         let change_line = compared
             .as_ref()
             .and_then(|(_, marks)| plan::change_line(marks, number - 1));
         Some(Self {
-            read: s.plans.read(plan),
+            read: s.plans.read(plan, font),
             number,
             changes: compared
                 .filter(|_| change_line.is_some() && s.plans.changes.contains(&plan.at)),

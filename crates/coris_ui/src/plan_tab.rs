@@ -125,13 +125,13 @@ impl Shell {
         let id = match open {
             Some(id) => id,
             None => {
-                let Some((title, waits, read)) =
-                    self.agents.read(cx).session(session).and_then(|s| {
-                        let (_, p) = s.conversation.plan_at(plan)?;
-                        let waits = p.state() == PlanState::Waiting;
-                        Some((p.title(), waits, s.plans.read(p)))
-                    })
-                else {
+                let agents = self.agents.read(cx);
+                let font = agents.chat_font_size;
+                let Some((title, waits, read)) = agents.session(session).and_then(|s| {
+                    let (_, p) = s.conversation.plan_at(plan)?;
+                    let waits = p.state() == PlanState::Waiting;
+                    Some((p.title(), waits, s.plans.read(p, font)))
+                }) else {
                     return;
                 };
                 let id = PlanTabId(self.next_plan_tab);
@@ -190,7 +190,9 @@ impl Shell {
                                 let previous = round.and_then(|r| r.previous);
                                 previous.is_some() && previous == shown.map(|(ix, _)| ix)
                             })
-                            .map(|(_, p)| (p.at, p.title(), s.plans.read(p)));
+                            .map(|(_, p)| {
+                                (p.at, p.title(), s.plans.read(p, agents.chat_font_size))
+                            });
                         (false, waits, next)
                     }
                 }

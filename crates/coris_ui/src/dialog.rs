@@ -3722,6 +3722,31 @@ mod tests {
         assert!(!present(cx, window, "dialog-confirm"));
     }
 
+    /// `016` US3.7: with less motion a dialog and a toast are where they stay
+    /// in their first frame, and a closed dialog is gone in the next.
+    #[gpui_kit::test]
+    fn nothing_slides_with_less_motion(cx: &mut TestAppContext) {
+        let window = window(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, action) = counter();
+        with(cx, window, |w, cx| {
+            destructive(sample_destructive(action, None), w, cx);
+            crate::toast::show(crate::toast::Toast::error("Push failed"), w, cx);
+        });
+        let places = |cx: &mut TestAppContext| {
+            with(cx, window, |w, _| {
+                ["dialog", "toasts"].map(|id| w.find(id).bounds())
+            })
+        };
+        let first = places(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(places(cx), first);
+        with(cx, window, |w, cx| w.click("dialog-cancel", cx));
+        assert!(!present(cx, window, "dialog"));
+    }
+
     #[gpui_kit::test]
     fn focus_returns_to_where_it_was(cx: &mut TestAppContext) {
         let window = window(cx);

@@ -19,6 +19,7 @@ use crate::agent_sessions::window_tests::{
 };
 use crate::files::tests::Opened;
 use crate::git_panel::tests::{click, label, present, with};
+use crate::theme;
 
 const PLAN: &str = "# Partial refunds\n\nSteps\n\n1. Add an amount\n2. Check the amount against what is left to refund\n3. Call the payment provider in a new module\n";
 const PLAN_2: &str = "# Partial refunds\n\nSteps\n\n1. Add an amount\n2. Check the amount against the rest; answer 422 above what is left\n";
@@ -159,6 +160,86 @@ fn a_plan_is_one_card_with_its_title_and_text(cx: &mut TestAppContext) {
     click(cx, o.window, &format!("plan-copy-{ix}"));
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref().map(str::trim), Some(PLAN.trim()));
+}
+
+/// `016` R17: the chat follows its width, documents do not.
+#[gpui_kit::test]
+fn the_chat_column_has_the_chosen_width(cx: &mut TestAppContext) {
+    let o = open_with(cx, script(), "", |proj| {
+        crate::files::tests::write(proj, "README.md", "# Title\n");
+    });
+    cx.simulate_window_resize(
+        o.window.into(),
+        gpui_kit::size(gpui_kit::px(1600.), gpui_kit::px(1000.)),
+    );
+    let id = start(cx, &o, "go");
+    let ix = wait_plan(cx, &o, &id);
+    let plan = format!("plan-{ix}");
+    let width = |cx: &mut TestAppContext, name: &str| {
+        let name = name.to_owned();
+        with(cx, o.window, |w, _| {
+            w.find(name).bounds().size.width.as_f32()
+        })
+    };
+    let choose = |cx: &mut TestAppContext, value: serde_json::Value| {
+        set(cx, &o, "appearance.chat_width", value)
+    };
+    let sides = 2. * theme::SPACE_24;
+    let room = width(cx, "chat-view");
+    assert!(room > theme::CHAT_MAX_WIDTH, "{room}");
+    for (value, column) in [
+        (serde_json::json!(960), 960.),
+        (serde_json::json!(640), 640.),
+        (serde_json::json!("full"), room),
+    ] {
+        choose(cx, value.clone());
+        assert_eq!(width(cx, "composer"), column, "{value}");
+        // The timeline is beside the card.
+        let card = width(cx, &plan);
+        let inner = column - sides;
+        assert!(card <= inner && card > inner - 40., "{value}: {card}");
+    }
+    choose(cx, serde_json::json!(640));
+    click(cx, o.window, &format!("plan-open-{ix}"));
+    let part = width(cx, "plan-part-0");
+    assert!(part > 640., "the plan tab: {part}");
+    choose(cx, serde_json::json!("full"));
+    assert_eq!(width(cx, "plan-part-0"), part);
+    click(cx, o.window, "files-row-proj-README.md");
+    for value in [serde_json::json!(640), serde_json::json!("full")] {
+        choose(cx, value);
+        assert_eq!(width(cx, "markdown-column"), theme::CHAT_MAX_WIDTH);
+    }
+}
+
+/// `016` R17: where long texts are cut follows the column and the text.
+#[gpui_kit::test]
+fn wrapped_lines_are_counted_for_the_width_and_the_text(cx: &mut TestAppContext) {
+    // One paragraph: about 120 characters fit on a line at 960 and 14.
+    let words = "word ".repeat(440);
+    let plan = format!("# Long plan\n\n{}\n", words.trim());
+    let (o, _, ix) = asked(cx, Script::new().on_prompt("go", vec![ask("p1", &plan)]));
+    let all = format!("plan-all-{ix}");
+    let lines =
+        |cx: &mut TestAppContext| present(cx, o.window, &all).then(|| label(cx, o.window, &all));
+    let first = lines(cx);
+    set(cx, &o, "appearance.chat_width", 640.into());
+    let narrow = lines(cx);
+    assert_ne!(narrow, first);
+    set(cx, &o, "appearance.chat_width", "full".into());
+    assert_eq!(lines(cx), first, "the full width counts as 960");
+    set(cx, &o, "chat.font_size", 21.into());
+    assert_ne!(lines(cx), first);
+}
+
+/// Writes a setting of the user's, as the page does.
+fn set(cx: &mut TestAppContext, o: &Opened, key: &str, value: serde_json::Value) {
+    crate::edit_commands::tests::act(cx, o, |s, _, cx| {
+        s.settings
+            .write(coris_settings::Scope::User, key, value)
+            .unwrap();
+        s.apply_settings_change(cx);
+    });
 }
 
 #[gpui_kit::test]

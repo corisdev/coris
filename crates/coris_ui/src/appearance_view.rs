@@ -1395,6 +1395,100 @@ pub(crate) mod tests {
         assert_eq!(with(cx, o.window, |_, _| theme::ligatures()), off);
     }
 
+    /// `016` US3.6: a test has no system to ask, which counts as off.
+    #[gpui_kit::test]
+    fn reduce_motion_is_put_in_use(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |p| write(p, "a.rs", ""));
+        let reduced = |cx: &mut TestAppContext| cx.update(|cx| cx.reduce_motion());
+        assert!(!reduced(cx));
+        for (choice, wanted) in [
+            ("on", true),
+            ("system", false),
+            ("on", true),
+            ("off", false),
+        ] {
+            look(cx, &o, serde_json::json!({ "reduce_motion": choice }));
+            assert_eq!(reduced(cx), wanted, "{choice}");
+        }
+    }
+
+    /// The heights of a row of the sessions and of the right icon bar, and of
+    /// a line of the file in front.
+    fn drawn(cx: &mut TestAppContext, o: &Opened) -> [f32; 3] {
+        let editors = cx.update(|cx| o.shell.read(cx).editors.clone());
+        let [row, bar] = ["session-group-0", "right-icon-bar"]
+            .map(|id| bounds(cx, o.window, id).size.height.as_f32());
+        let line = cx.update(|cx| {
+            let id = o.shell.read(cx).active_doc().unwrap();
+            let state = editors.read(cx).doc(id).unwrap().state.clone();
+            state.read(cx).line_height().unwrap().as_f32()
+        });
+        [row, bar, line]
+    }
+
+    /// The independent test of `016` US3, then the same file read by a new
+    /// window.
+    #[gpui_kit::test]
+    fn compact_and_a_code_size_apply_everywhere_and_stay(cx: &mut TestAppContext) {
+        let o = open_page(cx);
+        click(cx, o.window, "appearance-density-1");
+        click(cx, o.window, "appearance-code-size-increase");
+        click(cx, o.window, "appearance-code-size-increase");
+        assert_eq!(
+            saved(&o),
+            serde_json::json!({ "density": "compact", "code_font_size": 15 })
+        );
+        crate::edit_commands::tests::open(cx, &o, "a.rs");
+        // A line is one and a half times the text.
+        assert_eq!(drawn(cx, &o), [22., 30., (15.0_f32 * 1.5).round()]);
+        crate::terminals::tests::open_terminal(cx, o.window);
+        let pane = crate::terminals::tests::pane(cx, &o);
+        with(cx, o.window, |_, _| ());
+        let cell = cx.update(|cx| pane.read(cx).terminal.size().cell_height);
+        assert!(cell > theme::LINE_HEIGHT_CODE as u16, "{cell}");
+
+        // As after a restart: nothing is in use but what the file says.
+        cx.update(|cx| crate::apply_theme(&Default::default(), cx));
+        let again = second(cx, &o);
+        crate::edit_commands::tests::open(cx, &again, "a.rs");
+        assert_eq!(drawn(cx, &again), [22., 30., (15.0_f32 * 1.5).round()]);
+    }
+
+    /// Another window over the same folder and the same settings.
+    fn second(cx: &mut TestAppContext, o: &Opened) -> Opened {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("proj"), "a.rs", "fn main() {}\n");
+        let (window, shell) = crate::tests::open_second(
+            cx,
+            &o.shell,
+            coris_workspace::Workspace::single(dir.path().join("proj")),
+            &o.dir.path().join("user"),
+        );
+        Opened { window, shell, dir }
+    }
+
+    /// SC-004: both windows are drawn with a change in the first frame after
+    /// it; and a change of the file by hand applies.
+    #[gpui_kit::test]
+    fn every_window_follows_in_its_next_frame(cx: &mut TestAppContext) {
+        let first = open_page(cx);
+        let other = second(cx, &first);
+        let row = |cx: &mut TestAppContext, o: &Opened| heights(cx, o, &["session-group-0"])[0];
+        assert_eq!([row(cx, &first), row(cx, &other)], [26.; 2]);
+        // No task runs between the click and the frames.
+        with(cx, first.window, |w, cx| {
+            w.click("appearance-density-1", cx)
+        });
+        assert_eq!([row(cx, &first), row(cx, &other)], [22.; 2]);
+        cx.run_until_parked();
+
+        look(cx, &first, serde_json::json!({ "interface_font_size": 18 }));
+        assert_eq!([row(cx, &first), row(cx, &other)], [26.; 2]);
+        assert_eq!(label(cx, first.window, "appearance-ui-size"), "18");
+        let text = cx.update(|cx| cx.theme().font_size);
+        assert_eq!(text, px(18.));
+    }
+
     #[gpui_kit::test]
     fn the_preview_is_as_wide_as_in_the_design(cx: &mut TestAppContext) {
         let o = open_page(cx);

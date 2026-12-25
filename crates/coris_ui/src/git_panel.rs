@@ -2137,7 +2137,7 @@ impl GitPanel {
             .relative()
             .child(self.render_header(ix, cx))
             .when(block.running.is_some(), |header| {
-                header.child(crate::widgets::progress_bar("repo-progress"))
+                header.child(crate::widgets::progress_bar("repo-progress", cx))
             });
         let mut out = div().flex().flex_col().child(header);
         // As in VS Code, an open block always has its commit field; the
@@ -3775,6 +3775,29 @@ pub(crate) mod tests {
         assert!(present(cx, window, "repo-progress"));
         cx.run_until_parked();
         assert!(!present(cx, window, "repo-progress"));
+    }
+
+    /// `016` US3.7: the bar is still over the whole width with less motion.
+    #[gpui_kit::test]
+    fn the_progress_bar_stands_still_with_less_motion(cx: &mut TestAppContext) {
+        let (window, _) = open_repo(cx, "x", status(branch(None), vec![]));
+        for reduced in [true, false] {
+            cx.update(|cx| cx.set_reduce_motion(reduced));
+            with(cx, window, |w, cx| w.click("git-refresh", cx));
+            let (all, bar) = with(cx, window, |w, _| {
+                let [all, bar] = ["repo-progress", "progress-bar"].map(|id| w.find(id).bounds());
+                (all, bar)
+            });
+            let share = bar.size.width / all.size.width;
+            if reduced {
+                assert_eq!(bar, all);
+            } else {
+                assert!((share - 0.3).abs() < 0.01, "{share}");
+                assert!(bar.left() < all.left(), "it comes in from the left");
+            }
+            cx.run_until_parked();
+            assert!(!present(cx, window, "repo-progress"));
+        }
     }
 
     /// `039`: with no change, the button publishes a branch with no

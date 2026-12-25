@@ -1125,14 +1125,21 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scope = &self.general.scope;
-        // Where the value comes from, for a layered key at a wider scope.
+        // A text size follows Appearance until a layer sets it (`016`).
+        let follows = |key: &str| key.ends_with(".font_size");
+        // Where the value comes from, for a layered key at a wider scope and
+        // for a text size at any.
         let origin = spec
             .key
-            .filter(|key| *scope != GeneralScope::User && !is_user_only(key))
+            .filter(|key| match scope {
+                GeneralScope::User => follows(key),
+                _ => !is_user_only(key),
+            })
             .map(|key| (key, self.settings.origin(scope.scope(), key)));
         let here = origin.is_some_and(|(_, o)| o == Some(scope.layer()));
-        let from = origin.filter(|_| !here).map(|(_, o)| match o {
+        let from = origin.filter(|_| !here).map(|(key, o)| match o {
             Some(SettingsScope::Workspace) => "From Workspace",
+            None if follows(key) => "From Appearance",
             _ => "From User",
         });
         let (here, from) = spec.marks.unwrap_or((here, from));
@@ -2114,6 +2121,55 @@ pub(crate) mod tests {
         assert!(text.contains("\"font_size\": 15"), "{text}");
         assert!(!text.contains("terminal"), "{text}");
         assert!(present(cx, o.window, "general-dot-editor-font"));
+    }
+
+    /// `016` US3.8: a text size follows Appearance until it is set here.
+    #[gpui_kit::test]
+    fn a_text_size_follows_appearance_until_it_is_set(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        let sizes = |cx: &mut TestAppContext| {
+            ["editor-font", "terminal-font", "chat-font"]
+                .map(|id| label(cx, o.window, &format!("general-{id}")))
+        };
+        let appearance = |cx: &mut TestAppContext, key: &str, px: u16| {
+            crate::edit_commands::tests::act(cx, &o, |s, _, cx| {
+                s.settings.write(Scope::User, key, px.into()).unwrap();
+                s.apply_settings_change(cx);
+            })
+        };
+        for id in ["editor-font", "terminal-font", "chat-font"] {
+            let from = format!("general-from-{id}");
+            assert_eq!(label(cx, o.window, &from), "From Appearance");
+            assert!(!present(cx, o.window, &format!("general-dot-{id}")));
+            assert!(!present(cx, o.window, &format!("general-reset-{id}")));
+        }
+        assert!(
+            !present(cx, o.window, "general-from-wrap"),
+            "other settings are the user's own here"
+        );
+        click(cx, o.window, "general-editor-font-increase");
+        assert_eq!(sizes(cx), ["14", "13", "14"]);
+        assert!(!present(cx, o.window, "general-from-editor-font"));
+        assert!(present(cx, o.window, "general-dot-editor-font"));
+        appearance(cx, "appearance.code_font_size", 16);
+        appearance(cx, "appearance.interface_font_size", 15);
+        assert_eq!(sizes(cx), ["14", "16", "16"], "the one set here stays");
+
+        click(cx, o.window, "general-scope-folder-0");
+        let from =
+            |cx: &mut TestAppContext, id: &str| label(cx, o.window, &format!("general-from-{id}"));
+        assert_eq!(from(cx, "editor-font"), "From User");
+        assert_eq!(from(cx, "chat-font"), "From Appearance");
+        click(cx, o.window, "general-scope-user");
+
+        click(cx, o.window, "general-reset-editor-font");
+        assert_eq!(sizes(cx), ["16", "16", "16"]);
+        assert_eq!(from(cx, "editor-font"), "From Appearance");
+        assert!(!present(cx, o.window, "general-dot-editor-font"));
+        assert!(!read(&user_file(&o)).contains("\"editor\": {\n    \"font_size\""));
+        appearance(cx, "appearance.code_font_size", 12);
+        assert_eq!(sizes(cx), ["12", "12", "16"]);
     }
 
     #[gpui_kit::test]

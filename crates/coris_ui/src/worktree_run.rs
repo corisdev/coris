@@ -994,7 +994,7 @@ pub(crate) fn setup_card(
     div()
         .id("setup-card")
         .w_full()
-        .max_w(size(theme::CHAT_MAX_WIDTH))
+        .max_w(theme::chat_width())
         .px(size(theme::SPACE_24))
         .pb(size(theme::SPACE_8))
         .child(
@@ -1379,7 +1379,7 @@ pub(crate) fn reopen_banner(id: &SessionId, branch: &str, cx: &mut Context<Shell
     div()
         .id("worktree-gone")
         .w_full()
-        .max_w(size(theme::CHAT_MAX_WIDTH))
+        .max_w(theme::chat_width())
         .px(size(theme::SPACE_24))
         .pb(size(theme::SPACE_8))
         .flex()

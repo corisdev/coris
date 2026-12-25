@@ -1916,9 +1916,10 @@ fn sample_plan(
                     "Keep it in orders.rs, one function is enough.",
                 ),
             ] {
-                let read = s
-                    .plans
-                    .read(s.conversation.newest_plan().expect("a plan").1);
+                let read = s.plans.read(
+                    s.conversation.newest_plan().expect("a plan").1,
+                    theme::TEXT_MESSAGE,
+                );
                 let part = read.parts.iter().position(|p| p.source.contains(quote));
                 s.plan_comments
                     .add(plan, part.expect("a step"), quote.into(), text);

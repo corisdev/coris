@@ -373,6 +373,7 @@ fn apply_theme(appearance: &coris_settings::AppearanceSettings, cx: &mut App) {
     themes::set(appearance.theme);
     themes::set_metrics(themes::Metrics::of(appearance));
     Theme::change(ThemeMode::Dark, None, cx);
+    widgets::use_motion(appearance.reduce_motion, cx);
     let fonts = Fonts::of(appearance, cx);
     cx.set_global(fonts.clone());
     Theme::update(cx, |t| {
@@ -908,6 +909,8 @@ impl Shell {
                 // while this one was behind.
                 this.refresh_trust(window, cx);
                 command_link::refresh(cx);
+                // macOS does not tell when its choice changes (`016`).
+                gpui_kit::base::apply_system_reduce_motion(cx);
                 // The menus are this window's now (`036` FR-010).
                 this.sync_menus(window, cx);
                 // Changes made outside while the window was in the background.

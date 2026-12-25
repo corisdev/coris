@@ -25,8 +25,8 @@ chosen fonts, and is drawn again when they change.
 ## R9. Heights: a type for what has two
 
 **Decision.** `Dense(f32, f32)` in `theme.rs`, comfortable and compact. The constants of the spec's table
-change from `f32` to `Dense`, and `theme::height(token)` gives the one in use, never less than the larger of
-the two font sizes plus 8. Fixed boxes of one line that are the same in both densities (chips, menu rows,
+change from `f32` to `Dense`, and `theme::height(token)` gives the one in use, never less than 26/18 of
+the larger font size: 26 at 18, and 22 still holds 15, as the independent test of User Story 3 asks. Fixed boxes of one line that are the same in both densities (chips, menu rows,
 tree rows, status bar, buttons) go through `theme::room(height, token)`: the height, or the text shown plus 8.
 A box the design gives less than 8 to spare (a badge, a key cap) keeps the room it has, or it would grow at 13.
 

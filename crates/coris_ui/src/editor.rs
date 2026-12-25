@@ -2713,6 +2713,7 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         .text_color(color(theme::FOREGROUND))
         .child(
             div()
+                .id("markdown-column")
                 .w_full()
                 .max_w(size(theme::CHAT_MAX_WIDTH))
                 .mx_auto()
@@ -2753,7 +2754,8 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
                             None => ImageSource::from(|_: &mut Window, _: &mut App| None),
                         }
                     }),
-                ),
+                )
+                .test_support(),
         )
         .test_support()
         .into_any_element()

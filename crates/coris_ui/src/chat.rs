@@ -1415,7 +1415,7 @@ fn chat_view(
                 _ => None,
             };
             Some(Item {
-                plan: crate::plan_card::CardState::of(s, ix),
+                plan: crate::plan_card::CardState::of(s, ix, font),
                 plan_menu: asked.is_some() && s.plans.menu == asked,
                 actions,
                 task,
@@ -1488,7 +1488,7 @@ fn chat_view(
                     .child(
                         div()
                             .w_full()
-                            .max_w(size(theme::CHAT_MAX_WIDTH))
+                            .max_w(theme::chat_width())
                             .px(size(theme::SPACE_24))
                             .child(inner),
                     )
@@ -1647,7 +1647,7 @@ fn chat_view(
             this.child(
                 div()
                     .w_full()
-                    .max_w(size(theme::CHAT_MAX_WIDTH))
+                    .max_w(theme::chat_width())
                     .pt(size(theme::SPACE_16))
                     .px(size(theme::SPACE_24))
                     .flex()
@@ -2285,7 +2285,7 @@ fn status_line(
     let line = div()
         .id("chat-status")
         .w_full()
-        .max_w(size(theme::CHAT_MAX_WIDTH))
+        .max_w(theme::chat_width())
         .px(size(theme::SPACE_24))
         .pt(size(theme::SPACE_6))
         .pb(size(theme::SPACE_8))
@@ -2417,7 +2417,7 @@ fn notice_box(id: &'static str, border: u32) -> Stateful<Div> {
     div()
         .id(id)
         .w_full()
-        .max_w(size(theme::CHAT_MAX_WIDTH))
+        .max_w(theme::chat_width())
         .px(size(theme::SPACE_24))
         .pb(size(theme::SPACE_8))
         .child(div())
@@ -2622,7 +2622,14 @@ fn entry_element(
                             .mb(size(theme::SPACE_6))
                             .test_support()
                         }))
-                        .child(user_text(ix, &message.text, item.expanded, shell, sid))
+                        .child(user_text(
+                            ix,
+                            &message.text,
+                            font,
+                            item.expanded,
+                            shell,
+                            sid,
+                        ))
                         .test_support(),
                 )
                 .children(tools)
@@ -2913,6 +2920,7 @@ fn entry_element(
 fn user_text(
     ix: usize,
     text: &str,
+    font: f32,
     expanded: bool,
     shell: &WeakEntity<Shell>,
     sid: &SessionId,
@@ -2923,11 +2931,10 @@ fn user_text(
     // Characters on a line of the bubble, for counting wrapped lines: its
     // widest text width (85% of the widest column, less its padding) over
     // half the font size, a fair average for Inter.
-    const COLUMNS: usize = (((theme::CHAT_MAX_WIDTH - 2. * theme::SPACE_24)
-        * theme::USER_BUBBLE_MAX_SHARE
+    let columns = ((theme::chat_width_px() - 2. * theme::SPACE_24) * theme::USER_BUBBLE_MAX_SHARE
         - 2. * theme::SPACE_14)
-        / (theme::TEXT_MESSAGE / 2.)) as usize;
-    let Some(folded) = coris_agent::collapse(text, COLUMNS) else {
+        / (font / 2.);
+    let Some(folded) = coris_agent::collapse(text, columns as usize) else {
         return div()
             .child(selectable("user-text", text.to_owned()))
             .into_any_element();

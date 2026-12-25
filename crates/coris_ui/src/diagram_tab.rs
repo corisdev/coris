@@ -125,7 +125,9 @@ impl Shell {
         // The texts of a plan start after its title, some at one of its parts.
         let plan = |session: &SessionId, at: u64, part: usize| {
             let s = agents.session(session)?;
-            let read = s.plans.read(s.conversation.plan_at(at)?.1);
+            let read = s
+                .plans
+                .read(s.conversation.plan_at(at)?.1, agents.chat_font_size);
             let text = self.origin_text(&plan_origin(session, at), cx)?;
             let from = text.len() - read.body().len();
             let part = read.parts.get(part).map_or(0, |p| p.range.start);

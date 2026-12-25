@@ -288,6 +288,8 @@ pub const TREE_ICON_SIZE: f32 = 16.;
 /// The indent guides and the dot on a folder holding changes.
 pub const INDENT_GUIDE: u32 = 0x323842;
 pub const CHANGE_DOT_OPACITY: f32 = 0.7;
+/// A progress bar that does not move (`016`).
+pub const PROGRESS_STILL_OPACITY: f32 = 0.4;
 /// A search match line: where its text starts.
 pub const SEARCH_LINE_INSET: f32 = 48.;
 /// The change list: where a file row's name starts, and the status letter's column.
@@ -570,10 +572,10 @@ fn larger() -> f32 {
 pub struct Dense(f32, f32);
 
 /// The height of `token` in the density in use, or more when the text needs
-/// it.
+/// it: 26 at 18, as in the design, and in proportion below.
 pub fn height(token: Dense) -> Pixels {
     let chosen = if metrics().compact { token.1 } else { token.0 };
-    px(chosen.max(TEXT_BASE + larger() + TEXT_ROOM))
+    px(chosen.max(((TEXT_BASE + larger()) * 26. / 18.).round()))
 }
 
 /// The widest the chat's messages and message box get.
@@ -582,6 +584,12 @@ pub fn chat_width() -> Length {
         Some(width) => px(width).into(),
         None => relative(1.).into(),
     }
+}
+
+/// [`chat_width`] for counting wrapped lines; the full width, which is not
+/// known here, counts as the widest column.
+pub fn chat_width_px() -> f32 {
+    metrics().chat_width.unwrap_or(CHAT_MAX_WIDTH)
 }
 
 /// A size drawn for code at `TEXT_BASE`, for code at `font`
@@ -1181,6 +1189,13 @@ mod tests {
     fn heights_follow_the_density_and_make_room_for_the_larger_font() {
         draw_with(|a| a.density = Density::Compact);
         assert_eq!(height(ROW_HEIGHT), px(22.));
+        for (size, row) in [(15, 22.), (16, 23.), (17, 25.)] {
+            draw_with(|a| {
+                a.density = Density::Compact;
+                a.code_font_size = AppearanceSize::new(size);
+            });
+            assert_eq!(height(ROW_HEIGHT), px(row), "{size}");
+        }
         for of_code in [false, true] {
             draw_with(|a| {
                 a.density = Density::Compact;

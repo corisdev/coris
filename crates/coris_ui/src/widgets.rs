@@ -111,7 +111,7 @@ pub(crate) fn system_motion(now: ReduceMotion, cx: &mut App) -> Option<bool> {
 
 /// Puts `motion` in use. A system that does not say counts as not asking for
 /// less, whatever was in use before.
-fn use_motion(motion: ReduceMotion, cx: &mut App) {
+pub(crate) fn use_motion(motion: ReduceMotion, cx: &mut App) {
     let first = match motion {
         ReduceMotion::On => ReduceMotionPreference::Reduce,
         ReduceMotion::Off | ReduceMotion::System => ReduceMotionPreference::Allow,
@@ -338,9 +338,30 @@ pub fn spinning(glyph: Svg, id: &'static str) -> gpui_kit::AnyElement {
 }
 
 /// A thin bar sliding along the bottom of its parent, which must be
-/// `relative`: VS Code's progress bar while a call runs.
-pub fn progress_bar(id: &'static str) -> gpui_kit::AnyElement {
+/// `relative`: VS Code's progress bar while a call runs. With less motion it
+/// is still, over the whole width.
+pub fn progress_bar(id: &'static str, cx: &App) -> gpui_kit::AnyElement {
     use gpui_kit::{InteractiveElement as _, TestSupportExt as _};
+    let bar = div()
+        .id("progress-bar")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .bg(color(theme::PRIMARY));
+    let bar = if cx.reduce_motion() {
+        bar.w_full()
+            .opacity(theme::PROGRESS_STILL_OPACITY)
+            .test_support()
+            .into_any_element()
+    } else {
+        gpui_kit::AnimationExt::with_animation(
+            bar.w(gpui_kit::relative(0.3)).test_support(),
+            id,
+            gpui_kit::Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+            |bar, delta| bar.left(gpui_kit::relative(delta * 1.3 - 0.3)),
+        )
+        .into_any_element()
+    };
     div()
         .id(id)
         .absolute()
@@ -349,17 +370,7 @@ pub fn progress_bar(id: &'static str) -> gpui_kit::AnyElement {
         .bottom_0()
         .h(gpui_kit::px(2.))
         .overflow_hidden()
-        .child(gpui_kit::AnimationExt::with_animation(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(gpui_kit::relative(0.3))
-                .bg(color(theme::PRIMARY)),
-            id,
-            gpui_kit::Animation::new(std::time::Duration::from_millis(1200)).repeat(),
-            |bar, delta| bar.left(gpui_kit::relative(delta * 1.3 - 0.3)),
-        ))
+        .child(bar)
         .test_support()
         .into_any_element()
 }

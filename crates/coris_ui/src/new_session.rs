@@ -1828,7 +1828,7 @@ impl Render for NewSession {
                 div()
                     .relative()
                     .w_full()
-                    .max_w(size(theme::CHAT_MAX_WIDTH))
+                    .max_w(theme::chat_width())
                     .flex()
                     .flex_col()
                     .child(div().flex().child(toolbar))
