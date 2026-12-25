@@ -331,9 +331,9 @@ command rules) at the same scopes, but it does not merge like other keys:
 `coris_agent::permissions`, where rules from every layer add up, and the
 workspace layer and an untrusted folder's layer can only make values stricter.
 
-### Colour themes
+### Appearance
 
-`appearance` (`016`) holds the theme, one of the 18 palettes of the One Dark
+`appearance` (`016`) is read from the user layer only. It holds the theme, one of the 18 palettes of the One Dark
 Pro extension by its VS Code name, and the switches `vivid`, `bold` and
 `italic` for code. `coris_ui::theme` names each colour by its value in the
 default theme, "One Dark Pro Mix"; `theme::color` gives that name's colour in
@@ -347,6 +347,30 @@ when the file changes on disk. `Shell::recolor` then updates what keeps a
 colour instead of asking at each draw: terminals (`Terminal::set_palette`),
 the syntax colours of diffs, search marks and the merge editor's ticks. A new
 part that stores a colour is added there.
+
+It also holds both fonts and their sizes, ligatures, the density, the width of
+the chat column and reduced motion. Tokens keep the design's numbers, drawn at 13
+and Comfortable; a view asks `coris_ui::theme` for what they are now:
+
+- `text(token)` for interface text and `code(token)` for code and paths, with
+  `line` and `code_line` for a set line height. `text_size(size(...))` would
+  not follow the setting.
+- `height(token)` for a height with two values (`Dense`), and `room(height,
+  token)` for a box of one line that is the same in both densities. Both grow
+  when the text needs it.
+- `chat_width()` for what is in the chat column. Documents (the plan tab, the
+  Markdown preview) keep 960.
+
+Family names come from the `Fonts` global. A font that is not installed is
+replaced when drawing, not in the settings. `apply_theme` also puts reduced
+motion in use for the component library; an animation of our own asks
+`cx.reduce_motion()`. A view that keeps the measured heights of its rows is
+added to `Shell::remeasure`.
+
+`editor.font_size`, `terminal.font_size` and `chat.font_size` (General) win
+where a layer sets them. Where none does, `SettingsStore` fills them from the
+code size and, for the chat, the interface size plus 1; `origin` is then `None`
+and General says "From Appearance".
 
 ### Keymap
 

@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -17,6 +17,9 @@
 //!
 //! `@<theme>` after any view draws it with that colour theme (`016`), as in
 //! `"chat=review@Just Black"`.
+//!
+//! `:compact` after a view without `=`, as in `files:compact` and
+//! `chat:compact`, draws it with the compact density (`016`).
 //!
 //! `agents` shows Settings › Agents with a newer adapter to install (`061`).
 //!
@@ -609,6 +612,10 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         })
         .unwrap_or((view, Default::default()));
     let (view, query) = view.split_once('=').unwrap_or((view, ""));
+    let (view, compact) = match view.strip_suffix(":compact") {
+        Some(view) => (view, true),
+        None => (view, (view, query) == ("appearance", "compact")),
+    };
     if view == "banners" {
         return banners(out);
     }
@@ -728,10 +735,12 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         theme,
         ..Default::default()
     };
+    if compact {
+        appearance.density = coris_settings::Density::Compact;
+    }
     match (view, query) {
         ("appearance", "missing") => appearance.code_font = Some("Berkeley Mono".into()),
         ("appearance", "compact") => {
-            appearance.density = coris_settings::Density::Compact;
             appearance.code_font_size = coris_settings::AppearanceSize::new(15);
         }
         _ => {}
@@ -786,7 +795,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             })
         });
     }
-    // `appearance`, alone, with a menu open, or as the settings make it.
+    // `appearance`, alone, scrolled to its end, with a menu open, or as the
+    // settings make it.
     if view == "appearance" {
         cx.update_window(window.into(), |_, window, cx| {
             shell.update(cx, |shell, cx| {
@@ -818,7 +828,16 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                     let menu = menu.clone();
                     menu.update(cx, |menu, cx| menu.open_list(window, cx));
                 }
-            })
+            });
+            if query == "fonts" {
+                // To the end of the choices, over which the pointer is.
+                let wheel = gpui_kit::ScrollEvent {
+                    position: gpui_kit::point(px(700.), px(600.)),
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
+                    ..Default::default()
+                };
+                window.dispatch_event(gpui_kit::PlatformInput::Scroll(wheel), cx);
+            }
         })
         .expect("the window is open");
         cx.run_until_parked();

@@ -40,7 +40,7 @@
 
 - **Given** a session row, **When** the user right-clicks it, **Then** its menu floats at the pointer over the list; the rows under it do not move; a click outside closes it.
 - The transcript has a scrollbar that can be dragged.
-- The transcript and composer column is at most 960 px wide.
+- The transcript and composer column is at most 960 px wide by default; the width is a setting since `016`.
 - **Given** a selection in a reply, **When** the user picks Quote (or Insert as quote / Insert from a side chat, or Ask in a Side Chat), **Then** the selection goes into that composer at the caret as a markdown block quote on lines of its own, followed by a blank line where the reply is typed; nothing is drawn above the composer. Several quotes and answers fit in one message.
 - **Given** a running Claude Code sub-agent (its Agent or Task tool), **Then** the composer shows "1 agent" / "N agents" between the commands button and the agent; clicking it opens a popover with each running sub-agent's description, type, running time, prompt and its latest tool calls. When none runs, the control is not shown.
 
@@ -53,11 +53,11 @@
 
 ### User Story 5 - Font sizes (Priority: P2)
 
-- Settings has `editor.font_size`, `terminal.font_size` and `chat.font_size` (defaults 13, 13 and 14), each applied at once; the composer stays one size above the chat text.
+- Settings has `editor.font_size`, `terminal.font_size` and `chat.font_size` (defaults 13, 13 and 14), each applied at once; the composer stays one size above the chat text. Since `016` each follows the Appearance page until it is set, which gives the same defaults.
 
 ## Deviations from the design
 
-- The chat column is 960 px, not the design's 760 (`Main.dc.html`).
+- The chat column is 960 px by default, not the 760 `Main.dc.html` is drawn at. The design's README says 960 too since `8ae08a9`.
 - Quotes no longer show as rows above the composer (`028`/`031` quote rows); they are text in the draft. Messages sent before keep showing their quotes.
 - The Explorer header loses the "…" button.
 

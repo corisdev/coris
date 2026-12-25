@@ -88,12 +88,12 @@ with its test in the same task; UI tests are window tests. Every task ends with 
 
 ## Phase 7: Polish
 
-- [ ] T040 The `shot` views of `contracts/ui.md` in `crates/coris_ui/src/visual.rs`, and their names in `crates/coris_ui/examples/shot.rs`
-- [ ] T041 Compare with the design at `8ae08a9` (SC-002) and walk through "By hand" of `specs/016-settings-appearance/quickstart.md`: cut text with both sizes at 11 and at 18, macOS and Linux; write the results at the end of that file, with what could not be checked
-- [ ] T042 [P] `docs/ARCHITECTURE.md`: "Colour themes" becomes "Appearance", with the rule that views ask `text`, `code`, `height` and `room`, and who wins over General
-- [ ] T043 [P] `specs/037-workspace-polish/spec.md`: the three size rows follow Appearance until they are set, and the chat width is a setting
-- [ ] T044 `specs/016-settings-appearance/spec.md`: Status, What is built, FR-001, and the row "FONTS and LAYOUT" of Deviations
-- [ ] T045 The three gates over the workspace: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; result noted in `specs/016-settings-appearance/quickstart.md`
+- [X] T040 The `shot` views of `contracts/ui.md` in `crates/coris_ui/src/visual.rs`, and their names in `crates/coris_ui/examples/shot.rs`
+- [X] T041 Compare with the design at `8ae08a9` (SC-002) and walk through "By hand" of `specs/016-settings-appearance/quickstart.md`: cut text with both sizes at 11 and at 18, macOS and Linux; write the results at the end of that file, with what could not be checked
+- [X] T042 [P] `docs/ARCHITECTURE.md`: "Colour themes" becomes "Appearance", with the rule that views ask `text`, `code`, `height` and `room`, and who wins over General
+- [X] T043 [P] `specs/037-workspace-polish/spec.md`: the three size rows follow Appearance until they are set, and the chat width is a setting
+- [X] T044 `specs/016-settings-appearance/spec.md`: Status, What is built, FR-001, and the row "FONTS and LAYOUT" of Deviations
+- [X] T045 The three gates over the workspace: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; result noted in `specs/016-settings-appearance/quickstart.md`
 
 ## Dependencies
 

@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-11
 
-**Status**: US0 (themes and the quick picker) and US1 (the page with THEME, CODE COLORS and PREVIEW) built 2026-12-23; US2 and the rest of US3 (fonts, density, layout) not built
+**Status**: US0 (themes and the quick picker) and US1 (the page with THEME, CODE COLORS and PREVIEW) built 2026-12-23; US2 and US3 (fonts, density, layout) built 2026-12-25
 
 **Input**: The Appearance page of Settings: the One Dark Pro themes, how code is coloured, interface and code font with size, ligatures, density, chat column width, reduce motion, and a preview that follows the settings. Depends on `007-settings` (the Settings tab and navigation); applies to the whole window built in `003-main-shell`.
 
@@ -34,7 +34,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 
 ## What is built
 
-THEME, CODE COLORS and PREVIEW work on the real settings, so the sample-data step first planned is skipped for them. FONTS and LAYOUT (User Story 2 and scenarios 3 to 8 of User Story 3) are not built yet. Their menus are drawn since 2026-12-25, so nothing in the design holds them back. The editor, terminal and chat font sizes are on the General page (`007`).
+The whole page works on the real settings, so the sample-data step first planned was skipped, and every window follows it. The editor, terminal and chat font sizes stay on the General page (`007`) and follow this page until they are set there. What was checked, and what could not be, is at the end of [quickstart.md](./quickstart.md).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -102,7 +102,7 @@ The developer sizes text, turns ligatures on or off and chooses how dense lists 
 
 The choices are saved for the user and every part of the window follows them at once.
 
-**Why this priority**: Scenarios 1 and 2 are built; the others need User Story 2.
+**Why this priority**: The choices of User Stories 1 and 2 are only useful once the window follows them.
 
 **Independent Test**: Pick Compact and code size 15; lists and tabs shrink to 22 and 30, the editor and terminal use 15, and `~/.config/coris/settings.json` holds the values; restart and they remain.
 
@@ -139,7 +139,7 @@ The choices are saved for the user and every part of the window follows them at 
 
 **The page**
 
-- **FR-001**: Appearance MUST open from the Settings navigation and show THEME, CODE COLORS, FONTS, LAYOUT and PREVIEW as in `SettingsAppearance.dc.html`, with only the User scope. FONTS and LAYOUT follow with User Story 2; until then they are not shown.
+- **FR-001**: Appearance MUST open from the Settings navigation and show THEME, CODE COLORS, FONTS, LAYOUT and PREVIEW as in `SettingsAppearance.dc.html`, with only the User scope.
 - **FR-002**: One theme MUST be selected at a time over the cards and chips together; the preview MUST follow the theme, the three switches, both fonts and their sizes, ligatures and density.
 - **FR-003**: Font sizes MUST stay between 11 and 18.
 - **FR-004**: The font, chat width and reduce motion chips MUST open their menus as in `Menus.dc.html` (User Story 2, scenarios 6 to 10). Fonts MUST be chosen inside Coris, the same way on macOS and Linux.
@@ -176,7 +176,7 @@ Light themes and themes other than the 18 (Clarifications); changing single colo
 | Where | Design | Built | Why |
 |---|---|---|---|
 | Default | One Dark Pro, Vivid and Bold off; its card reads "Default", Mix "Darker icon bar" | One Dark Pro Mix, all three on; Mix reads "Default", One Dark Pro "Lighter icon bar" | The user asked for the colours of their VS Code (`018` FR-027). |
-| FONTS and LAYOUT | Drawn | Not shown; the heading's line does not name them | Not built yet (What is built). |
+| Interface font | Inter, always there | "System UI" when no font is chosen and Inter is not installed | Coris ships no font (Clarifications). |
 | Values that hide something | "If the theme defines the key, use it" | Derived when a border, a selected row or text would not show | FR-009. In Ocean a border is the background's own colour. |
 | Keys not used | - | Retro's green titles and outlines and cyan ignored files, Gnome's blue selected row, the hover of Ayu and Just Black | Here those keys also colour every title, outline or row. |
 | Bracket colours with Vivid | Follow the switch | The same with Vivid on or off | As in the extension. |
