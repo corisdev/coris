@@ -5,6 +5,11 @@ use std::process::ExitCode;
 use coris_workspace::command::{self, Start};
 use coris_workspace::updates;
 
+/// glibc's allocator keeps freed memory instead of returning it to the system.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// What this process is (`058` research R1).
 #[derive(Debug, PartialEq, Eq)]
 enum Role {

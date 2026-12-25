@@ -94,6 +94,11 @@ flate2 = "1"
 # tarball in `coris_workspace::updates::apply` (`056`).
 tar = "0.4"
 
+# The allocator on Linux, only in the `coris` binary: glibc's keeps freed memory,
+# so Coris held on to that of closed files. A background thread returns it, and
+# C libraries (tree-sitter) use it too.
+tikv-jemallocator = { version = "0.7", features = ["background_threads", "unprefixed_malloc_on_supported_platforms"] }
+
 # Settings files: JSON with comments, read and edited key by key.
 jsonc-parser = { version = "0.34", features = ["cst", "serde"] }
 
