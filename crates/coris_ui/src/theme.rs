@@ -217,6 +217,10 @@ pub const FAILED_LINE_OPACITY: f32 = 0.10;
 /// The bar beside lines changed since the last commit.
 pub const LINE_CHANGE_BAR_WIDTH: f32 = 3.;
 pub const TERMINAL_TAB_BAR_HEIGHT: f32 = 30.;
+/// The terminal's tabs when they are on its left or right.
+pub const TERMINAL_TABS_WIDTH: f32 = 180.;
+/// The longest folder name on a terminal's chip in the bar.
+pub const TERMINAL_CHIP_FOLDER_WIDTH: f32 = 160.;
 /// The header of a pane in the split view (`011`).
 pub const PANE_HEADER_HEIGHT: f32 = 30.;
 /// The share of the center column's width an edge drop zone takes.

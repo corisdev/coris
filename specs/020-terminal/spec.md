@@ -225,6 +225,8 @@ The developer prefers fish, nushell or a shell with arguments.
 | Chips "claude" and "zsh" are sample names | Chips name each terminal's foreground program | Real terminals. |
 | "Same session as Chat, shown as the raw CLI" on the right of the bar | Shown | Resolved by `012-main-window-controls` (US1): the Terminal tab resumes the chat session in its agent's CLI. |
 | Prompt line "api agent/refund $" | The shell's own prompt | The prompt belongs to the user's shell configuration. |
+| Chips hold a program's name only | The name of the folder the shell is in now follows it in `muted`; the tooltip has the full paths of the program and the folder | User feedback: several shells are told apart by their folder, as in VS Code. |
+| The bar is above the terminal | A right-click on it offers "Move Tabs Left / Right / Top / Bottom" (not the side it is on); saved as `terminal.tabs_location` in user settings. Left and right, the chips are a 180 wide column | User feedback, after VS Code's "Move Tabs". |
 | No close mark on chips | A close mark on hover | Terminals must be closable; the design shows none. |
 | Prompt icons (Powerline, Nerd Font) | Drawn with an installed Nerd Font as fallback when the mono font lacks them | Prompts such as starship and powerlevel10k use them; without a fallback they show as empty boxes. |
 | Cursor block 8 × 16 | A block the size of one cell | The design's block is the cell at 13/21 in its font; a fixed size would misalign with other fonts and wide characters. |

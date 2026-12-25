@@ -427,7 +427,18 @@ impl Default for StartupSettings {
     }
 }
 
-/// Which program a new terminal runs, and its text size. User only: a
+/// The side of the terminal its tabs are on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabsLocation {
+    Left,
+    Right,
+    #[default]
+    Top,
+    Bottom,
+}
+
+/// Which program a new terminal runs, and how terminals look. User only: a
 /// repository must not choose a program Coris starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -437,6 +448,7 @@ pub struct TerminalSettings {
     /// Arguments for `shell`.
     pub args: Vec<String>,
     pub font_size: FontSize,
+    pub tabs_location: TabsLocation,
 }
 
 impl Default for TerminalSettings {
@@ -445,6 +457,7 @@ impl Default for TerminalSettings {
             shell: None,
             args: Vec::new(),
             font_size: FontSize::new(13),
+            tabs_location: TabsLocation::default(),
         }
     }
 }
@@ -735,5 +748,23 @@ mod tests {
         assert!(!settings.lsp.server_allowed(api, "taplo"));
         assert!(settings.lsp.server_allowed(web, "taplo"));
         assert!(settings.lsp.server_allowed(api, "gopls"));
+    }
+
+    #[test]
+    fn the_terminal_tabs_are_on_top_unless_a_side_is_named() {
+        let side = |json: &str| {
+            let settings: Settings = serde_json::from_str(json).unwrap();
+            settings.terminal.tabs_location
+        };
+        assert_eq!(side("{}"), TabsLocation::Top);
+        for (name, location) in [
+            ("left", TabsLocation::Left),
+            ("right", TabsLocation::Right),
+            ("top", TabsLocation::Top),
+            ("bottom", TabsLocation::Bottom),
+        ] {
+            let json = format!(r#"{{ "terminal": {{ "tabs_location": "{name}" }} }}"#);
+            assert_eq!(side(&json), location);
+        }
     }
 }

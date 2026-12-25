@@ -179,6 +179,7 @@ struct Program {
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     shell_pid: u32,
+    path: PathBuf,
     shell_name: String,
     exit: Arc<Mutex<Option<ExitState>>>,
     started_as_shell: bool,
@@ -290,6 +291,7 @@ impl Terminal {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or(program_name),
+                path: program,
                 exit,
                 started_as_shell: cmd.shell,
             }),
@@ -393,6 +395,11 @@ impl Terminal {
     /// The process started in the terminal, for [`folder_of`]; 0 without one.
     pub fn shell_pid(&self) -> u32 {
         self.program().map_or(0, |p| p.shell_pid)
+    }
+
+    /// The program that was started, as it was named; none without one.
+    pub fn program_path(&self) -> Option<&Path> {
+        self.program().map(|p| p.path.as_path())
     }
 
     /// The folder the program was started in.

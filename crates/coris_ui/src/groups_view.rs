@@ -538,7 +538,8 @@ impl Shell {
             CenterTab::Diagram(id) => Some(self.diagram_body(id, cx)),
             CenterTab::Terminal => {
                 let reopen = self.session_cli_reopen(cx);
-                Some(crate::terminals::render(&self.terminals, reopen, cx).into_any_element())
+                let tabs = self.settings.resolve(None).terminal.tabs_location;
+                Some(crate::terminals::render(&self.terminals, tabs, reopen, cx).into_any_element())
             }
             CenterTab::Diff(id) => Some(self.diff_body(id, cx)),
             CenterTab::Merge(id) => self.merge(id).map(|m| m.clone().into_any_element()),

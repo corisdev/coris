@@ -1734,6 +1734,7 @@ impl Render for Shell {
                 let has_path = self.tab_path(tab, cx).is_some();
                 tab_menu::render(tab, at, pinned, has_path, cx)
             }))
+            .children(self.render_terminal_tabs_menu(cx))
             .children(self.render_code_actions(window, cx))
             .children(self.render_hints(cx))
             .children(self.render_completions(window, cx))

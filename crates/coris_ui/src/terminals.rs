@@ -5,20 +5,24 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use coris_settings::TabsLocation;
 use coris_terminal::{
     ExitState, Group, MIN_COLUMNS, OutputTap, ShellProbe, SpawnCommand, TerminalGroups, TerminalId,
     folder_of, resolve_shell,
 };
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::resizable::resize_handle;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
-    FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, NoAction, ParentElement as _,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    TestSupportExt as _, Window, actions, div, px, relative,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    NoAction, ParentElement as _, Pixels, Point, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, actions,
+    anchored, deferred, div, point, px, relative,
 };
 
+use crate::graph_view::menu_item;
 use crate::menus::SplitTerminal;
 use crate::terminal_view::{self, Factory, PaneEvent, TerminalPane};
 use crate::theme::{self, color, size};
@@ -110,6 +114,8 @@ pub struct TerminalTab {
     pub id: TerminalId,
     /// The program in the foreground, refreshed once a second.
     pub label: SharedString,
+    /// The folder its shell is in, refreshed with the label.
+    pub folder: Option<PathBuf>,
     /// A program other than the shell is running.
     pub busy: bool,
     /// The terminal session this tab runs, if any (`011` R2), or the chat
@@ -126,6 +132,27 @@ pub struct TerminalTab {
     pub fixed_label: bool,
 }
 
+impl TerminalTab {
+    /// The folder's name, beside the program's on the chip.
+    fn folder_name(&self) -> Option<SharedString> {
+        let folder = self.folder.as_deref()?;
+        // The root has no name of its own.
+        let name = folder.file_name().unwrap_or(folder.as_os_str());
+        Some(name.to_string_lossy().into_owned().into())
+    }
+
+    /// The full paths of the program that was started and of the folder.
+    fn paths(&self, cx: &App) -> SharedString {
+        let program = self.pane.read(cx).terminal.program_path();
+        let paths: Vec<String> = [program, self.folder.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(|p| p.display().to_string())
+            .collect();
+        paths.join("\n").into()
+    }
+}
+
 pub struct TerminalList {
     /// In the order of `groups`.
     pub tabs: Vec<TerminalTab>,
@@ -140,6 +167,8 @@ pub struct TerminalList {
     /// the user starts the next.
     pub started_once: bool,
     pub bar_scroll: ScrollHandle,
+    /// Where the menu of the tabs is open.
+    tabs_menu: Option<Point<Pixels>>,
     poll: Option<Task<()>>,
     pub factory: Factory,
     /// Why the selected session's CLI did not start (`012` US1): its folder
@@ -161,6 +190,7 @@ impl TerminalList {
             recent: Vec::new(),
             started_once: false,
             bar_scroll: ScrollHandle::new(),
+            tabs_menu: None,
             poll: None,
             factory,
             notice: None,
@@ -579,9 +609,10 @@ impl Shell {
         };
         let font_size = f32::from(self.settings.resolve(None).terminal.font_size.px());
         pane.update(cx, |p, cx| p.set_font_size(font_size, cx));
-        let (id, label) = {
-            let p = pane.read(cx);
-            (p.terminal.id(), p.terminal.foreground().name)
+        let (id, label, folder) = {
+            let t = &pane.read(cx).terminal;
+            let folder = t.start_folder().map(Path::to_path_buf);
+            (t.id(), t.foreground().name, folder)
         };
         if kind == Tab::Shell {
             cx.observe(&pane, move |this, pane, cx| {
@@ -604,6 +635,7 @@ impl Shell {
             pane: pane.clone(),
             id,
             label: label.into(),
+            folder,
             busy: false,
             session: None,
             bound: false,
@@ -714,14 +746,116 @@ impl Shell {
         self.terminals.poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(pids) = this.update(cx, |this, cx| {
+                    this.refresh_terminal_labels(cx);
+                    let tabs = this.terminals.tabs.iter();
+                    tabs.map(|t| (t.id, t.pane.read(cx).terminal.shell_pid()))
+                        .collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                // Looks at the disk, which may be slow.
+                let folders = cx
+                    .background_executor()
+                    .spawn(async move {
+                        pids.into_iter()
+                            .filter_map(|(id, pid)| Some((id, folder_of(pid)?)))
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
                 if this
-                    .update(cx, |this, cx| this.refresh_terminal_labels(cx))
+                    .update(cx, |this, cx| this.set_terminal_folders(folders, cx))
                     .is_err()
                 {
                     break;
                 }
             }
         }));
+    }
+
+    fn set_terminal_folders(
+        &mut self,
+        folders: Vec<(TerminalId, PathBuf)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (id, folder) in folders {
+            if let Some(ix) = self.terminals.index(id)
+                && self.terminals.tabs[ix].folder.as_ref() != Some(&folder)
+            {
+                self.terminals.tabs[ix].folder = Some(folder);
+                cx.notify();
+            }
+        }
+    }
+
+    fn close_terminal_tabs_menu(&mut self, cx: &mut Context<Self>) {
+        self.terminals.tabs_menu = None;
+        cx.notify();
+    }
+
+    /// The menu a right-click on the tabs opens: the other sides they can
+    /// move to, with VS Code's labels.
+    pub(crate) fn render_terminal_tabs_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.terminals.tabs_menu?;
+        let now = self.settings.resolve(None).terminal.tabs_location;
+        let mut list = div()
+            .id("terminal-tabs-menu")
+            .w(size(theme::TAB_MENU_WIDTH))
+            .py(size(theme::SPACE_4))
+            .flex()
+            .flex_col()
+            .rounded(size(theme::RADIUS_POPOVER))
+            .border_1()
+            .border_color(color(theme::BORDER_STRONG))
+            .bg(color(theme::ELEVATED))
+            .shadow_lg()
+            .occlude()
+            .text_size(size(theme::TEXT_BASE));
+        for (location, value, label) in [
+            (TabsLocation::Left, "left", "Move Tabs Left"),
+            (TabsLocation::Right, "right", "Move Tabs Right"),
+            (TabsLocation::Top, "top", "Move Tabs Top"),
+            (TabsLocation::Bottom, "bottom", "Move Tabs Bottom"),
+        ] {
+            if location == now {
+                continue;
+            }
+            list = list.child(
+                menu_item(format!("terminal-tabs-{value}"), label.into(), false)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.close_terminal_tabs_menu(cx);
+                        let key = "terminal.tabs_location";
+                        if this.write_user_setting(key, "Move Tabs", value.into(), window, cx) {
+                            // The bar may scroll the other way now.
+                            this.terminals.bar_scroll.set_offset(point(px(0.), px(0.)));
+                            if let Some(id) = this.terminals.active {
+                                this.terminals.show_chip(id);
+                            }
+                        }
+                    }))
+                    .test_support(),
+            );
+        }
+        let menu =
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("terminal-tabs-menu-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.close_terminal_tabs_menu(cx)
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| this.close_terminal_tabs_menu(cx)),
+                        )
+                        .test_support(),
+                )
+                .child(deferred(anchored().position(at).child(list.test_support())));
+        Some(menu.into_any_element())
     }
 
     pub(crate) fn refresh_terminal_labels(&mut self, cx: &mut Context<Self>) {
@@ -747,29 +881,38 @@ impl Shell {
 }
 
 /// The Terminal tab: the bar, then the active terminal or the empty state.
+/// `tabs` is the side the bar is on; left and right, it is a column.
 /// `reopen` labels the button that opens the selected session's CLI.
 pub fn render(
     list: &TerminalList,
+    tabs: TabsLocation,
     reopen: Option<SharedString>,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
+    let column = matches!(tabs, TabsLocation::Left | TabsLocation::Right);
     let mut chips = div()
         .id("terminal-chips")
         .min_w_0()
         .flex()
-        .items_center()
         .gap(size(theme::SPACE_8))
-        .overflow_x_scroll()
+        .map(|c| match column {
+            true => c.w_full().min_h_0().flex_col().overflow_y_scroll(),
+            false => c.items_center().overflow_x_scroll(),
+        })
         .track_scroll(&list.bar_scroll);
     let mut n = 0;
     for group in list.groups.groups() {
         // Chips of one split touch and share their borders.
-        let mut joined = div().flex().flex_shrink_0();
+        let mut joined = div()
+            .flex()
+            .flex_shrink_0()
+            .when(column, |j| j.w_full().flex_col());
         let last = group.ids().len() - 1;
         for (place, id) in group.ids().iter().enumerate() {
             if let Some(tab) = list.tabs.iter().find(|t| t.id == *id) {
                 let active = Some(tab.id) == list.active;
-                joined = joined.child(tab_chip(tab, n, active, (place > 0, place < last), cx));
+                let touches = (place > 0, place < last);
+                joined = joined.child(tab_chip(tab, n, active, touches, column, cx));
                 n += 1;
             }
         }
@@ -778,13 +921,34 @@ pub fn render(
 
     let bar = div()
         .id("terminal-bar")
-        .h(size(theme::TERMINAL_TAB_BAR_HEIGHT))
         .flex_shrink_0()
         .flex()
-        .items_center()
         .gap(size(theme::SPACE_8))
-        .px(size(theme::SPACE_16))
-        .border_b_1()
+        .map(|bar| match column {
+            true => bar
+                .w(size(theme::TERMINAL_TABS_WIDTH))
+                .h_full()
+                .flex_col()
+                .p(size(theme::SPACE_8))
+                .overflow_hidden(),
+            false => bar
+                .h(size(theme::TERMINAL_TAB_BAR_HEIGHT))
+                .items_center()
+                .px(size(theme::SPACE_16)),
+        })
+        .map(|bar| match tabs {
+            TabsLocation::Left => bar.border_r_1(),
+            TabsLocation::Right => bar.border_l_1(),
+            TabsLocation::Top => bar.border_b_1(),
+            TabsLocation::Bottom => bar.border_t_1(),
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.terminals.tabs_menu = Some(event.position);
+                cx.notify();
+            }),
+        )
         .border_color(color(theme::BORDER))
         .text_size(size(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
@@ -864,29 +1028,51 @@ pub fn render(
         .flex_1()
         .min_h_0()
         .flex()
-        .flex_col()
+        .map(|view| match tabs {
+            TabsLocation::Left => view.flex_row(),
+            TabsLocation::Right => view.flex_row_reverse(),
+            TabsLocation::Top => view.flex_col(),
+            TabsLocation::Bottom => view.flex_col_reverse(),
+        })
         .child(bar)
-        .child(body)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(body),
+        )
         .test_support()
 }
 
-/// The chip of terminal number `n`. `joined`: another chip touches it on the
-/// left, on the right.
+/// The chip of terminal number `n`. `joined`: another chip touches it before
+/// it, after it; chips are one under the other in a `column`.
 fn tab_chip(
     tab: &TerminalTab,
     n: usize,
     active: bool,
     joined: (bool, bool),
+    column: bool,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let id = tab.id;
     let group: SharedString = format!("terminal-chip-group-{n}").into();
+    let paths = tab.paths(cx);
     chip()
         .id(ElementId::Name(format!("terminal-chip-{n}").into()))
         .group(group.clone())
         .cursor_pointer()
-        .when(joined.0, |c| c.rounded_l_none().ml(px(-1.)))
-        .when(joined.1, |c| c.rounded_r_none())
+        .map(|c| match column {
+            true => c
+                .w_full()
+                .when(joined.0, |c| c.rounded_t_none().mt(px(-1.)))
+                .when(joined.1, |c| c.rounded_b_none()),
+            false => c
+                .when(joined.0, |c| c.rounded_l_none().ml(px(-1.)))
+                .when(joined.1, |c| c.rounded_r_none()),
+        })
         .when(active, |c| {
             c.border_color(color(theme::PRIMARY))
                 .text_color(color(theme::FOREGROUND_BRIGHT))
@@ -896,7 +1082,21 @@ fn tab_chip(
                 this.select_terminal(id, window, cx)
             }),
         )
-        .child(tab.label.clone())
+        .tooltip(move |window, cx| Tooltip::new(paths.clone()).build(window, cx))
+        .child(div().flex_shrink_0().child(tab.label.clone()))
+        .children(tab.folder_name().map(|name| {
+            div()
+                .id(ElementId::Name(format!("terminal-chip-folder-{n}").into()))
+                .min_w_0()
+                .truncate()
+                .map(|f| match column {
+                    true => f.flex_1(),
+                    false => f.max_w(size(theme::TERMINAL_CHIP_FOLDER_WIDTH)),
+                })
+                .text_color(color(theme::MUTED))
+                .child(name)
+                .test_support()
+        }))
         .child(
             div()
                 .id(ElementId::Name(format!("terminal-chip-close-{n}").into()))
@@ -1441,6 +1641,89 @@ pub(crate) mod tests {
             cx.update(|cx| shell.read(cx).terminals.tabs[0].label == "sleep")
         });
         assert!(cx.update(|cx| o.shell.read(cx).terminals.tabs[0].busy));
+    }
+
+    #[gpui_kit::test]
+    fn the_chip_names_the_folder_and_its_tooltip_the_full_paths(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| write(proj, "nested-dir/main.rs", ""));
+        use_program(
+            cx,
+            &o,
+            "/bin/sh",
+            &["-c", "read x; cd nested-dir; exec cat"],
+        );
+        open_terminal(cx, o.window);
+        let tab = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let tab = o.shell.read(cx).terminals.active_tab().unwrap();
+                (tab.folder_name().unwrap(), tab.paths(cx))
+            })
+        };
+        assert!(present(cx, o.window, "terminal-chip-folder-0"));
+        let (name, paths) = tab(cx);
+        assert_eq!(name, "proj");
+        assert_eq!(paths, format!("/bin/sh\n{}", o.proj().display()));
+        // It follows the shell to another folder.
+        cx.simulate_keystrokes(o.window.into(), "enter");
+        wait_until(cx, "the new folder", |cx| tab(cx).0 == "nested-dir");
+        assert!(tab(cx).1.ends_with("proj/nested-dir"));
+    }
+
+    #[gpui_kit::test]
+    fn the_tabs_move_to_each_side_and_stay_there(cx: &mut TestAppContext) {
+        let o = start(cx);
+        open_terminal(cx, o.window);
+        click(cx, o.window, "terminal-new");
+        let bounds = |cx: &mut TestAppContext, id: &'static str| {
+            with(cx, o.window, |w, _| w.find(id).bounds())
+        };
+        let view = bounds(cx, "terminal-view");
+        // The side they are on is not offered.
+        right_click(cx, o.window, "terminal-chip-0");
+        assert!(!present(cx, o.window, "terminal-tabs-top"));
+        click(cx, o.window, "terminal-tabs-menu-backdrop");
+        assert!(!present(cx, o.window, "terminal-tabs-menu"));
+
+        for (item, location) in [
+            ("terminal-tabs-left", TabsLocation::Left),
+            ("terminal-tabs-right", TabsLocation::Right),
+            ("terminal-tabs-bottom", TabsLocation::Bottom),
+            ("terminal-tabs-top", TabsLocation::Top),
+        ] {
+            right_click(cx, o.window, "terminal-chip-0");
+            click(cx, o.window, item);
+            assert!(!present(cx, o.window, "terminal-tabs-menu"));
+            let saved = cx.update(|cx| {
+                let settings = &o.shell.read(cx).settings;
+                settings.resolve(None).terminal.tabs_location
+            });
+            assert_eq!(saved, location);
+
+            let (bar, panes) = (bounds(cx, "terminal-bar"), bounds(cx, "terminal-pane-0"));
+            let (first, second) = (bounds(cx, "terminal-chip-0"), bounds(cx, "terminal-chip-1"));
+            match location {
+                TabsLocation::Left => assert_eq!(bar.right(), panes.left()),
+                TabsLocation::Right => assert_eq!(panes.right(), bar.left()),
+                TabsLocation::Top => assert_eq!(bar.bottom(), panes.top()),
+                TabsLocation::Bottom => assert_eq!(panes.bottom(), bar.top()),
+            }
+            // The terminal takes all the bar leaves.
+            if matches!(location, TabsLocation::Left | TabsLocation::Right) {
+                assert_eq!(panes.size.height, view.size.height);
+                assert_eq!(panes.size.width + bar.size.width, view.size.width);
+                assert!(second.top() >= first.bottom());
+            } else {
+                assert_eq!(panes.size.width, view.size.width);
+                assert_eq!(panes.size.height + bar.size.height, view.size.height);
+                assert!(second.left() >= first.right());
+            }
+            click(cx, o.window, "terminal-chip-0");
+            let active = cx.update(|cx| {
+                let list = &o.shell.read(cx).terminals;
+                list.active == Some(list.tabs[0].id)
+            });
+            assert!(active);
+        }
     }
 
     #[gpui_kit::test]
