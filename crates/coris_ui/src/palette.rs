@@ -38,6 +38,7 @@ use crate::git_panel::unique_names;
 use crate::icons::{Codicon, codicon};
 use crate::lsp::Show;
 use crate::mcp_view::McpPlace;
+use crate::results_tab::ResultsTabId;
 use crate::theme::{self, color, size};
 use crate::theme_picker::CodeStyle;
 use crate::widgets::{Fonts, key_caps};
@@ -206,6 +207,30 @@ const COMMANDS: &[PaletteCommand] = &[
         action: Some(|| Box::new(searching::UndoFilesChange)),
         available: |shell, _| shell.can_undo_files(),
         run: |shell, window, cx| shell.undo_files_change(window, cx),
+    },
+    PaletteCommand {
+        id: "search.new_search_editor",
+        category: "Search",
+        name: "Open New Search Editor",
+        action: Some(|| Box::new(searching::NewSearchEditor)),
+        available: |_, _| Ok(()),
+        run: |shell, window, cx| shell.new_search_editor(window, cx),
+    },
+    PaletteCommand {
+        id: "search.open_results_in_editor",
+        category: "Search",
+        name: "Open Search Results in Editor",
+        action: Some(|| Box::new(searching::OpenResultsInEditor)),
+        available: |shell, cx| shell.can_send_results(cx),
+        run: |shell, window, cx| shell.open_search_results(window, cx),
+    },
+    PaletteCommand {
+        id: "search.send_results_to_agent",
+        category: "Search",
+        name: "Send Search Results to Agent",
+        action: Some(|| Box::new(searching::SendResultsToAgent)),
+        available: |shell, cx| shell.can_send_results(cx),
+        run: |shell, window, cx| shell.send_search_results(window, cx),
     },
     PaletteCommand {
         id: "app.open_settings",
@@ -2905,6 +2930,8 @@ impl Shell {
                 .read(cx)
                 .selected_id()
                 .map(|id| Place::Session(id.0.clone())),
+            // Go Back returns to it from a file opened there (`080`).
+            CenterTab::Results(id) => Some(Place::Results(id.0)),
             _ => None,
         };
         if let Some(place) = place {
@@ -2923,6 +2950,7 @@ impl Shell {
                 .session(&SessionId(id.clone()))
                 .is_some_and(|s| !s.info.closed),
             Place::Diff(id) => self.diffs.read(cx).tab(DiffId(*id)).is_some(),
+            Place::Results(id) => self.results_tab(ResultsTabId(*id)).is_some(),
         }
     }
 
@@ -2964,6 +2992,13 @@ impl Shell {
                 }
             }
             Place::Session(id) => self.select_session(&SessionId(id), window, cx),
+            Place::Results(id) => {
+                let id = ResultsTabId(id);
+                self.select_center(CenterTab::Results(id), cx);
+                if let Some(tab) = self.results_tab(id) {
+                    window.focus(&tab.read(cx).focus.clone(), cx);
+                }
+            }
             Place::Diff(id) => {
                 let id = DiffId(id);
                 self.select_center(CenterTab::Diff(id), cx);

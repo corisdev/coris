@@ -168,7 +168,7 @@ The developer presses Cmd/Ctrl F in a file and finds, steps through and replaces
 - **FR-014**: View as Tree and View as List MUST switch the result rows as in US4; List is the default and the choice is kept for the session.
 - **FR-015**: Collapse All MUST fold one level per click as in US4-4 and turn into Expand All once nothing foldable is open; Expand All opens every row; the button MUST show Expand All exactly when no foldable row is open.
 - **FR-016**: Building the directory rows of Tree (order and compressed chains) MUST live in `coris_project` and be tested without a window (constitution I and II).
-- **FR-013**: Open New Search Editor, "Open in editor" and "Send to agent" are drawn but have no effect yet: they are faded and say "not available yet" in their tooltips. The Replace field, Preserve Case, Replace All, and Replace and Dismiss on the rows work since `072-replace-in-files`; the include and exclude fields with their toggles since `055-find-in-folder`.
+- **FR-013**: Open New Search Editor, "Open in editor" and "Send to agent" work since `080-search-results-out`; the two links are faded until the search ends. The Replace field, Preserve Case, Replace All, and Replace and Dismiss on the rows work since `072-replace-in-files`; the include and exclude fields with their toggles since `055-find-in-folder`.
 - **FR-004**: The search MUST honor match case, whole word and regular expression; an invalid expression MUST show its error and run nothing.
 - **FR-005**: The search MUST skip binary files, files over 5 MiB, the `.git` directory and, while "Use ignore files in search" is on, files matched by ignore rules; the summary says "ignored files skipped" only then.
 - **FR-006**: The search MUST run off the interface thread, stream results, stop at 10,000 matches and be cancelled by a new query or by closing the workspace.
@@ -205,7 +205,6 @@ The developer presses Cmd/Ctrl F in a file and finds, steps through and replaces
 
 | Where | Design | Built | Why |
 |---|---|---|---|
-| Summary line | "Open in editor", "Send to agent" | Drawn faded, no effect | A search editor and `coris_agent` (M6) do not exist yet. |
 | Replace | Working field | Works since `072` | It was drawn faded until then. |
 | Use Exclude Settings and Ignore Files | On | Works since `055` | Off searches ignored files too. |
 | Folder scope | Not drawn | Removed by `055` | `./<FolderName>` in "files to include" takes its place, as in VS Code. |

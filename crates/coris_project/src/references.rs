@@ -5,6 +5,9 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
+use crate::listing::{Listing, Subject};
+use crate::search::{FileResult, LineMatch};
+
 /// What was asked of a language server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskedKind {
@@ -142,6 +145,43 @@ impl ReferenceList {
     /// How many references the list holds.
     pub fn len(&self) -> usize {
         self.files.iter().map(|f| f.references.len()).sum()
+    }
+
+    /// A copy of the list (`080`): places on one line are one line of it.
+    /// `first`: the list was cut.
+    pub fn listing(&self, asked: &Asked, first: bool) -> Listing {
+        let subject = Subject::Symbol {
+            heading: asked.kind.heading(),
+            name: asked.name.clone(),
+        };
+        let mut listing = Listing::new(subject, Vec::new());
+        listing.first = first;
+        for file in &self.files {
+            let place = file.place();
+            let known = listing.folders.iter().position(|(_, r)| *r == place.root);
+            let folder = known.unwrap_or_else(|| {
+                let folder = (place.folder.clone(), place.root.clone());
+                listing.folders.push(folder);
+                listing.folders.len() - 1
+            });
+            let mut lines: Vec<(&Place, Vec<Range<usize>>)> = Vec::new();
+            for place in file.references.iter().map(|r| &r.place) {
+                match lines.iter_mut().find(|(p, _)| p.line == place.line) {
+                    Some((_, hits)) => hits.push(place.hit.clone()),
+                    None => lines.push((place, vec![place.hit.clone()])),
+                }
+            }
+            let line = |(place, mut hits): (&Place, Vec<Range<usize>>)| {
+                hits.sort_by_key(|hit| hit.start);
+                LineMatch::of(place.line, place.column, &place.text, hits)
+            };
+            let result = FileResult {
+                path: place.rel.clone(),
+                matches: lines.into_iter().map(line).collect(),
+            };
+            listing.files.push((folder, result));
+        }
+        listing
     }
 
     /// The rows on screen.
@@ -565,5 +605,42 @@ mod tests {
         assert_eq!(nearest_word(text, 16, "refund"), Some(10));
         assert_eq!(nearest_word(text, 0, "gone"), None);
         assert_eq!(nearest_word(text, 0, ""), None);
+    }
+
+    #[test]
+    fn a_listing_joins_the_places_of_a_line() {
+        let asked = Asked {
+            kind: AskedKind::References,
+            name: "refund".into(),
+            path: "/api/a.rs".into(),
+            line: 0,
+            column: 0,
+        };
+        let on_line = |hit: Range<usize>| Place {
+            text: "refund(refund)".into(),
+            hit,
+            ..place("b.rs", 2)
+        };
+        let outside = Place {
+            folder: "lib".into(),
+            root: "/usr/lib".into(),
+            read_only: true,
+            ..place("std.rs", 9)
+        };
+        let places = vec![on_line(7..13), outside, on_line(0..6), place("b.rs", 5)];
+        let listing = ReferenceList::new(places).listing(&asked, false);
+        assert_eq!(
+            listing.folders,
+            [
+                ("api".into(), "/api".into()),
+                ("lib".into(), "/usr/lib".into())
+            ]
+        );
+        assert_eq!((listing.count(), listing.files.len()), (4, 2));
+        let (folder, b) = &listing.files[0];
+        assert_eq!((*folder, b.matches.len()), (0, 2));
+        assert_eq!(b.matches[0].ranges, [0..6, 7..13]);
+        assert_eq!(listing.files[1].0, 1);
+        assert_eq!(listing.heading(), "References to refund: 4 in 2 files");
     }
 }

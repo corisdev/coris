@@ -167,6 +167,21 @@ pub const CATALOGUE: &[CatalogueAction] = {
             "Undo Last Change in Files",
             FilesSearch,
         ),
+        entry(
+            "search::NewSearchEditor",
+            "Open New Search Editor",
+            FilesSearch,
+        ),
+        entry(
+            "search::OpenResultsInEditor",
+            "Open Search Results in Editor",
+            FilesSearch,
+        ),
+        entry(
+            "search::SendResultsToAgent",
+            "Send Search Results to Agent",
+            FilesSearch,
+        ),
         entry("search::NextMatch", "Next Match", FilesSearch),
         entry("search::PreviousMatch", "Previous Match", FilesSearch),
         entry("graph::ShowGraph", "Show Git Graph", Git),
@@ -1288,6 +1303,10 @@ mod tests {
                             | "menu::SaveWithoutFormatting"
                             // `072`.
                             | "search::UndoFilesChange"
+                            // `080`.
+                            | "search::NewSearchEditor"
+                            | "search::OpenResultsInEditor"
+                            | "search::SendResultsToAgent"
                             | "editor::ToggleFileBlame"
                             // `077`.
                             | "menu::ShowTests"

@@ -255,6 +255,11 @@ impl Shell {
                 .map(|t| (CenterTab::Diagram(t.id), false)),
         );
         tabs.extend(
+            self.results_tabs
+                .iter()
+                .map(|(id, _)| (CenterTab::Results(*id), false)),
+        );
+        tabs.extend(
             self.output_tabs(cx)
                 .into_iter()
                 .map(|t| (CenterTab::TaskOutput(t.id), false)),
@@ -369,6 +374,13 @@ impl Shell {
                 _ => None,
             })
             .collect();
+        let results: Vec<_> = closing
+            .iter()
+            .filter_map(|t| match t {
+                CenterTab::Results(r) => Some(*r),
+                _ => None,
+            })
+            .collect();
         let outputs: Vec<_> = closing
             .iter()
             .filter_map(|t| match t {
@@ -402,6 +414,9 @@ impl Shell {
                 }
                 for diagram in &diagrams {
                     this.close_diagram_tab(*diagram, cx);
+                }
+                for results in &results {
+                    this.close_results_tab(*results, cx);
                 }
                 for output in &outputs {
                     this.close_task_output(*output, cx);

@@ -59,6 +59,7 @@ pub(crate) fn movable(tab: CenterTab) -> bool {
             | CenterTab::Merge(_)
             | CenterTab::Plan(_)
             | CenterTab::Diagram(_)
+            | CenterTab::Results(_)
             | CenterTab::TaskOutput(_)
     )
 }
@@ -416,7 +417,7 @@ impl Shell {
     pub(crate) fn scroll_to_tab(&self, tab: CenterTab, cx: &App) {
         let ix = self.groups.owner(&tab);
         // The bar's scrolled row holds the file, then diff, merge, plan,
-        // diagram and output tabs.
+        // diagram, results and output tabs.
         let position = self
             .file_tabs(cx)
             .iter()
@@ -425,6 +426,7 @@ impl Shell {
             .chain(self.merge_tabs(cx).iter().map(|t| CenterTab::Merge(t.id)))
             .chain(self.plan_tab_infos().iter().map(|t| CenterTab::Plan(t.id)))
             .chain(self.diagram_tabs.iter().map(|t| CenterTab::Diagram(t.id)))
+            .chain((self.results_tabs.iter()).map(|(id, _)| CenterTab::Results(*id)))
             .chain(
                 self.output_tabs(cx)
                     .iter()
@@ -466,6 +468,11 @@ impl Shell {
             .into_iter()
             .filter(|t| self.group_owns(ix, CenterTab::Diagram(t.id)))
             .collect();
+        let results_tabs: Vec<crate::results_tab::ResultsTabInfo> = self
+            .results_tab_infos(cx)
+            .into_iter()
+            .filter(|t| self.group_owns(ix, CenterTab::Results(t.id)))
+            .collect();
         let output_tabs: Vec<crate::task_output::OutputTabInfo> = self
             .output_tabs(cx)
             .into_iter()
@@ -495,6 +502,7 @@ impl Shell {
             merge_tabs: &merge_tabs,
             plan_tabs: &plan_tabs,
             diagram_tabs: &diagram_tabs,
+            results_tabs: &results_tabs,
             output_tabs: &output_tabs,
             title_toolbar,
             draft: main && self.draft_shown(cx),
@@ -536,6 +544,7 @@ impl Shell {
             CenterTab::Compare => Some(self.compare_body(cx)),
             CenterTab::Plan(id) => Some(self.plan_body(id, cx)),
             CenterTab::Diagram(id) => Some(self.diagram_body(id, cx)),
+            CenterTab::Results(id) => self.results_tab(id).map(|v| v.clone().into_any_element()),
             CenterTab::Terminal => {
                 let reopen = self.session_cli_reopen(cx);
                 let tabs = self.settings.resolve(None).terminal.tabs_location;

@@ -43,6 +43,7 @@ pub struct GroupBar<'a> {
     pub merge_tabs: &'a [crate::merge_view::MergeTabInfo],
     pub plan_tabs: &'a [crate::plan_tab::PlanTabInfo],
     pub diagram_tabs: &'a [crate::diagram_tab::DiagramTabInfo],
+    pub results_tabs: &'a [crate::results_tab::ResultsTabInfo],
     pub output_tabs: &'a [crate::task_output::OutputTabInfo],
     /// The active merge or diff tab's title toolbar (`032`, `041`).
     pub title_toolbar: Option<AnyElement>,
@@ -117,6 +118,7 @@ fn tab_bar(
         merge_tabs,
         plan_tabs,
         diagram_tabs,
+        results_tabs,
         output_tabs,
         title_toolbar,
         draft,
@@ -153,6 +155,10 @@ fn tab_bar(
     for tab in diagram_tabs {
         let base = center_tab(CenterTab::Diagram(tab.id), active, focused, cx);
         files = files.child(crate::diagram_tab::tab(tab, base, cx));
+    }
+    for tab in results_tabs {
+        let base = center_tab(CenterTab::Results(tab.id), active, focused, cx);
+        files = files.child(crate::results_tab::tab(tab, base, cx));
     }
     for tab in output_tabs {
         files = files.child(output_tab(tab, active, focused, cx));

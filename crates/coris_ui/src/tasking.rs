@@ -17,7 +17,7 @@ use coris_project::tasks::{
 };
 use coris_terminal::{ExitState, TerminalId};
 use coris_workspace::{CachedTask, CachedTasks, Layout, PinnedTask};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, SharedString, Window};
 
 use crate::agent_sessions::SessionView;
@@ -663,16 +663,7 @@ impl Shell {
         else {
             return;
         };
-        composer.update(cx, |composer, cx| {
-            let draft = composer.value().to_string();
-            let text = if draft.trim().is_empty() {
-                message
-            } else {
-                format!("{}\n\n{message}", draft.trim_end())
-            };
-            composer.set_value(text, window, cx);
-            composer.focus(window, cx);
-        });
+        append(&composer, message, window, cx);
     }
 
     /// Repaints the view once a second while a task runs, for its time.
@@ -915,4 +906,23 @@ impl Shell {
             })
             .collect();
     }
+}
+
+/// Puts `message` after what is in a message box, an empty line between, with
+/// the caret after it and the focus in the box. Mentions there stay (`080`
+/// R4), which setting the whole text would lose.
+pub(crate) fn append(
+    input: &Entity<TextareaState>,
+    message: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    input.update(cx, |input, cx| {
+        let draft = input.value();
+        let kept = draft.trim_end().len();
+        let gap = if kept == 0 { "" } else { "\n\n" };
+        input.set_selected_range(kept..draft.len(), cx);
+        input.replace(format!("{gap}{message}"), window, cx);
+        input.focus(window, cx);
+    });
 }

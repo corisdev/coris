@@ -256,6 +256,7 @@ impl Shell {
         self.previous = CenterTab::Chat;
         self.groups = Default::default();
         self.task_outputs = Default::default();
+        self.results_tabs.clear();
         self.nav.clear();
         self.replacing = Default::default();
         self.waiting = None;

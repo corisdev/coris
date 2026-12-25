@@ -346,6 +346,16 @@ impl CallTree {
         Some((self.call(calls[at])?, at + 1, calls.len()))
     }
 
+    /// The calls of the first level, folded or not, and whether there were
+    /// more. `None` until the answer came.
+    pub fn direct(&self) -> Option<(Vec<&Call>, bool)> {
+        let Level::Open(found) = &self.nodes[0].level else {
+            return None;
+        };
+        let calls = found.nodes.iter().map(|n| &self.nodes[*n].call).collect();
+        Some((calls, found.more))
+    }
+
     /// Functions on the first level, and how many of them are in files that
     /// `changed` does not name. `None` until the answer came.
     pub fn summary(&self, changed: impl Fn(&Path) -> bool) -> Option<(usize, usize)> {
@@ -551,5 +561,27 @@ mod tests {
         tree.answer(a, calls(&["c"]));
         let changed = |p: &Path| p.ends_with("a.rs");
         assert_eq!(tree.summary(changed), Some((2, 1)));
+    }
+
+    #[test]
+    fn the_direct_calls_are_those_of_the_first_level() {
+        let waiting = CallTree::new(call("refund"), Direction::Callers);
+        assert_eq!(waiting.direct(), None);
+        let mut tree = tree();
+        let a = row(&tree, 0);
+        tree.toggle(a);
+        tree.answer(a, calls(&["c"]));
+        let names = |tree: &CallTree| {
+            let (calls, more) = tree.direct().unwrap();
+            let names: Vec<String> = calls.iter().map(|c| c.name.clone()).collect();
+            (names, more)
+        };
+        assert_eq!(names(&tree), (vec!["a".into(), "b".into()], false));
+        tree.collapse_all();
+        assert_eq!(names(&tree), (vec!["a".into(), "b".into()], false));
+        let mut many = CallTree::new(call("refund"), Direction::Callers);
+        let answer = calls(&["a"]).map(|c| Calls { more: true, ..c });
+        many.answer(CallTree::ROOT, answer);
+        assert!(many.direct().unwrap().1);
     }
 }

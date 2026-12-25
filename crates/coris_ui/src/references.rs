@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use coris_lsp::Location;
 use coris_lsp::calls::{Call, CallTree, Calls, Direction, RowId, RowKind};
+use coris_project::listing::Listing;
 use coris_project::references::{Asked, AskedKind, Place, ReferenceList, Row, nearest_word};
 use coris_project::search::Query;
 use gpui_kit::component::tooltip::Tooltip;
@@ -24,7 +25,8 @@ use crate::editor::{DocId, offset_of};
 use crate::files::FilesPanel;
 use crate::git_panel::kind_color;
 use crate::icons::{self, Codicon, codicon};
-use crate::search::{OpenMatch, group, highlighted, inert_link, key, trimmed};
+use crate::results_tab::ResultsTab;
+use crate::search::{OpenMatch, group, highlighted, key, summary_link, trimmed};
 use crate::theme::{self, color, size};
 use crate::widgets::Fonts;
 use crate::{RightTab, Shell, sidebar};
@@ -52,6 +54,10 @@ pub enum ReferencesEvent {
         direction: Direction,
     },
     Cleared,
+    /// "Send to agent" (`080`).
+    Send,
+    /// "Open in editor".
+    OpenTab,
 }
 
 /// What the tab shows.
@@ -86,6 +92,18 @@ impl EventEmitter<ReferencesEvent> for ReferencesPanel {}
 
 /// Why the title row's buttons are dimmed.
 const NO_RESULTS: &str = "no results";
+
+/// "Send to agent" under the summary.
+fn send_link(cx: &mut Context<ReferencesPanel>) -> impl IntoElement + use<> {
+    summary_link(
+        "references-send-to-agent",
+        "Send to agent",
+        theme::AGENT,
+        None,
+    )
+    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ReferencesEvent::Send)))
+    .test_support()
+}
 
 /// The group of a row, whose dismiss button shows under the pointer.
 const ROW: &str = "reference-row";
@@ -559,17 +577,20 @@ impl ReferencesPanel {
                     .child(
                         div()
                             .flex()
-                            .child(inert_link(
-                                "references-open-in-editor",
-                                "Open in editor",
-                                theme::PRIMARY,
-                            ))
+                            .child(
+                                summary_link(
+                                    "references-open-in-editor",
+                                    "Open in editor",
+                                    theme::PRIMARY,
+                                    None,
+                                )
+                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                    cx.emit(ReferencesEvent::OpenTab)
+                                }))
+                                .test_support(),
+                            )
                             .child("\u{a0}-\u{a0}")
-                            .child(inert_link(
-                                "references-send-to-agent",
-                                "Send to agent",
-                                theme::AGENT,
-                            )),
+                            .child(send_link(cx)),
                     ),
             )
             .child(
@@ -631,16 +652,23 @@ impl ReferencesPanel {
             .flex_col()
             .children(summary.map(|summary| {
                 div()
-                    .id("references-summary")
-                    .aria_label(summary.clone())
+                    .flex()
+                    .gap(size(theme::SPACE_8))
                     .flex_shrink_0()
                     .px(size(theme::SPACE_12))
                     .pb(size(theme::SPACE_6))
                     .text_size(size(theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
-                    .truncate()
-                    .child(summary)
-                    .test_support()
+                    .child(
+                        div()
+                            .id("references-summary")
+                            .aria_label(summary.clone())
+                            .min_w_0()
+                            .truncate()
+                            .child(summary)
+                            .test_support(),
+                    )
+                    .child(div().flex_shrink_0().child(send_link(cx)))
             }))
             .child(
                 div()
@@ -953,10 +981,38 @@ impl Shell {
                 direction,
             } => self.ask_calls(*row, call, *direction, cx),
             ReferencesEvent::Ask(asked) => self.ask_again(asked.clone(), window, cx),
+            ReferencesEvent::Send => {
+                if let Some(listing) = self.references_listing(cx) {
+                    self.send_results(&listing, window, cx);
+                }
+            }
+            ReferencesEvent::OpenTab => {
+                let asked = self.references.read(cx).history.first().cloned();
+                if let Some(listing) = self.references_listing(cx) {
+                    self.open_results(listing, asked, window, cx);
+                }
+            }
             ReferencesEvent::Cleared => self
                 .editors
                 .update(cx, |editors, cx| editors.clear_matches(true, cx)),
         }
+    }
+
+    /// A copy of what the References tab shows: the places, or the calls of
+    /// the first level of a tree. Those of deeper levels are not of the
+    /// function asked about (`080` R1).
+    fn references_listing(&self, cx: &App) -> Option<Listing> {
+        let panel = self.references.read(cx);
+        let asked = panel.history.first()?;
+        let listing = match &panel.shown {
+            Shown::Places(list) => list.listing(asked, false),
+            Shown::Calls(t) => {
+                let (calls, more) = t.tree.direct()?;
+                let places = calls.iter().flat_map(|c| c.places.clone()).collect();
+                ReferenceList::new(self.lsp_places(places, cx)).listing(asked, more)
+            }
+        };
+        (!listing.is_empty()).then_some(listing)
     }
 
     fn ask_calls(&mut self, row: RowId, call: &Call, to: Direction, cx: &mut Context<Self>) {
@@ -1030,29 +1086,82 @@ impl Shell {
     /// Asks once more where the word is now. A closed file opens first, as a
     /// preview: a server answers only for open files.
     fn ask_again(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(offset) = self.asked_offset(&asked, true, window, cx) {
+            self.lsp_ask(asked, offset, crate::lsp::Show::Again, window, cx);
+        }
+    }
+
+    /// Where the word of `asked` is now in its file, which opens as a preview
+    /// when it is closed, shown or behind what the center shows.
+    fn asked_offset(
+        &mut self,
+        asked: &Asked,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
         if self.editors.read(cx).find(&asked.path).is_none() {
             let old = self.preview_tabs(self.groups.focused(), cx);
             let opened = self.editors.update(cx, |editors, cx| {
                 editors.open_preview(&asked.path, &old, window, cx)
             });
             match opened {
-                Ok(id) => self.select_doc(id, window, cx),
+                Ok(id) if show => self.select_doc(id, window, cx),
+                Ok(_) => self.sync_doc_watches(cx),
                 Err(e) => {
                     crate::toast::show(crate::toast::Toast::error(e.to_string()), window, cx);
-                    return;
+                    return None;
                 }
             }
             self.lsp_sync_docs(cx);
         }
-        let offset = {
-            let editors = self.editors.read(cx);
-            let doc = editors.find(&asked.path).and_then(|id| editors.doc(id));
-            let Some(doc) = doc else { return };
-            let text = doc.state.read(cx).value();
-            let offset = offset_of(&text, asked.line, asked.column);
-            nearest_word(&text, offset, &asked.name).unwrap_or(offset)
+        let editors = self.editors.read(cx);
+        let doc = editors.find(&asked.path).and_then(|id| editors.doc(id))?;
+        let text = doc.state.read(cx).value();
+        let offset = offset_of(&text, asked.line, asked.column);
+        Some(nearest_word(&text, offset, &asked.name).unwrap_or(offset))
+    }
+
+    /// Refresh in a results tab (`080` R6): the answer goes to that tab only,
+    /// which keeps its text when there is none.
+    pub(crate) fn ask_for_tab(
+        &mut self,
+        tab: &Entity<ResultsTab>,
+        asked: &Asked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(offset) = self.asked_offset(asked, false, window, cx) else {
+            return;
         };
-        self.lsp_ask(asked, offset, crate::lsp::Show::Again, window, cx);
+        let Some(request) = self.lsp_places_of(asked, offset, cx) else {
+            let text = "No language server answers for this file";
+            crate::toast::show(crate::toast::Toast::note(text), window, cx);
+            return;
+        };
+        let (asked, view) = (asked.clone(), tab.downgrade());
+        let asking = cx.spawn_in(window, async move |this, cx| {
+            let found = request.await;
+            this.update_in(cx, |this, window, cx| {
+                let listing = match found {
+                    Ok(found) if found.is_empty() => {
+                        this.say_none_found(&asked, window, cx);
+                        None
+                    }
+                    Ok(found) => {
+                        let places = this.lsp_places(found, cx);
+                        Some(ReferenceList::new(places).listing(&asked, false))
+                    }
+                    Err(e) => {
+                        crate::toast::show(crate::toast::Toast::error(e), window, cx);
+                        None
+                    }
+                };
+                view.update(cx, |tab, cx| tab.answer(listing, cx)).ok();
+            })
+            .ok();
+        });
+        tab.update(cx, |tab, cx| tab.wait_for(asking, cx));
     }
 
     /// Whether F4 goes through the references: they were used last, or the
@@ -1082,7 +1191,7 @@ mod tests {
     use super::*;
     use crate::edit_commands::tests::commit;
     use crate::files::tests::{Opened, write};
-    use crate::git_panel::tests::{click, label, present};
+    use crate::git_panel::tests::{click, label, present, with};
     use crate::lsp::tests::{
         act, fake_only, here, keys, list_focused, open, open_at, open_lsp, received, relaunch, wait,
     };
@@ -1224,6 +1333,108 @@ mod tests {
         wait_rows(cx, &o, &FIRST);
         click(cx, o.window, "references-clear");
         assert!(present(cx, o.window, "references-again-1"));
+    }
+
+    /// `080` US1.6: places, and the first level of the calls only.
+    #[gpui_kit::test]
+    fn the_places_and_the_first_calls_can_be_sent(cx: &mut TestAppContext) {
+        let (o, script) = open_calls(cx, |o, script| {
+            let place = crate::lsp::tests::place(&o.proj().join("b.txt"), 1, 4, 10);
+            script
+                .replies
+                .insert("textDocument/references".into(), json!([place]));
+        });
+        let sent = |cx: &mut TestAppContext| {
+            click(cx, o.window, "references-send-to-agent");
+            let task = cx.update(|cx| {
+                let draft = o.shell.read(cx).draft.clone().expect("a draft");
+                draft.read(cx).task.clone()
+            });
+            let text = cx.update(|cx| task.read(cx).value().to_string());
+            act(cx, &o, |_, w, cx| {
+                task.update(cx, |task, cx| task.set_value("", w, cx))
+            });
+            text
+        };
+        keys(cx, &o, "shift-alt-h");
+        wait_rows(cx, &o, &FIRST);
+        click(cx, o.window, "call-0-twisty");
+        wait_rows(cx, &o, &[FIRST[0], "router, c.txt:2", FIRST[1]]);
+        assert_eq!(
+            sent(cx),
+            "Callers of refund: 3 in 2 files\n\n```\nb.txt\n2: refund();\n3: refund();\n\
+             c.txt\n4: fn hook() { refund(); }\n```\n"
+        );
+        open_at(cx, &o, &script, "a.txt", Position::new(0, 5));
+        act(cx, &o, |s, w, cx| {
+            s.lsp_go_to(AskedKind::References, crate::lsp::Show::List, w, cx)
+        });
+        wait(cx, "the references", |cx| {
+            present(cx, o.window, "reference-file-proj/b.txt")
+        });
+        assert_eq!(
+            sent(cx),
+            "References to refund: 1 in 1 file\n\n```\nb.txt\n2: refund();\n```\n"
+        );
+    }
+
+    /// `080` US3: a tab of places keeps them, asks again by itself, and keeps
+    /// its text without an answer.
+    #[gpui_kit::test]
+    fn a_tab_of_places_asks_again_and_keeps_its_text(cx: &mut TestAppContext) {
+        const REFERENCES: &str = "textDocument/references";
+        let (o, script) = open_calls(cx, |o, script| {
+            let place = |rel: &str, line, start| {
+                crate::lsp::tests::place(&o.proj().join(rel), line, start, start + 6)
+            };
+            let first = json!([place("b.txt", 1, 4)]);
+            let second = json!([place("b.txt", 1, 4), place("c.txt", 3, 12)]);
+            script.calls.insert(REFERENCES.into(), vec![first, second]);
+        });
+        act(cx, &o, |s, w, cx| {
+            s.lsp_go_to(AskedKind::References, crate::lsp::Show::List, w, cx)
+        });
+        wait(cx, "the references", |cx| {
+            present(cx, o.window, "reference-file-proj/b.txt")
+        });
+        click(cx, o.window, "references-open-in-editor");
+        let title = label(cx, o.window, "center-tab-results-0");
+        assert_eq!(title, "References: refund");
+        assert_eq!(
+            label(cx, o.window, "results-heading"),
+            "References to refund"
+        );
+        assert_eq!(label(cx, o.window, "results-counts"), "1 result in 1 file");
+        click(cx, o.window, "results-refresh");
+        wait(cx, "the second answer", |cx| {
+            label(cx, o.window, "results-counts") == "2 results in 2 files"
+        });
+        assert_eq!(script.recorder.with(REFERENCES).len(), 2);
+        assert!(!present(cx, o.window, "reference-file-proj/c.txt"));
+
+        // Enter opens the place, marked.
+        click(cx, o.window, "results-row-1");
+        keys(cx, &o, "enter");
+        assert_eq!(here(cx, &o), ("b.txt".into(), Position::new(1, 4)));
+        act(cx, &o, |s, w, cx| s.go_back(w, cx));
+
+        // A server that does not offer it.
+        let mut capabilities = Script::default_capabilities();
+        capabilities["referencesProvider"] = json!(false);
+        let without = Script {
+            capabilities: Some(capabilities),
+            ..Script::default()
+        };
+        relaunch(cx, &o, &without);
+        open(cx, &o, "a.txt");
+        act(cx, &o, |s, w, cx| s.go_back(w, cx));
+        wait(cx, "the message", |cx| {
+            click(cx, o.window, "results-refresh");
+            let texts = with(cx, o.window, |w, cx| crate::toast::texts(w, cx));
+            texts.contains(&"No language server answers for this file".to_owned())
+        });
+        let counts = label(cx, o.window, "results-counts");
+        assert_eq!(counts, "2 results in 2 files");
     }
 
     /// US3.5, US3.7.

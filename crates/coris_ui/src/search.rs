@@ -8,30 +8,31 @@
 //! streams one file at a time into the list. Each run has a generation;
 //! results of an older run are dropped, and its walk is told to stop.
 
-use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use coris_project::listing::Listing;
+pub(crate) use coris_project::listing::group;
 use coris_project::replace::Replacement;
 use coris_project::results::{FileLines, ResultList, Row, Settled, View};
-use coris_project::search::{
-    FileResult, FolderFilter, LIMIT, LineMatch, Matcher, PathFilter, Query, SearchOptions,
-    search_folder,
-};
-use coris_workspace::ProjectId;
+use coris_project::search::{FileResult, Folder, LineMatch, Matcher, Plan, Query, Request};
 use futures::FutureExt as _;
+use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, Role, ScrollStrategy, Stateful,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, DismissEvent, Div,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable as _, HighlightStyle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, Role, ScrollStrategy, Stateful,
     StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText, Subscription,
-    Task, TestSupportExt as _, UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
+    Task, TestSupportExt as _, UniformListScrollHandle, WeakEntity, Window, anchored, deferred,
+    div, point, px, uniform_list,
 };
 
 use crate::editor::Editors;
@@ -47,15 +48,6 @@ pub const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// How often found files are taken into the list while the search runs.
 const FLUSH: Duration = Duration::from_millis(50);
-
-/// A folder the search can cover.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SearchFolder {
-    pub id: ProjectId,
-    pub name: String,
-    pub root: PathBuf,
-    pub hide_ignored: bool,
-}
 
 /// A match to show in the editor.
 #[derive(Clone, Debug)]
@@ -103,6 +95,21 @@ pub enum SearchEvent {
     StopReplacing,
     /// The link to the files that failed.
     ShowFailures,
+    /// "Send to agent": the list, or what is under a row of it (`080`).
+    Send(Listing),
+    /// "Open in editor".
+    OpenTab(Listing),
+    /// "Open New Search Editor".
+    NewTab,
+    /// The same for the only match of a listing.
+    SendMatch(Listing),
+}
+
+/// The open menu of a row.
+struct RowMenu {
+    at: Point<Pixels>,
+    popup: Entity<PopupMenu>,
+    _closed: Subscription,
 }
 
 pub struct SearchPanel {
@@ -129,17 +136,20 @@ pub struct SearchPanel {
     /// The link to the files the last one left alone.
     failures: Option<String>,
     details_open: bool,
-    folders: Vec<SearchFolder>,
+    folders: Vec<Folder>,
     pub(crate) list: ResultList,
     /// Of the result list.
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    menu: Option<RowMenu>,
     truncated: bool,
     skipped_ignored: bool,
     searched: bool,
     error: Option<String>,
     matcher: Option<Matcher>,
     generation: u64,
+    /// What gave the list.
+    asked: Request,
     cancel: Arc<AtomicBool>,
     running: Option<Task<()>>,
     debounce: Option<Task<()>>,
@@ -147,6 +157,55 @@ pub struct SearchPanel {
 }
 
 impl EventEmitter<SearchEvent> for SearchPanel {}
+
+/// The files open in tabs, for "Search only in Open Editors".
+pub(crate) fn open_files(editors: Option<&WeakEntity<Editors>>, cx: &App) -> Vec<PathBuf> {
+    let Some(editors) = editors.and_then(|e| e.upgrade()) else {
+        return Vec::new();
+    };
+    let docs = editors.read(cx).docs().iter();
+    docs.map(|d| d.path.clone()).collect()
+}
+
+/// Runs `plan` in the background and hands what it finds to `take` in
+/// batches; the last one says whether the search stopped at its limit. Setting
+/// `cancel` stops the walk, dropping the task the batches.
+pub(crate) fn stream<V: 'static>(
+    plan: Plan,
+    cancel: Arc<AtomicBool>,
+    cx: &mut Context<V>,
+    take: impl Fn(&mut V, Vec<(usize, FileResult)>, Option<bool>, &mut Context<V>) + 'static,
+) -> Task<()> {
+    // The walk's threads put what they find here; the interface takes it in
+    // batches, so ten thousand matches do not mean ten thousand renders, and
+    // no foreign thread wakes the interface.
+    let found: Arc<Mutex<Vec<(usize, FileResult)>>> = Arc::default();
+    let sink = found.clone();
+    let walk = cx.background_spawn(async move {
+        let push = |ix: usize, result: FileResult| {
+            if let Ok(mut found) = sink.lock() {
+                found.push((ix, result));
+            }
+        };
+        plan.run(&cancel, &push).truncated
+    });
+    cx.spawn(async move |this, cx| {
+        let batch = || std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut walk = walk.fuse();
+        loop {
+            let mut tick = cx.background_executor().timer(FLUSH).fuse();
+            let done = futures::select_biased! {
+                truncated = walk => Some(truncated),
+                _ = tick => None,
+            };
+            let batch = batch();
+            let alive = this.update(cx, |this, cx| take(this, batch, done, cx));
+            if alive.is_err() || done.is_some() {
+                return;
+            }
+        }
+    })
+}
 
 impl Drop for SearchPanel {
     /// A closed window stops its search.
@@ -203,12 +262,14 @@ impl SearchPanel {
             list: ResultList::default(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            menu: None,
             truncated: false,
             skipped_ignored: false,
             searched: false,
             error: None,
             matcher: None,
             generation: 0,
+            asked: Request::default(),
             cancel: Arc::new(AtomicBool::new(false)),
             running: None,
             debounce: None,
@@ -221,8 +282,13 @@ impl SearchPanel {
         self.editors = Some(editors);
     }
 
+    /// The folders a search covers, and the open files.
+    pub(crate) fn sources(&self) -> (&[Folder], Option<&WeakEntity<Editors>>) {
+        (&self.folders, self.editors.as_ref())
+    }
+
     /// The folders of the workspace that can be searched; a change re-runs.
-    pub fn set_folders(&mut self, folders: Vec<SearchFolder>, cx: &mut Context<Self>) {
+    pub fn set_folders(&mut self, folders: Vec<Folder>, cx: &mut Context<Self>) {
         if folders == self.folders {
             return;
         }
@@ -259,12 +325,19 @@ impl SearchPanel {
         }));
     }
 
-    fn query(&self, cx: &Context<Self>) -> Query {
-        Query {
-            text: self.input.read(cx).value().to_string(),
-            match_case: self.match_case,
-            whole_word: self.whole_word,
-            regex: self.regex,
+    /// What the fields and toggles ask for now.
+    fn request(&self, cx: &App) -> Request {
+        Request {
+            query: Query {
+                text: self.input.read(cx).value().to_string(),
+                match_case: self.match_case,
+                whole_word: self.whole_word,
+                regex: self.regex,
+            },
+            include: self.include.read(cx).value().to_string(),
+            exclude: self.exclude.read(cx).value().to_string(),
+            open_only: self.open_only,
+            use_ignore: self.use_ignore,
         }
     }
 
@@ -285,125 +358,40 @@ impl SearchPanel {
         self.matcher = None;
         self.searched = false;
         cx.emit(SearchEvent::Cleared);
-        let query = self.query(cx);
-        if query.text.is_empty() {
-            cx.notify();
-            return;
-        }
-        let matcher = match query.matcher() {
-            Ok(m) => m,
+        self.asked = self.request(cx);
+        let open = open_files(self.editors.as_ref(), cx);
+        let plan = match self.asked.plan(&self.folders, &open) {
+            Ok(Some(plan)) => plan,
+            Ok(None) => {
+                cx.notify();
+                return;
+            }
             Err(e) => {
                 self.error = Some(e);
                 cx.notify();
                 return;
             }
         };
-        let names: Vec<&str> = if self.folders.len() > 1 {
-            self.folders.iter().map(|f| f.name.as_str()).collect()
-        } else {
-            Vec::new()
-        };
-        let filter = PathFilter::parse(
-            &self.include.read(cx).value(),
-            &self.exclude.read(cx).value(),
-            &names,
-        );
-        let filter = match filter {
-            Ok(filter) => filter,
-            Err(e) => {
-                self.error = Some(e);
-                cx.notify();
-                return;
-            }
-        };
-        let open: Vec<PathBuf> = match self.editors.as_ref().and_then(|e| e.upgrade()) {
-            Some(editors) if self.open_only => editors
-                .read(cx)
-                .docs()
-                .iter()
-                .map(|d| d.path.clone())
-                .collect(),
-            _ => Vec::new(),
-        };
-        let use_ignore = self.use_ignore;
-        let folders: Vec<(SearchFolder, FolderFilter)> = self
-            .folders
-            .iter()
-            .filter_map(|f| {
-                let mut only = filter.folder(&f.name)?;
-                if self.open_only {
-                    let files: HashSet<PathBuf> = open
-                        .iter()
-                        .filter_map(|p| p.strip_prefix(&f.root).ok())
-                        .map(Path::to_path_buf)
-                        .collect();
-                    only = only.only(files);
-                }
-                Some((f.clone(), only))
-            })
-            .collect();
-        self.skipped_ignored = use_ignore && folders.iter().any(|(f, _)| f.hide_ignored);
-        let names = folders
-            .iter()
-            .map(|(f, _)| (f.name.clone(), f.root.clone()));
-        self.list = ResultList::new(names.collect(), self.list.view());
-        self.matcher = Some(matcher.clone());
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = cancel.clone();
+        self.skipped_ignored = plan.skips_ignored();
+        self.list = ResultList::new(plan.folders(), self.list.view());
+        self.matcher = Some(plan.matcher().clone());
+        self.cancel = Arc::default();
         let generation = self.generation;
-        // The walk's threads put what they find here; the interface takes it
-        // in batches, so ten thousand matches do not mean ten thousand
-        // renders, and no foreign thread wakes the interface.
-        let found: Arc<Mutex<Vec<(usize, FileResult)>>> = Arc::default();
-        let sink = found.clone();
-        let walk = cx.background_spawn(async move {
-            let count = AtomicUsize::new(0);
-            let mut truncated = false;
-            for (ix, (folder, filter)) in folders.into_iter().enumerate() {
-                let options = SearchOptions {
-                    hide_ignored: use_ignore && folder.hide_ignored,
-                    limit: LIMIT,
-                    filter,
-                };
-                let push = |result: FileResult| {
-                    if let Ok(mut found) = sink.lock() {
-                        found.push((ix, result));
-                    }
-                };
-                let outcome =
-                    search_folder(&folder.root, &matcher, &options, &cancel, &count, &push);
-                truncated |= outcome.truncated;
-                if outcome.cancelled || outcome.truncated {
-                    break;
+        self.running = Some(stream(
+            plan,
+            self.cancel.clone(),
+            cx,
+            move |this, batch, done, cx| {
+                this.add(generation, batch, cx);
+                if let Some(truncated) = done
+                    && this.generation == generation
+                {
+                    this.truncated = truncated;
+                    this.searched = true;
+                    cx.notify();
                 }
-            }
-            truncated
-        });
-        self.running = Some(cx.spawn(async move |this, cx| {
-            let take = || std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
-            let mut walk = walk.fuse();
-            loop {
-                let mut tick = cx.background_executor().timer(FLUSH).fuse();
-                let done = futures::select_biased! {
-                    truncated = walk => Some(truncated),
-                    _ = tick => None,
-                };
-                let batch = take();
-                let alive = this.update(cx, |this, cx| {
-                    this.add(generation, batch, cx);
-                    if let Some(truncated) = done
-                        && this.generation == generation
-                    {
-                        this.truncated = truncated;
-                        this.searched = true;
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() || done.is_some() {
-                    return;
-                }
-            }
-        }));
+            },
+        ));
         cx.notify();
     }
 
@@ -488,7 +476,25 @@ impl SearchPanel {
 
     /// The keys of the list, as those of the References list. Replace and
     /// Dismiss are actions.
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if key == "menu" || key == "f10" && event.keystroke.modifiers.shift {
+            // Under the selected row.
+            let selected = self.list.selected();
+            let mut rows = self.list.rows().iter();
+            if let Some(at) = rows.position(|(row, _)| Some(*row) == selected) {
+                let list = self.scroll.0.borrow().base_handle.clone();
+                let depth = self.list.rows()[at].1;
+                let below = point(
+                    size(theme::TREE_INDENT * (depth + 1) as f32),
+                    size(theme::TREE_ROW_HEIGHT * (at + 1) as f32),
+                );
+                let at = list.bounds().origin + list.offset() + below;
+                self.open_menu(at, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if event.keystroke.modifiers.modified() {
             return;
         }
@@ -503,6 +509,94 @@ impl SearchPanel {
         }
         self.show_selected();
         cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// As while a search runs, or after it.
+    #[cfg(test)]
+    pub(crate) fn set_searched(&mut self, searched: bool, cx: &mut Context<Self>) {
+        self.searched = searched;
+        cx.notify();
+    }
+
+    /// Whether the search ended with results.
+    pub(crate) fn has_listing(&self) -> bool {
+        self.searched && !self.list.is_empty()
+    }
+
+    /// A copy of what is under `row`, or of the whole list, once the search
+    /// ended with results (`080`).
+    pub(crate) fn listing(&self, row: Option<Row>) -> Option<Listing> {
+        self.has_listing()
+            .then(|| self.list.listing(row, &self.asked, self.truncated))
+    }
+
+    /// The menu of the selected row (`080` US2), at `at` in the window. Its
+    /// items act on the row selected then, which stays the same when the
+    /// list changes under the menu.
+    fn open_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.list.selected() else {
+            return;
+        };
+        window.focus(&self.focus, cx);
+        let ready = self.searched;
+        let panel = cx.entity().downgrade();
+        type Act = fn(&mut SearchPanel, Row, &mut Context<SearchPanel>);
+        let item = move |label: &'static str, on: bool, act: Act| {
+            let panel = panel.clone();
+            PopupMenuItem::new(label)
+                .disabled(!on)
+                .on_click(move |_, _, cx| {
+                    let act = |this: &mut Self, cx: &mut Context<Self>| {
+                        if let Some(row) = this.list.selected() {
+                            act(this, row, cx);
+                        }
+                    };
+                    panel.update(cx, act).ok();
+                })
+        };
+        let before = self.focus.clone();
+        let popup = PopupMenu::build(window, cx, |menu, _, _| {
+            menu.action_context(before)
+                .when(matches!(row, Row::File(..) | Row::Match(..)), |menu| {
+                    menu.item(item("Open", true, |this, row, cx| {
+                        let row = match row {
+                            Row::File(fi, i) => Row::Match(fi, i, 0),
+                            row => row,
+                        };
+                        this.open(row, false, true, cx);
+                    }))
+                })
+                .item(item("Send to Agent", ready, |this, row, cx| {
+                    if let Some(listing) = this.listing(Some(row)) {
+                        cx.emit(match row {
+                            Row::Match(..) => SearchEvent::SendMatch(listing),
+                            _ => SearchEvent::Send(listing),
+                        });
+                    }
+                }))
+                .item(item("Copy", ready, |this, row, cx| {
+                    let text = this.listing(Some(row)).and_then(|listing| match row {
+                        Row::Match(..) => listing.first_line(),
+                        _ => Some(listing.text()),
+                    });
+                    if let Some(text) = text {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }))
+                .separator()
+                .item(item("Dismiss", true, |this, row, cx| this.dismiss(row, cx)))
+        });
+        let closed = cx.subscribe(&popup, |this, _, _: &DismissEvent, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        popup.focus_handle(cx).focus(window, cx);
+        self.menu = Some(RowMenu {
+            at,
+            popup,
+            _closed: closed,
+        });
         cx.notify();
     }
 
@@ -608,36 +702,26 @@ impl SearchPanel {
         if total == 0 {
             return self.searched.then(|| ("No results".to_string(), false));
         }
-        let count = if self.truncated {
-            format!("{}+", group(total))
-        } else {
-            group(total)
-        };
-        let results = if total == 1 && !self.truncated {
-            "result"
-        } else {
-            "results"
-        };
-        let in_files = if files == 1 { "file" } else { "files" };
-        let mut text = format!("{count} {results} in {files} {in_files}");
-        if self.skipped_ignored {
+        let mut text = counted(total, files, self.truncated);
+        if !self.searched {
+            text.push('\u{2026}');
+        } else if self.skipped_ignored {
             text.push_str(" \u{b7} ignored files skipped");
         }
         Some((text, false))
     }
 }
 
-/// 10000 → "10,000".
-pub(crate) fn group(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+/// "11 results in 4 files"; "10,000+" of a list that stopped at its limit.
+pub(crate) fn counted(total: usize, files: usize, truncated: bool) -> String {
+    let count = group(total);
+    let (more, results) = match (truncated, total) {
+        (true, _) => ("+", "results"),
+        (false, 1) => ("", "result"),
+        (false, _) => ("", "results"),
+    };
+    let in_files = if files == 1 { "file" } else { "files" };
+    format!("{count}{more} {results} in {files} {in_files}")
 }
 
 pub(crate) fn key(path: &Path) -> String {
@@ -684,11 +768,8 @@ fn toggle_box(name: &'static str, label: &'static str, icon: Codicon, on: bool) 
         ))
 }
 
-/// Why a drawn control does nothing (`specs/010-search`, Deviations).
-const NOT_YET: &str = "not available yet";
-
 /// A field's box (`.si`).
-fn field(height: f32) -> Div {
+pub(crate) fn field(height: f32) -> Div {
     div()
         .h(size(height))
         .flex()
@@ -703,17 +784,29 @@ fn field(height: f32) -> Div {
         .text_size(size(theme::TEXT_BASE))
 }
 
-/// A link in the summary line that does nothing yet.
-pub(crate) fn inert_link(name: &'static str, label: &'static str, token: u32) -> Stateful<Div> {
-    div()
+/// Why the links wait.
+pub(crate) const SEARCHING: &str = "available when the search ends";
+
+/// A link in the summary line, faded with the reason while it cannot act.
+pub(crate) fn summary_link(
+    name: &'static str,
+    label: &'static str,
+    token: u32,
+    why: Option<&'static str>,
+) -> Stateful<Div> {
+    let link = div()
         .id(name)
         .text_color(color(token))
-        .opacity(theme::DISABLED_OPACITY)
         .role(Role::Button)
         .aria_label(label)
-        .aria_description(NOT_YET)
-        .child(label)
-        .tooltip(move |window, cx| Tooltip::new(format!("{label} ({NOT_YET})")).build(window, cx))
+        .child(label);
+    match why {
+        None => link.cursor_pointer(),
+        Some(why) => link
+            .opacity(theme::DISABLED_OPACITY)
+            .aria_description(why)
+            .tooltip(move |window, cx| Tooltip::new(format!("{label} ({why})")).build(window, cx)),
+    }
 }
 
 pub(crate) fn highlighted(text: &str, ranges: &[Range<usize>]) -> StyledText {
@@ -881,6 +974,7 @@ impl SearchPanel {
         let (row, depth) = self.list.rows()[at];
         let selected = self.list.selected() == Some(row);
         let open = self.list.is_open(row);
+        let panel = cx.entity();
         let line = |id: String| {
             sidebar::tree_row(depth)
                 .id(ElementId::Name(id.into()))
@@ -892,6 +986,17 @@ impl SearchPanel {
                         this.bg(color(theme::SELECTED))
                     } else {
                         this.hover(|style| style.bg(color(theme::ELEVATED)))
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, {
+                    let panel = panel.clone();
+                    move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                        panel.update(cx, |this, cx| {
+                            this.list.select(row);
+                            this.open_menu(event.position, window, cx);
+                        });
+                        // The list would take the keys from the menu.
+                        window.prevent_default();
                     }
                 })
         };
@@ -1028,12 +1133,13 @@ impl SearchPanel {
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear(window, cx)))
                 .test_support()
                 .into_any_element(),
-            sidebar::disabled_action(
+            sidebar::action(
                 "search-new-editor",
                 "Open New Search Editor",
                 Codicon::NewFile,
-                NOT_YET,
             )
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SearchEvent::NewTab)))
+            .test_support()
             .into_any_element(),
             match self.list.view() {
                 View::List => {
@@ -1309,6 +1415,7 @@ impl Render for SearchPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let summary = self.summary().map(|(text, error)| {
             let links = !error && !self.list.is_empty();
+            let why = (!self.searched).then_some(SEARCHING);
             div()
                 .flex()
                 .flex_wrap()
@@ -1328,17 +1435,39 @@ impl Render for SearchPanel {
                 )
                 .when(links, |this| {
                     this.child("\u{a0}-\u{a0}")
-                        .child(inert_link(
-                            "search-open-in-editor",
-                            "Open in editor",
-                            theme::MUTED,
-                        ))
+                        .child(
+                            summary_link(
+                                "search-open-in-editor",
+                                "Open in editor",
+                                theme::PRIMARY,
+                                why,
+                            )
+                            .when(why.is_none(), |link| {
+                                link.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(listing) = this.listing(None) {
+                                        cx.emit(SearchEvent::OpenTab(listing));
+                                    }
+                                }))
+                            })
+                            .test_support(),
+                        )
                         .child("\u{a0}-\u{a0}")
-                        .child(inert_link(
-                            "search-send-to-agent",
-                            "Send to agent",
-                            theme::AGENT,
-                        ))
+                        .child(
+                            summary_link(
+                                "search-send-to-agent",
+                                "Send to agent",
+                                theme::AGENT,
+                                why,
+                            )
+                            .when(why.is_none(), |link| {
+                                link.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(listing) = this.listing(None) {
+                                        cx.emit(SearchEvent::Send(listing));
+                                    }
+                                }))
+                            })
+                            .test_support(),
+                        )
                 })
         });
         let link = |id: &'static str, label: String| {
@@ -1457,9 +1586,9 @@ impl Render for SearchPanel {
                     .id("search-results")
                     .key_context(LIST_CONTEXT)
                     .track_focus(&self.focus)
-                    .on_key_down(
-                        cx.listener(|this, event: &KeyDownEvent, _, cx| this.on_key(event, cx)),
-                    )
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        this.on_key(event, window, cx)
+                    }))
                     .when(self.list.selected().is_some(), |this| {
                         this.on_action(cx.listener(|this, _: &DismissSelected, _, cx| {
                             if let Some(row) = this.list.selected() {
@@ -1484,6 +1613,13 @@ impl Render for SearchPanel {
                         .min_h_0(),
                     ),
             )
+            .children(self.menu.as_ref().map(|menu| {
+                let popup = anchored()
+                    .position(menu.at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu.popup.clone());
+                deferred(div().absolute().child(popup)).with_priority(POPUP_PRIORITY)
+            }))
             .test_support()
     }
 }

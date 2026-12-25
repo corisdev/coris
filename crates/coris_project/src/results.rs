@@ -6,8 +6,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::listing::{Listing, Subject};
 use crate::replace::{LineOutcome, Listed};
-use crate::search::{FileResult, LineMatch, TreeNode, result_tree};
+use crate::search::{FileResult, LineMatch, Request, TreeNode, result_tree};
 
 /// View as List or View as Tree (`010` US4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -535,6 +536,35 @@ impl ResultList {
         out
     }
 
+    /// A copy of what is under `row`, or of the whole list, in the order of
+    /// the view, folded or not (`080`). `first`: the list was cut.
+    pub fn listing(&self, row: Option<Row>, asked: &Request, first: bool) -> Listing {
+        let key = row.map(|row| self.key(row));
+        let folders = self.folders.iter();
+        let folders = folders.map(|f| (f.name.clone(), f.root.clone())).collect();
+        let mut listing = Listing::new(Subject::Search(asked.clone()), folders);
+        listing.first = first && row.is_none();
+        let mut last = None;
+        for row in self.all_matches() {
+            let Row::Match(fi, i, m) = row else { continue };
+            if key.as_ref().is_some_and(|key| !self.is_under(row, key)) {
+                continue;
+            }
+            let file = &self.folders[fi].files[i];
+            if last.replace((fi, i)) != Some((fi, i)) {
+                let result = FileResult {
+                    path: file.rel.clone(),
+                    matches: Vec::new(),
+                };
+                listing.files.push((fi, result));
+            }
+            if let Some((_, result)) = listing.files.last_mut() {
+                result.matches.push(file.lines[m].found.clone());
+            }
+        }
+        listing
+    }
+
     /// After a replacement: replaced lines leave the list, and the lines
     /// left in a file move down by those added above them. When the selected
     /// match went, the next one is selected.
@@ -825,5 +855,41 @@ mod tests {
             }],
         }]);
         assert_eq!(show(&l), ["p", " f", ">  5", "  6"]);
+    }
+
+    /// The files of a listing with the numbers of their lines.
+    fn copied(list: &ResultList, row: Option<Row>) -> Vec<String> {
+        let listing = list.listing(row, &Request::default(), false);
+        let file = |(_, f): &(usize, FileResult)| {
+            let lines: Vec<u32> = f.matches.iter().map(|m| m.line).collect();
+            format!("{} {lines:?}", f.path.display())
+        };
+        listing.files.iter().map(file).collect()
+    }
+
+    #[test]
+    fn a_listing_has_what_is_under_a_row_in_the_order_of_the_view() {
+        let mut l = list(FILES, View::List);
+        let all = ["a/b/two [0, 2]", "a/one [0]", "top [0]"];
+        assert_eq!(copied(&l, None), all);
+        // Folded rows are in it too.
+        l.collapse_all();
+        assert_eq!(copied(&l, None), all);
+        l.expand_all();
+        assert_eq!(copied(&l, Some(Row::Folder(0))), all);
+        assert_eq!(copied(&l, Some(row_of(&l, "a/one"))), ["a/one [0]"]);
+        assert_eq!(copied(&l, Some(Row::Match(0, 0, 1))), ["a/b/two [2]"]);
+        assert!(l.listing(None, &Request::default(), true).first);
+        let one = l.listing(Some(Row::Folder(0)), &Request::default(), true);
+        assert!(!one.first, "the count is of the row alone");
+
+        // Directories come before files in the tree.
+        let mut l = list(&[("a", "x"), ("b/c", "x"), ("b/d/e", "x")], View::Tree);
+        assert_eq!(copied(&l, None), ["b/d/e [0]", "b/c [0]", "a [0]"]);
+        let b = row_of(&l, "b/ 2");
+        l.toggle(b);
+        assert_eq!(copied(&l, Some(b)), ["b/d/e [0]", "b/c [0]"]);
+        l.dismiss(b);
+        assert_eq!(copied(&l, None), ["a [0]"]);
     }
 }

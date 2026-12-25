@@ -68,7 +68,7 @@ Not part of this feature:
 - Q: Where are references listed? → A: In a References tab of their own in the right sidebar, as in VS Code and design `fca210c`; before, they took the place of the list in Search.
 - Q: Does the new list take the focus? → A: Yes, so that the arrows, Enter and Delete work at once, unless the user typed, moved the cursor or went elsewhere while the server answered.
 - Q: Which list do F4 and Shift F4 go through? → A: The one used last, Search or References; the other when that one is empty.
-- Q: Do "Open in editor" and "Send to agent" work? → A: Not yet. They are faded as in Search (`010` FR-013), until `080`.
+- Q: Do "Open in editor" and "Send to agent" work? → A: Yes, since `080-search-results-out`: a list of places opens in a tab or goes to the message box, and the callers of the first level can be sent.
 
 ### Session 2026-12-12
 

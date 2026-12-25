@@ -15,6 +15,7 @@ use coris_lsp::{HoverBlock, Location};
 use coris_lsp::{Launcher, LspEvent, Registry, ServerState, Standing};
 use coris_project::references::{Asked, AskedKind, Place};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt as _};
 use gpui_kit::base::input::{
     CompletionProvider, DefinitionProvider, Diagnostic as ComponentDiagnostic, DiagnosticSeverity,
@@ -929,23 +930,8 @@ impl Shell {
             self.end_diff_question(&asked.path, false, cx);
             return self.lsp_ask_calls(asked, offset, show, window, cx);
         }
-        let registry = &self.lsp.read(cx).registry;
-        let request = match asked.kind {
-            AskedKind::References => registry
-                .references(&asked.path, offset)
-                .map(FutureExt::boxed),
-            AskedKind::Definitions => registry
-                .definition(&asked.path, offset)
-                .map(FutureExt::boxed),
-            AskedKind::TypeDefinitions => registry
-                .type_definition(&asked.path, offset)
-                .map(FutureExt::boxed),
-            AskedKind::Implementations => registry
-                .implementation(&asked.path, offset)
-                .map(FutureExt::boxed),
-            AskedKind::Callers | AskedKind::Called => None,
-        };
-        let Some(request) = request else {
+        let Some(request) = self.lsp_places_of(&asked, offset, cx) else {
+            let registry = &self.lsp.read(cx).registry;
             if registry.has_server(&asked.path) {
                 let text = "The language server does not offer this";
                 crate::toast::show(crate::toast::Toast::note(text), window, cx);
@@ -964,6 +950,45 @@ impl Shell {
         self.references.update(cx, |r, _| r.asking = Some(asking));
     }
 
+    /// The request for the places of `asked`, from `offset` of its file; none
+    /// when no server offers it.
+    pub(crate) fn lsp_places_of(
+        &self,
+        asked: &Asked,
+        offset: usize,
+        cx: &App,
+    ) -> Option<BoxFuture<'static, Result<Vec<Location>, String>>> {
+        let registry = &self.lsp.read(cx).registry;
+        match asked.kind {
+            AskedKind::References => registry
+                .references(&asked.path, offset)
+                .map(FutureExt::boxed),
+            AskedKind::Definitions => registry
+                .definition(&asked.path, offset)
+                .map(FutureExt::boxed),
+            AskedKind::TypeDefinitions => registry
+                .type_definition(&asked.path, offset)
+                .map(FutureExt::boxed),
+            AskedKind::Implementations => registry
+                .implementation(&asked.path, offset)
+                .map(FutureExt::boxed),
+            AskedKind::Callers | AskedKind::Called => None,
+        }
+    }
+
+    pub(crate) fn say_none_found(&self, asked: &Asked, window: &mut Window, cx: &mut App) {
+        let what = match asked.kind {
+            AskedKind::References => "references",
+            AskedKind::Definitions => "definition",
+            AskedKind::TypeDefinitions => "type definition",
+            AskedKind::Implementations => "implementations",
+            AskedKind::Callers => "callers",
+            AskedKind::Called => "calls",
+        };
+        let text = format!("No {what} found for {}", asked.name);
+        crate::toast::show(crate::toast::Toast::note(text), window, cx);
+    }
+
     /// Opens the only place or lists them in the References tab, as `show`
     /// says; none says so (US5 s1, s3, s4, s7).
     pub(crate) fn lsp_show_locations(
@@ -975,16 +1000,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if found.is_empty() {
-            let what = match asked.kind {
-                AskedKind::References => "references",
-                AskedKind::Definitions => "definition",
-                AskedKind::TypeDefinitions => "type definition",
-                AskedKind::Implementations => "implementations",
-                AskedKind::Callers => "callers",
-                AskedKind::Called => "calls",
-            };
-            let text = format!("No {what} found for {}", asked.name);
-            crate::toast::show(crate::toast::Toast::note(text), window, cx);
+            self.say_none_found(&asked, window, cx);
             return;
         }
         if show == Show::Go && found.len() == 1 {

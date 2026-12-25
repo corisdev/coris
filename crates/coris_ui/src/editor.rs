@@ -2157,6 +2157,7 @@ pub fn center_tab_id(tab: CenterTab) -> String {
         CenterTab::Compare => "center-tab-Compare".into(),
         CenterTab::Plan(id) => format!("center-tab-plan-{}", id.0),
         CenterTab::Diagram(id) => format!("center-tab-diagram-{}", id.0),
+        CenterTab::Results(id) => format!("center-tab-results-{}", id.0),
         CenterTab::File(id) => format!("center-tab-file-{}", id.0),
         CenterTab::Diff(id) => format!("center-tab-diff-{}", id.0),
         CenterTab::Merge(id) => format!("center-tab-merge-{}", id.0),

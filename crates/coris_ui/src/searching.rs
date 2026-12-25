@@ -1,16 +1,19 @@
 //! What the shell does with the Search tab (`specs/010-search`): feed it the
 //! folders, open a match in the editor, and the keys that reach it.
 
-use coris_project::search::seed;
+use coris_project::search::{Folder, seed};
 #[cfg(target_os = "macos")]
 use gpui_kit::component::input::Replace;
+use gpui_kit::component::input::Search;
 use gpui_kit::{App, Context, Focusable as _, KeyBinding, Window, actions};
 
 use crate::editing::CONTEXT;
 use crate::editor::DocId;
 use crate::git_panel::unique_names;
+use crate::graph_view::FIND_KEY as FIND_IN_TAB_KEY;
 use crate::menus::ReplaceInFiles;
-use crate::search::{OpenMatch, SearchFolder};
+use crate::results_tab;
+use crate::search::OpenMatch;
 use crate::{CenterTab, RightTab, Shell};
 
 actions!(
@@ -22,7 +25,10 @@ actions!(
         ReplaceAll,
         ReplaceSelected,
         DismissSelected,
-        UndoFilesChange
+        UndoFilesChange,
+        NewSearchEditor,
+        OpenResultsInEditor,
+        SendResultsToAgent
     ]
 );
 
@@ -67,6 +73,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(selected_shown, ReplaceSelected, Some(PANEL_CONTEXT)),
         KeyBinding::new(dismiss, DismissSelected, Some(LIST_CONTEXT)),
     ]);
+    // Find in a results tab (`080`), from its rows and from its fields.
+    cx.bind_keys([
+        KeyBinding::new(FIND_IN_TAB_KEY, Search, Some(results_tab::CONTEXT)),
+        KeyBinding::new(FIND_IN_TAB_KEY, Search, Some("ResultsTab > Input")),
+    ]);
     cx.bind_keys([
         KeyBinding::new(FIND_KEY, FindInWorkspace, Some(CONTEXT)),
         // From a file or any field it still searches the workspace (`037`);
@@ -90,8 +101,7 @@ impl Shell {
             .iter()
             .zip(names)
             .filter(|(p, _)| p.available)
-            .map(|(p, name)| SearchFolder {
-                id: p.id,
+            .map(|(p, name)| Folder {
                 name,
                 root: p.root.clone(),
                 hide_ignored: self.settings.resolve(Some(&p.root)).search.use_ignore_files,
@@ -168,23 +178,40 @@ impl Shell {
         self.show_search(window, cx);
     }
 
+    /// The selection or the word at the cursor of a focused file (`055`).
+    pub(crate) fn search_seed(&self, regex: bool, window: &Window, cx: &App) -> Option<String> {
+        let state = &self.editors.read(cx).doc(self.active_doc()?)?.state;
+        let state = state.read(cx);
+        if !state.focus_handle(cx).is_focused(window) {
+            return None;
+        }
+        seed(&state.value(), state.selected_range(), regex)
+    }
+
     fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The selection or the word at the cursor of a focused file (`055`).
-        let seed = self.active_doc().and_then(|id| {
-            let state = self.editors.read(cx).doc(id)?.state.read(cx);
-            if !state.focus_handle(cx).is_focused(window) {
-                return None;
-            }
-            let regex = self.search.read(cx).regex();
-            seed(&state.value(), state.selected_range(), regex)
-        });
-        if let Some(text) = seed {
+        let regex = self.search.read(cx).regex();
+        if let Some(text) = self.search_seed(regex, window, cx) {
             self.search
                 .update(cx, |search, cx| search.set_query(&text, window, cx));
         }
         // A hidden sidebar comes back to show it.
         self.show_right(RightTab::Search, cx);
         self.focus_search(window, cx);
+    }
+
+    /// Whether the Search view has results of a search that ended (`080`).
+    pub(crate) fn can_send_results(&self, cx: &App) -> Result<(), &'static str> {
+        match self.search.read(cx).has_listing() {
+            true => Ok(()),
+            false => Err("no search results"),
+        }
+    }
+
+    /// Send Search Results to Agent.
+    pub(crate) fn send_search_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(listing) = self.search.read(cx).listing(None) {
+            self.send_results(&listing, window, cx);
+        }
     }
 
     pub(crate) fn next_match(&mut self, _: &NextMatch, _: &mut Window, cx: &mut Context<Self>) {

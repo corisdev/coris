@@ -741,6 +741,13 @@ pub fn terminal_palette() -> coris_terminal::Palette {
 pub const NAV_BUTTON_SIZE: f32 = 26.;
 pub const NAV_ICON_SIZE: f32 = 16.;
 pub const SEARCH_ICON_SIZE: f32 = 13.;
+
+/// Results in a tab (`SearchResults.dc.html`, `080`).
+pub const RESULTS_FIELD_WIDTH: f32 = 150.;
+pub const RESULTS_FILE_HEIGHT: f32 = 26.;
+pub const RESULTS_NUMBER_GAP: f32 = 18.;
+/// What Find found in the tab.
+pub const RESULTS_FOUND: u32 = SEARCH_TOGGLE_ON;
 /// A Back or Forward button with nowhere to go.
 pub const NAV_DISABLED_OPACITY: f32 = 0.6;
 pub const QUICK_PICK_WIDTH: f32 = 600.;

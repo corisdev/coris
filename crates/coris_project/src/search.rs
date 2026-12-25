@@ -755,9 +755,37 @@ fn cut(line: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
     (text, ranges)
 }
 
-/// Searches one file for the matcher; `None` when the file is
-/// skipped (too large, binary, unreadable) or has no match.
-fn search_file(path: &Path, matcher: &Matcher) -> Option<Vec<LineMatch>> {
+impl LineMatch {
+    /// A line found another way than by a [`Matcher`]: `text` is the whole
+    /// line, `ranges` what is marked in it.
+    pub(crate) fn of(line: u32, column: u32, text: &str, ranges: Vec<Range<usize>>) -> Self {
+        let (shown, marks) = match ranges.is_empty() {
+            true => (shorten(text), Vec::new()),
+            false => cut(text, &ranges),
+        };
+        Self {
+            line,
+            column,
+            text: shown,
+            ranges: marks,
+            mark: SavedMark::new(text),
+            count: ranges.len(),
+            long: Vec::new(),
+        }
+    }
+}
+
+/// The start of `text`, as long as a line of the list may be.
+pub(crate) fn shorten(text: &str) -> String {
+    if text.len() <= MAX_LINE {
+        return text.to_owned();
+    }
+    format!("{}{ELLIPSIS}", &text[..floor_boundary(text, MAX_LINE)])
+}
+
+/// The text of a file as it is searched; `None` when it is skipped: too
+/// large, binary or unreadable.
+pub(crate) fn searched_text(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
         return None;
@@ -768,7 +796,14 @@ fn search_file(path: &Path, matcher: &Matcher) -> Option<Vec<LineMatch>> {
     }
     let text = String::from_utf8_lossy(&bytes);
     // As the editor holds it, so `^` finds the first line's start.
-    let text = text.strip_prefix(BOM).unwrap_or(&text);
+    Some(text.strip_prefix(BOM).unwrap_or(&text).to_owned())
+}
+
+/// Searches one file for the matcher; `None` when the file is
+/// skipped (too large, binary, unreadable) or has no match.
+fn search_file(path: &Path, matcher: &Matcher) -> Option<Vec<LineMatch>> {
+    let text = searched_text(path)?;
+    let text = text.as_str();
     if !matcher.is_match(text) {
         return None;
     }
@@ -863,6 +898,134 @@ pub fn search_folder(
     Outcome {
         truncated: truncated.load(Ordering::Relaxed),
         cancelled: cancel.load(Ordering::Relaxed),
+    }
+}
+
+/// A folder that can be searched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    pub name: String,
+    pub root: PathBuf,
+    /// "Use ignore files in search" of the folder.
+    pub hide_ignored: bool,
+}
+
+/// What the user asked for in the fields of a search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub query: Query,
+    /// "files to include" and "files to exclude".
+    pub include: String,
+    pub exclude: String,
+    /// "Search only in Open Editors".
+    pub open_only: bool,
+    /// "Use Exclude Settings and Ignore Files".
+    pub use_ignore: bool,
+}
+
+impl Default for Request {
+    fn default() -> Self {
+        Self {
+            query: Query::default(),
+            include: String::new(),
+            exclude: String::new(),
+            open_only: false,
+            use_ignore: true,
+        }
+    }
+}
+
+impl Request {
+    /// What to search in `folders`; `open` are the files open in tabs, for
+    /// `open_only`. `None` for an empty query. Err: a message for the
+    /// summary line.
+    pub fn plan(&self, folders: &[Folder], open: &[PathBuf]) -> Result<Option<Plan>, String> {
+        if self.query.text.is_empty() {
+            return Ok(None);
+        }
+        let matcher = self.query.matcher()?;
+        let names: Vec<&str> = if folders.len() > 1 {
+            folders.iter().map(|f| f.name.as_str()).collect()
+        } else {
+            Vec::new()
+        };
+        let filter = PathFilter::parse(&self.include, &self.exclude, &names)?;
+        let folders = folders
+            .iter()
+            .filter_map(|folder| {
+                let mut only = filter.folder(&folder.name)?;
+                if self.open_only {
+                    let files = open
+                        .iter()
+                        .filter_map(|p| p.strip_prefix(&folder.root).ok())
+                        .map(Path::to_path_buf)
+                        .collect();
+                    only = only.only(files);
+                }
+                let options = SearchOptions {
+                    hide_ignored: self.use_ignore && folder.hide_ignored,
+                    limit: LIMIT,
+                    filter: only,
+                };
+                Some((folder.name.clone(), folder.root.clone(), options))
+            })
+            .collect();
+        Ok(Some(Plan { matcher, folders }))
+    }
+
+    /// The folders that "files to include" names as a whole (`./api`) out of
+    /// `folders`, then its other patterns.
+    pub(crate) fn included(&self, folders: &[&str]) -> (Vec<String>, Vec<&str>) {
+        let (mut whole, mut patterns) = (Vec::new(), Vec::new());
+        for item in split(&self.include) {
+            let name = item
+                .strip_prefix("./")
+                .map(|n| unescape(n.trim_end_matches('/')));
+            match name.filter(|n| folders.contains(&n.as_str())) {
+                Some(name) => whole.push(name),
+                None => patterns.push(item),
+            }
+        }
+        (whole, patterns)
+    }
+}
+
+/// A search ready to run.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    matcher: Matcher,
+    /// Name, root and how each folder is searched.
+    folders: Vec<(String, PathBuf, SearchOptions)>,
+}
+
+impl Plan {
+    pub fn matcher(&self) -> &Matcher {
+        &self.matcher
+    }
+
+    /// The folders searched: name and root.
+    pub fn folders(&self) -> Vec<(String, PathBuf)> {
+        let folders = self.folders.iter();
+        folders.map(|(n, r, _)| (n.clone(), r.clone())).collect()
+    }
+
+    /// Whether ignored files are left out somewhere.
+    pub fn skips_ignored(&self) -> bool {
+        self.folders.iter().any(|(_, _, o)| o.hide_ignored)
+    }
+
+    /// Searches the folders one after the other, under one limit; `found`
+    /// gets each file with the index of its folder.
+    pub fn run(&self, cancel: &AtomicBool, found: &(dyn Fn(usize, FileResult) + Sync)) -> Outcome {
+        let count = AtomicUsize::new(0);
+        for (ix, (_, root, options)) in self.folders.iter().enumerate() {
+            let push = |result: FileResult| found(ix, result);
+            let outcome = search_folder(root, &self.matcher, options, cancel, &count, &push);
+            if outcome.cancelled || outcome.truncated {
+                return outcome;
+            }
+        }
+        Outcome::default()
     }
 }
 
@@ -1513,5 +1676,84 @@ mod tests {
         eprintln!("exclude: first {first:?}, all {whole:?}; ./d5: all {narrowed:?}");
         assert!(first.as_millis() < 1000, "first result after {first:?}");
         assert!(narrowed < whole, "{narrowed:?} vs {whole:?}");
+    }
+
+    fn folder(name: &str, root: &Path) -> Folder {
+        Folder {
+            name: name.into(),
+            root: root.join(name),
+            hide_ignored: true,
+        }
+    }
+
+    fn planned(plan: &Plan) -> (Vec<String>, Outcome) {
+        let out = Mutex::new(Vec::new());
+        let outcome = plan.run(&AtomicBool::new(false), &|ix, r| {
+            let path = r.path.to_string_lossy().replace('\\', "/");
+            out.lock().unwrap().push(format!("{ix}:{path}"));
+        });
+        let mut files = out.into_inner().unwrap();
+        files.sort();
+        (files, outcome)
+    }
+
+    #[test]
+    fn a_request_says_what_is_searched() {
+        let d = tempdir().unwrap();
+        put(d.path(), "api/a.rs", b"needle");
+        put(d.path(), "api/b.txt", b"needle");
+        put(d.path(), "api/.gitignore", b"c.rs");
+        put(d.path(), "api/c.rs", b"needle");
+        put(d.path(), "web/a.rs", b"needle");
+        let folders = [folder("api", d.path()), folder("web", d.path())];
+        let ask = |change: &dyn Fn(&mut Request)| {
+            let mut request = Request {
+                query: q("needle"),
+                ..Request::default()
+            };
+            change(&mut request);
+            request.plan(&folders, &[d.path().join("web/a.rs")])
+        };
+        let files = |change: &dyn Fn(&mut Request)| planned(&ask(change).unwrap().unwrap()).0;
+
+        let all = ask(&|_| {}).unwrap().unwrap();
+        assert_eq!(planned(&all).0, ["0:a.rs", "0:b.txt", "1:a.rs"]);
+        assert!(all.skips_ignored());
+        assert_eq!(files(&|r| r.exclude = "*.txt".into()), ["0:a.rs", "1:a.rs"]);
+        assert_eq!(files(&|r| r.open_only = true), ["1:a.rs"]);
+        let ignored = ask(&|r| r.use_ignore = false).unwrap().unwrap();
+        assert_eq!(planned(&ignored).0.len(), 4);
+        assert!(!ignored.skips_ignored());
+        // A folder that is not searched is not counted.
+        let web = ask(&|r| r.include = "./web".into()).unwrap().unwrap();
+        assert_eq!(web.folders(), [("web".into(), d.path().join("web"))]);
+        assert_eq!(planned(&web).0, ["0:a.rs"]);
+
+        assert!(ask(&|r| r.query.text.clear()).unwrap().is_none());
+        let wrong = |r: &mut Request| (r.query.text, r.query.regex) = ("(".into(), true);
+        assert!(ask(&wrong).is_err());
+        assert!(ask(&|r| r.include = "[".into()).is_err());
+        let cancelled = all.run(&AtomicBool::new(true), &|_, _| panic!("cancelled"));
+        assert!(cancelled.cancelled);
+    }
+
+    #[test]
+    fn the_folders_of_a_request_share_one_limit() {
+        let d = tempdir().unwrap();
+        put(d.path(), "api/a", "x\n".repeat(LIMIT - 1).as_bytes());
+        put(d.path(), "web/a", b"x x x");
+        let request = Request {
+            query: q("x"),
+            ..Request::default()
+        };
+        let folders = [folder("api", d.path()), folder("web", d.path())];
+        let plan = request.plan(&folders, &[]).unwrap().unwrap();
+        let count = AtomicUsize::new(0);
+        let outcome = plan.run(&AtomicBool::new(false), &|_, r| {
+            let n = r.matches.iter().map(|m| m.count).sum();
+            count.fetch_add(n, Ordering::SeqCst);
+        });
+        assert!(outcome.truncated);
+        assert_eq!(count.into_inner(), LIMIT);
     }
 }

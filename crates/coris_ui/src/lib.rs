@@ -79,6 +79,7 @@ mod rebase_view;
 mod references;
 mod rename_symbol;
 mod replacing;
+mod results_tab;
 mod review_diff;
 mod right_sidebar;
 mod sample;
@@ -87,6 +88,7 @@ mod sample_repo;
 mod scrollbars;
 mod search;
 mod searching;
+mod sending_results;
 mod session_menu;
 mod sessions;
 mod settings_view;
@@ -187,6 +189,8 @@ pub enum CenterTab {
     Plan(plan_tab::PlanTabId),
     /// A diagram alone (`079` US3).
     Diagram(diagram_tab::DiagramTabId),
+    /// Results kept in a tab (`080` US3).
+    Results(results_tab::ResultsTabId),
     /// The output of a background task (`073` US4).
     TaskOutput(task_output::OutputId),
 }
@@ -549,6 +553,8 @@ pub struct Shell {
     next_plan_tab: usize,
     diagram_tabs: Vec<diagram_tab::DiagramTab>,
     next_diagram_tab: usize,
+    results_tabs: Vec<(results_tab::ResultsTabId, Entity<results_tab::ResultsTab>)>,
+    next_results_tab: usize,
     /// Attempts that did not start, with why (`066` US1.6).
     failed_attempts: Vec<compare_view::FailedAttempt>,
     /// The open branch picker, over the window.
@@ -794,6 +800,12 @@ impl Shell {
                 SearchEvent::Replace(request) => this.request_replace(request.clone(), window, cx),
                 SearchEvent::StopReplacing => this.stop_replacing(),
                 SearchEvent::ShowFailures => this.show_failures(window, cx),
+                SearchEvent::Send(listing) => this.send_results(listing, window, cx),
+                SearchEvent::OpenTab(listing) => {
+                    this.open_results(listing.clone(), None, window, cx);
+                }
+                SearchEvent::NewTab => this.new_search_editor(window, cx),
+                SearchEvent::SendMatch(listing) => this.send_match(listing, window, cx),
                 SearchEvent::Cleared => {
                     this.step_references = false;
                     this.editors
@@ -925,6 +937,8 @@ impl Shell {
             next_plan_tab: 0,
             diagram_tabs: Vec::new(),
             next_diagram_tab: 0,
+            results_tabs: Vec::new(),
+            next_results_tab: 0,
             failed_attempts: Vec::new(),
             picker: None,
             terminals: terminals::TerminalList::new(),
@@ -1312,6 +1326,7 @@ impl Shell {
                 | CenterTab::Merge(_)
                 | CenterTab::Plan(_)
                 | CenterTab::Diagram(_)
+                | CenterTab::Results(_)
                 | CenterTab::TaskOutput(_)
         ) {
             self.scroll_to_tab(tab, cx);
@@ -1395,6 +1410,7 @@ impl Render for Shell {
                     | CenterTab::Compare
                     | CenterTab::Plan(_)
                     | CenterTab::Diagram(_)
+                    | CenterTab::Results(_)
                     | CenterTab::TaskOutput(_)
             );
         let merge_active = matches!(self.center, CenterTab::Merge(_));
@@ -1564,6 +1580,23 @@ impl Render for Shell {
                             },
                         ))
                     })
+                    .when(self.can_send_results(cx).is_ok(), |el| {
+                        el.on_action(cx.listener(
+                            |this, _: &searching::SendResultsToAgent, window, cx| {
+                                this.send_search_results(window, cx)
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &searching::OpenResultsInEditor, window, cx| {
+                                this.open_search_results(window, cx)
+                            },
+                        ))
+                    })
+                    .on_action(
+                        cx.listener(|this, _: &searching::NewSearchEditor, window, cx| {
+                            this.new_search_editor(window, cx)
+                        }),
+                    )
                     .on_action(cx.listener(Self::next_match))
                     .on_action(cx.listener(Self::previous_match))
             })
@@ -1605,6 +1638,9 @@ impl Render for Shell {
                         this.focus_center(window, cx);
                     } else if let CenterTab::Diagram(id) = this.center {
                         this.close_diagram_tab(id, cx);
+                        this.focus_center(window, cx);
+                    } else if let CenterTab::Results(id) = this.center {
+                        this.close_results_tab(id, cx);
                         this.focus_center(window, cx);
                     } else if this.center == CenterTab::Compare {
                         this.close_compare(cx);

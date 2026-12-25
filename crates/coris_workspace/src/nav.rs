@@ -1,7 +1,8 @@
 //! Go Back and Go Forward (`specs/008-command-palette`, research R17): the
 //! places a window has shown, in order, and where the user is among them.
 //!
-//! A place is an editor tab with its caret line, or a session's Chat tab.
+//! A place is an editor tab with its caret line, a session's Chat tab, or a
+//! diff or results tab.
 //! Only jumps the app makes are recorded; the caller decides which.
 
 use std::path::PathBuf;
@@ -22,6 +23,8 @@ pub enum Place {
     Session(String),
     /// A diff tab, by its number, that a file was opened from (`078`).
     Diff(usize),
+    /// A results tab, by its number (`080`).
+    Results(usize),
 }
 
 /// The places behind and ahead of the one being shown.
@@ -145,6 +148,18 @@ mod tests {
         assert_eq!(h.forward(live), Some(session("s")));
         assert_eq!(h.forward(live), Some(file("b", 5)));
         assert_eq!(h.forward(live), None);
+    }
+
+    /// A closed results tab is passed over (`080`).
+    #[test]
+    fn a_results_tab_is_a_place_while_it_is_open() {
+        let mut h = History::default();
+        h.visit(file("a", 0));
+        h.visit(Place::Results(1));
+        h.visit(Place::Results(2));
+        h.visit(file("b", 0));
+        assert_eq!(h.back(|p| *p != Place::Results(2)), Some(Place::Results(1)));
+        assert_eq!(h.back(live), Some(file("a", 0)));
     }
 
     #[test]

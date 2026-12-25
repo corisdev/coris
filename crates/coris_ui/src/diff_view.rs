@@ -1400,6 +1400,7 @@ impl Shell {
             CenterTab::Compare => self.compare.is_some(),
             CenterTab::Plan(id) => self.has_plan_tab(id),
             CenterTab::Diagram(id) => self.diagram_tab(id).is_some(),
+            CenterTab::Results(id) => self.results_tab(id).is_some(),
             _ => true,
         };
         if open(tab) {

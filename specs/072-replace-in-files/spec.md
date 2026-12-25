@@ -21,7 +21,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 | Left out | Where it goes |
 |---|---|
 | Replace inside one file | The find bar of a file, `010-search` US5 |
-| Open New Search Editor, "Open in editor", "Send to agent" | Later specs; stay faded |
+| Open New Search Editor, "Open in editor", "Send to agent" | `080-search-results-out` |
 | A diff tab for each file before replacing | Not planned: the list shows every change, and Changes shows them after |
 | Renaming a symbol | The language server spec for rename and code actions |
 | Matches that span lines | The search works line by line (`010`) |
