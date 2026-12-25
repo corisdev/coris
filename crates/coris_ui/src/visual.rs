@@ -626,7 +626,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         Fonts::install(cx);
-        apply_theme(Default::default(), cx);
+        apply_theme(&Default::default(), cx);
         git_panel::init(cx);
         editing::init(cx);
         crate::agent_sessions::init(cx);
@@ -728,8 +728,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         ..Default::default()
     };
     cx.update(|cx| {
-        shell.update(cx, |shell, _| shell.appearance = appearance);
-        apply_theme(appearance, cx);
+        shell.update(cx, |shell, _| shell.appearance = appearance.clone());
+        apply_theme(&appearance, cx);
     });
     for _ in 0..20 {
         cx.run_until_parked();
@@ -2194,7 +2194,7 @@ fn banners(out: &Path) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         Fonts::install(cx);
-        apply_theme(Default::default(), cx);
+        apply_theme(&Default::default(), cx);
     });
     let window = cx
         .open_offscreen_window(size(px(400.), px(160.)), |window, cx| {

@@ -3325,7 +3325,7 @@ mod tests {
             vivid: false,
             ..Default::default()
         };
-        cx.update(|cx| crate::apply_theme(classic, cx));
+        cx.update(|cx| crate::apply_theme(&classic, cx));
         cx.run_until_parked();
         assert_eq!(keyword(cx), gpui_kit::rgb(0xc678dd).into());
     }

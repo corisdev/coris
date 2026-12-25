@@ -72,8 +72,8 @@ impl Shell {
             .settings
             .resolve(self.workspace.projects.first().map(|p| p.root.as_path()));
         if all.appearance != self.appearance {
-            self.appearance = all.appearance;
-            crate::apply_theme(all.appearance, cx);
+            self.appearance = all.appearance.clone();
+            crate::apply_theme(&all.appearance, cx);
             if let Some(picker) = &self.theme_picker {
                 picker.update(cx, |picker, _| picker.saved = all.appearance);
             }

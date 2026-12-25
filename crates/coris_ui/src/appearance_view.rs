@@ -385,7 +385,7 @@ impl Shell {
     }
 
     fn code_switches(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = self.appearance;
+        let now = &self.appearance;
         let switches = [
             (
                 "Vivid colors",

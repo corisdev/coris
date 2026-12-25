@@ -18,7 +18,10 @@ mod write;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub use appearance::{AppearanceSettings, ColorTheme};
+pub use appearance::{
+    AppearanceSettings, ChatWidth, ColorTheme, Density, FontInUse, FontNote, FontRow, FontUse,
+    ReduceMotion,
+};
 pub use layers::{Layer, LayerError, SettingsStore};
 
 /// The content of one layer: a JSON object.
@@ -70,24 +73,29 @@ pub struct Settings {
     pub chat: ChatSettings,
 }
 
-/// A text size in pixels, for `editor.font_size`, `terminal.font_size` and
-/// `chat.font_size`. A number out of range is clamped to it and a fraction
-/// rounded, so a size typed by hand still applies; anything else is a
-/// wrongly typed value.
+/// A text size in pixels between `MIN` and `MAX`. A number out of range is
+/// clamped to it and a fraction rounded, so a size typed by hand still
+/// applies; anything else is a wrongly typed value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "f64")]
-pub struct FontSize(u16);
+pub struct PixelSize<const MIN: u16, const MAX: u16>(u16);
 
-impl FontSize {
-    pub const MIN: u16 = 8;
-    pub const MAX: u16 = 32;
+/// `editor.font_size`, `terminal.font_size` and `chat.font_size`.
+pub type FontSize = PixelSize<8, 32>;
+
+/// `appearance.interface_font_size` and `appearance.code_font_size`.
+pub type AppearanceSize = PixelSize<11, 18>;
+
+impl<const MIN: u16, const MAX: u16> PixelSize<MIN, MAX> {
+    pub const MIN: u16 = MIN;
+    pub const MAX: u16 = MAX;
 
     /// `px` clamped to [`MIN`](Self::MIN)..=[`MAX`](Self::MAX).
     pub const fn new(px: u16) -> Self {
-        Self(if px < Self::MIN {
-            Self::MIN
-        } else if px > Self::MAX {
-            Self::MAX
+        Self(if px < MIN {
+            MIN
+        } else if px > MAX {
+            MAX
         } else {
             px
         })
@@ -98,7 +106,7 @@ impl FontSize {
     }
 }
 
-impl From<f64> for FontSize {
+impl<const MIN: u16, const MAX: u16> From<f64> for PixelSize<MIN, MAX> {
     fn from(px: f64) -> Self {
         Self::new(px.round().clamp(0., f64::from(u16::MAX)) as u16)
     }
@@ -720,6 +728,8 @@ mod tests {
         assert_eq!(settings.chat.font_size.px(), FontSize::MIN);
         assert_eq!(FontSize::new(40), FontSize::new(FontSize::MAX));
         assert_eq!(serde_json::to_value(FontSize::new(20)).unwrap(), 20);
+        let wide = |px: f64| AppearanceSize::from(px).px();
+        assert_eq!([2., 11.4, 17.5, 400.].map(wide), [11, 11, 18, 18]);
     }
 
     #[test]

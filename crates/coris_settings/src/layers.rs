@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::write::is_user_only;
-use crate::{AgentSettings, Scope, Settings, SettingsScope, Table, USER_ONLY};
+use crate::{AgentSettings, FontSize, Scope, Settings, SettingsScope, Table, USER_ONLY};
 
 /// Where and why a settings file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +170,26 @@ fn strip_user_only(mut table: Table) -> Table {
         remove_path(&mut table, key);
     }
     table
+}
+
+/// The text sizes that follow `appearance` where no layer sets them (`016`).
+const SIZES: [&str; 3] = ["editor.font_size", "terminal.font_size", "chat.font_size"];
+
+/// Gives the [`SIZES`] that are not `set` the size of `appearance`: code for
+/// the editor and terminals, one pixel above the interface for the chat.
+fn follow_appearance(settings: &mut Settings, set: [bool; 3]) {
+    let code = FontSize::new(settings.appearance.code_font_size.px());
+    let chat = FontSize::new(settings.appearance.interface_font_size.px() + 1);
+    let sizes = [
+        (&mut settings.editor.font_size, code),
+        (&mut settings.terminal.font_size, code),
+        (&mut settings.chat.font_size, chat),
+    ];
+    for ((size, follows), set) in sizes.into_iter().zip(set) {
+        if !set {
+            *size = follows;
+        }
+    }
 }
 
 fn has_path(table: &Table, path: &str) -> bool {
@@ -347,7 +367,9 @@ impl SettingsStore {
             for table in &tables[..count] {
                 merge(&mut merged, table);
             }
-            if let Ok(settings) = serde_json::from_value(Value::Object(merged)) {
+            let set = SIZES.map(|key| has_path(&merged, key));
+            if let Ok(mut settings) = serde_json::from_value(Value::Object(merged)) {
+                follow_appearance(&mut settings, set);
                 return settings;
             }
         }
@@ -1071,6 +1093,42 @@ mod tests {
             s.origin(Scope::Project(&api), "terminal.font_size"),
             Some(SettingsScope::User)
         );
+    }
+
+    #[test]
+    fn a_font_size_no_layer_sets_follows_appearance() {
+        let sizes = |s: &Settings| {
+            [s.editor.font_size, s.terminal.font_size, s.chat.font_size].map(FontSize::px)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(sizes(&store(dir.path()).resolve(None)), [13, 13, 14]);
+        user(
+            dir.path(),
+            r#"{ "appearance": { "code_font_size": 16, "interface_font_size": 11 }, "terminal": { "font_size": 13 } }"#,
+        );
+        let mut s = store(dir.path());
+        assert_eq!(sizes(&s.resolve(None)), [16, 13, 12]);
+        assert_eq!(s.origin(Scope::User, "editor.font_size"), None);
+        // Each wider layer wins over appearance.
+        s.set_workspace(
+            Some(dir.path().join("w.coris-workspace")),
+            table(serde_json::json!({ "chat": { "font_size": 20 } })),
+        );
+        let api = project(dir.path(), "api", r#"{ "editor": { "font_size": 30 } }"#);
+        s.add_project(&api);
+        assert_eq!(sizes(&s.resolve(None)), [16, 13, 20]);
+        assert_eq!(sizes(&s.resolve(Some(&api))), [30, 13, 20]);
+        // A layer that does not read does not count as setting its sizes.
+        let bad = project(
+            dir.path(),
+            "bad",
+            r#"{ "editor": { "font_size": 30, "word_wrap": "yes" } }"#,
+        );
+        s.add_project(&bad);
+        assert_eq!(sizes(&s.resolve(Some(&bad))), [16, 13, 20]);
+        // Resetting the key makes it follow again.
+        s.remove(Scope::User, "terminal.font_size").unwrap();
+        assert_eq!(sizes(&s.resolve(None)), [16, 16, 20]);
     }
 
     #[test]

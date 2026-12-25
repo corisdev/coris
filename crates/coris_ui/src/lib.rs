@@ -249,7 +249,7 @@ pub fn run(launch: Launch) {
     app.run(move |cx| {
         gpui_kit::init(cx);
         Fonts::install(cx);
-        apply_theme(Default::default(), cx);
+        apply_theme(&Default::default(), cx);
         git_panel::init(cx);
         terminals::init(cx);
         graph_view::init(cx);
@@ -367,7 +367,7 @@ impl gpui_kit::Global for Appearance {}
 
 /// Draws every window with `appearance` from now on; each [`Shell`] follows
 /// in [`Shell::recolor`].
-fn apply_theme(appearance: coris_settings::AppearanceSettings, cx: &mut App) {
+fn apply_theme(appearance: &coris_settings::AppearanceSettings, cx: &mut App) {
     syntax::register_languages();
     themes::set(appearance.theme);
     Theme::change(ThemeMode::Dark, None, cx);
@@ -394,7 +394,7 @@ fn apply_theme(appearance: coris_settings::AppearanceSettings, cx: &mut App) {
         t.title_bar = color(theme::PANEL).into();
         t.title_bar_border = color(theme::BORDER).into();
         t.overlay = gpui_kit::hsla(0., 0., 0., theme::OVERLAY_OPACITY);
-        t.highlight_theme = syntax::highlight_theme(&appearance);
+        t.highlight_theme = syntax::highlight_theme(appearance);
     });
     cx.set_global(Appearance);
     cx.refresh_windows();
@@ -1994,7 +1994,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             Fonts::install(cx);
-            apply_theme(Default::default(), cx);
+            apply_theme(&Default::default(), cx);
             git_panel::init(cx);
             terminals::init(cx);
             graph_view::init(cx);

@@ -81,14 +81,14 @@ impl ThemePicker {
         // The other windows are not left with a theme only looked at.
         cx.on_release(|this, cx| {
             if !this.closed {
-                crate::apply_theme(this.saved, cx);
+                crate::apply_theme(&this.saved, cx);
             }
         })
         .detach();
         let picker = Self {
             query,
-            saved,
             highlighted: saved.theme,
+            saved,
             scroll: ScrollHandle::new(),
             closed: false,
             restore,
@@ -127,9 +127,9 @@ impl ThemePicker {
         self.highlighted = theme;
         self.reveal(cx);
         crate::apply_theme(
-            AppearanceSettings {
+            &AppearanceSettings {
                 theme,
-                ..self.saved
+                ..self.saved.clone()
             },
             cx,
         );
@@ -275,7 +275,7 @@ impl Shell {
             return;
         }
         self.close_top_dropdowns(window, cx);
-        let (saved, restore) = (self.appearance, window.focused(cx));
+        let (saved, restore) = (self.appearance.clone(), window.focused(cx));
         let picker = cx.new(|cx| ThemePicker::new(saved, restore, window, cx));
         cx.subscribe_in(
             &picker,
@@ -309,7 +309,7 @@ impl Shell {
         let Some(picker) = self.theme_picker.take() else {
             return;
         };
-        crate::apply_theme(self.appearance, cx);
+        crate::apply_theme(&self.appearance, cx);
         let restore = picker.update(cx, |picker, _| {
             picker.closed = true;
             picker.restore.clone()
@@ -357,7 +357,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let now = self.appearance;
+        let now = &self.appearance;
         let (key, label, on) = match style {
             CodeStyle::Vivid => ("appearance.vivid", "Vivid Code Colors", now.vivid),
             CodeStyle::Bold => ("appearance.bold", "Bold Functions in Code", now.bold),
