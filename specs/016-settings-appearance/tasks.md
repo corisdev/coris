@@ -21,6 +21,6 @@
 - [x] T012 The page, with window tests, in `crates/coris_ui/src/appearance_view.rs`; the switch shared with `general_view.rs`
 - [x] T013 `appearance` in `crates/coris_ui/src/visual.rs`; compared with the design by eye
 
-## Phase 3: Fonts and layout (US2, US3 scenarios 3 to 6)
+## Phase 3: Fonts and layout (US2, US3 scenarios 3 to 8)
 
-Waits for the menus of the design (spec, Waiting for design); tasks are written with its plan.
+The menus are drawn (spec, Clarifications, 2026-12-25). Tasks are written with the plan of this phase.

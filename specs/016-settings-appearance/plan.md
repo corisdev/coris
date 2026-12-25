@@ -5,7 +5,7 @@
 **Input**: Feature specification from `specs/016-settings-appearance/spec.md`
 
 This plan covers User Stories 0 and 1: the themes, their settings, the quick picker and the page with
-THEME, CODE COLORS and PREVIEW. FONTS and LAYOUT (US2) are planned when their menus are drawn.
+THEME, CODE COLORS and PREVIEW. FONTS and LAYOUT (US2) are not planned yet; their menus are drawn since 2026-12-25.
 
 ## Summary
 
