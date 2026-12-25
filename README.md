@@ -30,17 +30,27 @@ Linux; expect bugs and changes between versions. Builds are on the
   to more than one agent, compare the results and keep one.
 - **You decide what runs.** The mode and rules you set for each folder say
   what an agent may do alone; for the rest it asks, and you allow or deny.
+- **Plan review.** Read the agent's plan, comment on it and approve it before
+  it changes anything.
 - **Review what changed.** Keep or reject the agent's changes by hunk, file or
-  turn, and comment on lines to send them back.
+  turn, and comment on lines to send them back. Peek at definitions and
+  references inside a diff, and see who calls a changed function.
+- **Background tasks.** See what an agent leaves running, read its output and
+  stop it.
 - **Checkpoints.** In a git repository, go back to the code as it was before a
   message, or fork a session from there. With an agent that supports it, the
   conversation goes back too.
 - **Git built in.** Stage by hunk, commit, resolve conflicts, and work from a
   commit graph with interactive rebase, stashes and tags. An agent can draft
   the commit message or pull request.
-- **Editor, search and terminal.** Tabs, splits, search across folders,
-  previews of images and Markdown, and language servers that you turn on per
-  folder.
+- **Editor and terminal.** Tabs, splits, previews of images and Markdown, and
+  file links in the terminal that open in the editor.
+- **Language servers.** Off until you turn them on for a folder: completion,
+  problems, quick fixes, rename and format, or ask the agent for a fix.
+- **Search and replace.** Across folders, with a preview and undo. Keep the
+  results in a tab or send them to the agent.
+- **Tests by the code.** Run one test from its line, see the result there and
+  hand failures to the agent.
 - **Diagrams.** Mermaid drawn in messages, plans and Markdown previews; open one
   in its own tab to zoom, save or copy it.
 - **Tasks.** Run what your project already defines (Cargo, npm scripts,
@@ -49,6 +59,8 @@ Linux; expect bugs and changes between versions. Builds are on the
   list, compare them and restore an earlier version.
 - **MCP servers.** Add them in Settings, sign in from the chat and choose which
   tools an agent gets. Secrets stay in the system keychain.
+- **Your look.** 18 colour themes, your fonts and sizes, compact or comfortable
+  rows, and the width of the chat.
 - **Your own agents and logins.** Add any agent that speaks the
   [Agent Client Protocol](https://agentclientprotocol.com). Each agent signs in
   with its own CLI; Coris stores no API keys for them.
@@ -63,18 +75,10 @@ Linux; expect bugs and changes between versions. Builds are on the
 
 Specified next, not in the app yet; details and order may change:
 
-- **Plan review.** Read the agent's plan, comment on it and approve it before
-  it changes anything.
-- **Tests by the code.** Run one test from its line, see the result there and
-  hand failures to the agent. If you turn it on, tests run after each turn.
-- **Follow-up on agent work.** See and stop what an agent leaves running, and
-  bring a pull request's failed checks and reviews back to the chat.
-- **Review without losing your place.** Peek at definitions and references
-  inside a diff, and see who calls a changed function.
-- **Quick fixes, rename and format** from the language server, or ask the agent
-  for a fix.
-- **Find, replace and hand over.** Replace across folders, open file links from
-  the terminal, and send search results to the agent.
+- **Tests after a turn.** If you turn it on for a folder, its tests run after
+  each turn of the agent.
+- **Pull request follow-up.** See a session's pull request, and bring its failed
+  checks and reviews back to the chat.
 
 ## Install
 
