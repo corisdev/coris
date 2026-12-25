@@ -61,10 +61,10 @@ fn after_a_turn(cx: &mut TestAppContext, script: Script) -> (Opened, SessionId) 
 }
 
 /// US1.1, US1.2, US1.5, US1.6, US2.1–2.3, SC-005: Tab puts it in as typed
-/// text, Enter alone sends nothing, undo brings it back, typing hides it
-/// and Esc dismisses it; the composer keeps its height throughout.
+/// text, Enter alone sends nothing, undo brings it back, typing hides
+/// it, Esc leaves it and what was typed; the composer keeps its height.
 #[gpui_kit::test]
-fn tab_puts_it_in_and_typing_or_esc_hides_it(cx: &mut TestAppContext) {
+fn tab_puts_it_in_typing_hides_it_and_esc_leaves_it(cx: &mut TestAppContext) {
     let script = suggesting();
     let (o, id) = after_a_turn(cx, script.clone());
     let height = |cx: &mut TestAppContext| {
@@ -97,17 +97,17 @@ fn tab_puts_it_in_and_typing_or_esc_hides_it(cx: &mut TestAppContext) {
     // Typing hides it; deleting what was typed brings it back.
     type_task(cx, o.window, "N");
     assert!(!shown(cx, &o));
+    press(cx, &o, "escape");
     assert_eq!(text(cx, &o, &id), "N");
     press(cx, &o, "backspace");
     assert!(shown(cx, &o));
 
-    // Esc dismisses it, and the height did not change.
+    // Esc leaves it, the height did not change, and Tab still puts it in.
     press(cx, &o, "escape");
-    assert!(!shown(cx, &o));
+    assert!(shown(cx, &o));
     assert_eq!(height(cx), with_line);
-    // Tab does what it did before: no suggestion goes in.
     press(cx, &o, "tab");
-    assert_ne!(text(cx, &o, &id), NEXT);
+    assert_eq!(text(cx, &o, &id), NEXT);
 }
 
 /// US1.3, US1.4, FR-005: a click on the key puts it in and focuses the

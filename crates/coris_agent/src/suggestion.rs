@@ -5,11 +5,10 @@
 //! session's state, the composer and the setting (FR-007); the view only
 //! draws what [`NextMessage::shown`] returns.
 
-/// The suggestion a session holds, and whether the user dismissed it.
+/// The suggestion a session holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NextMessage {
     text: Option<String>,
-    dismissed: bool,
 }
 
 /// What decides whether a held suggestion shows now.
@@ -35,7 +34,6 @@ impl NextMessage {
         match text {
             Some(text) if !queued => {
                 self.text = Some(text);
-                self.dismissed = false;
             }
             Some(_) => {}
             None => self.text = None,
@@ -46,12 +44,6 @@ impl NextMessage {
     /// the setting turned off: the suggestion ends and does not come back.
     pub fn spend(&mut self) {
         self.text = None;
-        self.dismissed = false;
-    }
-
-    /// Esc: hidden until the agent sends the next one.
-    pub fn dismiss(&mut self) {
-        self.dismissed = true;
     }
 
     /// The whole text, line breaks included, for Tab.
@@ -61,12 +53,8 @@ impl NextMessage {
 
     /// The text to show now, if any (FR-001).
     pub fn shown(&self, now: &Moment) -> Option<&str> {
-        let fits = now.composer_empty
-            && !now.live_turn
-            && !now.queued
-            && !now.waiting
-            && now.enabled
-            && !self.dismissed;
+        let fits =
+            now.composer_empty && !now.live_turn && !now.queued && !now.waiting && now.enabled;
         self.text.as_deref().filter(|_| fits)
     }
 }
@@ -96,7 +84,7 @@ mod tests {
 
     #[test]
     fn shows_only_when_every_condition_holds() {
-        for bits in 0..(1u8 << 7) {
+        for bits in 0..(1u8 << 6) {
             let bit = |i: u8| bits & (1 << i) != 0;
             let now = Moment {
                 composer_empty: bit(0),
@@ -105,30 +93,21 @@ mod tests {
                 waiting: bit(3),
                 enabled: bit(4),
             };
-            let (has_text, dismissed) = (bit(5), bit(6));
-            let expected = now == FREE && has_text && !dismissed;
-            let mut s = if has_text {
+            let has_text = bit(5);
+            let expected = now == FREE && has_text;
+            let s = if has_text {
                 held("Add a test")
             } else {
                 NextMessage::default()
             };
-            if dismissed {
-                s.dismiss();
-            }
-            assert_eq!(
-                s.shown(&now).is_some(),
-                expected,
-                "{now:?} {has_text} {dismissed}"
-            );
+            assert_eq!(s.shown(&now).is_some(), expected, "{now:?} {has_text}");
         }
         assert_eq!(held("Add a test").shown(&FREE), Some("Add a test"));
     }
 
     #[test]
-    fn a_new_text_replaces_the_old_and_lifts_a_dismissal() {
+    fn a_new_text_replaces_the_old() {
         let mut s = held("first");
-        s.dismiss();
-        assert_eq!(s.shown(&FREE), None);
         s.arrive(Some("second".into()), false);
         assert_eq!(s.shown(&FREE), Some("second"));
     }
@@ -149,7 +128,6 @@ mod tests {
         s.arrive(None, false);
         assert_eq!(s.text(), None);
         let mut s = held("x");
-        s.dismiss();
         s.spend();
         assert_eq!(s.text(), None);
         s.arrive(Some("y".into()), false);

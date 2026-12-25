@@ -4874,7 +4874,7 @@ impl Shell {
 
     /// Keys on the chat while the composer is empty (US3.8): a number picks
     /// that option of the oldest pending request, ⏎ the first allow, Esc
-    /// the first reject; without a request Esc stops the turn (US5.1).
+    /// the first reject; without a request Esc does nothing (US5.1).
     /// Up in an empty composer puts back the latest message sent; Up again
     /// goes further back and Down comes forward, to an empty composer. Once
     /// the text is edited the arrows move the caret again, and in a text of
@@ -4993,14 +4993,8 @@ impl Shell {
             }
             return false;
         }
-        // Esc dismisses a shown suggestion until the next one (`059` US2.3).
-        if key == "escape" && agents.suggestion(id, true).is_some() {
-            self.agents.update(cx, |a, cx| {
-                a.change_suggestion(id, coris_agent::NextMessage::dismiss, cx)
-            });
-            return true;
-        }
-        // Esc never stops a turn: Stop does, so a stray Esc loses no work.
+        // Esc never stops a turn: Stop does, so a stray Esc loses no work. A
+        // shown suggestion stays too (`059` US2.3).
         false
     }
 

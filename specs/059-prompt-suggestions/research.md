@@ -68,17 +68,17 @@ that is plain text, else none). Mentions in the composer are tokens with their o
 
 ## R4. When a suggestion is held, shown and spent
 
-**Decision.** `coris_agent::suggestion::NextMessage` keeps, per session in memory, the text and
-whether the user dismissed it (data-model). Rules:
+**Decision.** `coris_agent::suggestion::NextMessage` keeps, per session in memory, the text
+(data-model). Rules:
 
-- **Arrives**: a text replaces the held one and lifts a dismissal. A withdrawal drops it.
+- **Arrives**: a text replaces the held one. A withdrawal drops it.
   A text that arrives while messages are queued is dropped (US3.2): the queue sends the next
   one as soon as the turn ends.
 - **Spent** (FR-005): the user sends a message (Send, Steer, or the queue sends one), the
   session's state becomes a live turn (a prompt or work the agent started itself), Clear or
   Start new conversation, the setting turned off.
 - **Shown** only while the composer has no text, no turn is live, no message is queued, no
-  permission request or question waits, the setting is on and the user has not dismissed it
+  permission request or question waits and the setting is on
   (FR-001). Attachments do not count as text (US1.8).
 
 A text that arrives while the turn is still live is held, not dropped: it belongs to that turn
@@ -116,7 +116,8 @@ running process (the per-session `_meta` of R2 for sessions opened from then on)
   history.
 - **Esc**: `Shell::chat_key` already gives Esc to an open popup, then a sub-agent's transcript,
   then a side chat. After those, and after a waiting permission request, an empty composer with
-  a shown suggestion dismisses it. Esc still never stops a turn.
+  a shown suggestion keeps it (changed 2026-12-25; it was dismissed before). Esc still never stops
+  a turn.
 - **Enter and Send** in an empty composer do nothing, as today; a test holds that the suggestion
   is not sent (US1.5, SC-003). **Shift Tab** is bound in `Composer > Input` and is untouched
   (US2.5).

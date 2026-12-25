@@ -16,18 +16,16 @@ One per session, in `SessionView` (not `SessionInfo`, which is saved).
 | Field | Type | Meaning |
 |---|---|---|
 | `text` | `Option<String>` | The suggestion as the agent sent it, line breaks included. `None`: nothing held. |
-| `dismissed` | `bool` | Esc was pressed while it showed. Lifted when the agent sends a new text. |
 
 ### Transitions
 
 | Event | Effect |
 |---|---|
-| `arrive(Some(t), queued: false)` | `text = Some(t)`, `dismissed = false` |
+| `arrive(Some(t), queued: false)` | `text = Some(t)` |
 | `arrive(Some(_), queued: true)` | nothing kept (US3.2) |
 | `arrive(None, _)` (withdrawal, empty list, blank or no plain-text suggestion) | `text = None` |
-| `spend()`: a message sent (Send, Steer, the queue), the state becomes a live turn, Clear, Start new conversation, setting off | `text = None`, `dismissed = false` |
-| `dismiss()`: Esc while shown | `dismissed = true` |
-| Tab, a click on the key, typing, deleting, undo | no change: only the composer's text changes |
+| `spend()`: a message sent (Send, Steer, the queue), the state becomes a live turn, Clear, Start new conversation, setting off | `text = None` |
+| Tab, a click on the key, typing, deleting, undo, Esc | no change: only the composer's text changes |
 
 ### `Moment` and `shown`
 
@@ -41,7 +39,7 @@ One per session, in `SessionView` (not `SessionInfo`, which is saved).
 | `waiting` | `pending_request()` or `pending_question()` | `false` |
 | `enabled` | `chat.suggest_next` | `true` |
 
-and `text` is `Some` and `dismissed` is `false`. FR-007's table test enumerates these fields.
+and `text` is `Some`. FR-007's table test enumerates these fields.
 
 `suggestion::one_line(&str) -> String`: line breaks (`\r\n`, `\n`, `\r`) become single spaces,
 for the grey line only. Tab inserts `text` unchanged.

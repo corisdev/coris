@@ -83,7 +83,7 @@ pub enum AgentSessionsEvent {
     /// An agent's process became ready: an open history asks it for its
     /// sessions (FR-020).
     ProcessReady,
-    /// The session's suggestion arrived, ended or was dismissed (`059`).
+    /// The session's suggestion arrived or ended (`059`).
     SuggestionChanged(SessionId),
     /// The followed agent's place changed, the turn ended or the session
     /// was selected (`030` US1), with the place to show now if one is
@@ -999,19 +999,6 @@ impl AgentSessions {
             waiting: s.pending_request().is_some() || s.pending_question().is_some(),
             enabled: self.suggest,
         })
-    }
-
-    /// Esc on a shown suggestion, or its end (`059` FR-005).
-    pub fn change_suggestion(
-        &mut self,
-        id: &SessionId,
-        change: impl FnOnce(&mut coris_agent::NextMessage),
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(s) = self.session_mut(id) {
-            change(&mut s.suggestion);
-            cx.emit(AgentSessionsEvent::SuggestionChanged(id.clone()));
-        }
     }
 
     /// The installed `claude` the built-in agent `id` chats with, when it

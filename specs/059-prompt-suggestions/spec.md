@@ -6,7 +6,7 @@
 
 **Status**: Draft
 
-**Input**: User description: "A suggestion of the next message under the chat, from the agent, one at a time." Covers: the grey suggestion in the empty composer, using, replacing and dismissing it, when there is none, and the setting that turns it off with its cost.
+**Input**: User description: "A suggestion of the next message under the chat, from the agent, one at a time." Covers: the grey suggestion in the empty composer, using, replacing and ignoring it, when there is none, and the setting that turns it off with its cost.
 
 **Design reference**: `shoaldev/shoal-design` @ `02430e5`
 
@@ -19,6 +19,10 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 ### Session 2026-12-22
 
 - Q: One suggestion, or a few as buttons? → A: One. The agent predicts it itself; Coris adds nothing to the user's messages and asks nothing of the agent in the conversation.
+
+### Session 2026-12-25
+
+- Q: Does Esc dismiss a shown suggestion? → A: No (asked by the user, replaces the first version of US2.3). Esc leaves it; typing hides it, and the setting turns it off.
 
 ## Relation to other specs
 
@@ -51,19 +55,19 @@ The agent has added an endpoint. The empty composer shows, in grey, "Add a test 
 
 ---
 
-### User Story 2 - Ignore or dismiss it (Priority: P1)
+### User Story 2 - Ignore it (Priority: P1)
 
-The developer has something else in mind and just types, or presses Esc because the grey text distracts them.
+The developer has something else in mind and just types.
 
 **Why this priority**: a suggestion that gets in the way is worse than none.
 
-**Independent Test**: with a suggestion shown, type a letter, delete it, press Esc: the suggestion goes, comes back, and stays away until the next turn.
+**Independent Test**: with a suggestion shown, type a letter, delete it, press Esc: the suggestion goes, comes back, and stays.
 
 **Acceptance Scenarios**:
 
 1. **Given** a suggestion is shown, **When** the user types or pastes anything, **Then** it disappears at once and never mixes with the text.
 2. **Given** the user deletes everything they typed, **When** the composer is empty again and no message was sent, **Then** the suggestion is shown again.
-3. **Given** a suggestion is shown, **When** the user presses Esc and nothing else takes that key (a popup, a sub-agent's transcript), **Then** "Ask <agent>" shows until the agent sends the next suggestion.
+3. **Given** a suggestion is shown, **When** the user presses Esc, **Then** the suggestion stays; Esc still closes a popup or a sub-agent's transcript.
 4. **Given** no suggestion is shown, **When** the user presses Tab, **Then** it does what it does today.
 5. **Given** a suggestion is shown, **When** the user presses Shift Tab, **Then** the mode switches as today and the suggestion stays.
 6. **Given** a suggestion is shown, **When** the user types "/" or "@", **Then** the menu opens as today; Tab in it picks from the menu.
@@ -131,7 +135,7 @@ The agent spends a small extra request per turn on the suggestion. A developer w
 - **FR-002**: A suggestion MUST come only from the agent of that session. Coris MUST NOT add text to a message or to the agent's instructions to obtain one, nor call a model itself.
 - **FR-003**: A suggestion MUST NOT be sent without the user putting it in the composer and sending it. Tab and a click on its key are the only ways to put it in.
 - **FR-004**: The suggested text MUST be treated as text from the agent: shown plainly, never run, and with no effect until the user sends it (constitution III).
-- **FR-005**: A suggestion MUST end, and not come back, when a message is sent, a turn starts, the agent withdraws or replaces it, the conversation is cleared or rewound, or the user dismisses it. Typing only hides it.
+- **FR-005**: A suggestion MUST end, and not come back, when a message is sent, a turn starts, the agent withdraws or replaces it, or the conversation is cleared or rewound. Typing only hides it, and Esc does nothing to it.
 - **FR-006**: Tab, Esc, Enter and Shift Tab MUST keep their present meaning whenever no suggestion is shown, and in the "/" and "@" menus always.
 - **FR-007**: The state MUST be decided outside the view, from the session's state, the composer being empty or not, and the setting. Tests: a table of these states and whether a suggestion shows.
 - **FR-008**: "Suggest the next message" MUST be a user-only setting, on by default, saved at once. Off MUST hide suggestions at once in every window, and MUST NOT ask the agent for them in any session connected afterwards.
@@ -149,7 +153,7 @@ The agent spends a small extra request per turn on the suggestion. A developer w
 
 | Where | The design | This spec | Why |
 |---|---|---|---|
-| Card 3, after Esc | "Tab moves the focus as usual" | Tab does what it does today | What Tab does in an empty composer belongs to `027`; this spec does not change it. |
+| Card 3, Esc | Dismisses the suggestion; then "Tab moves the focus as usual" | Esc leaves it | Asked by the user 2026-12-25. |
 | Card 5, screen readers | Announce the suggestion once | Not built | Coris has no screen reader support to announce it with. |
 | Side chat | Not drawn | No suggestion | It is a short aside, and each one would cost a request on the whole session's context. |
 
