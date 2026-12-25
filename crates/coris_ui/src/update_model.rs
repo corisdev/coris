@@ -123,8 +123,10 @@ impl UpdateModel {
             loop {
                 cx.background_executor().timer(wait).await;
                 wait = CHECK_EVERY;
+                // Before the update: with no window open it reads the model.
+                let settings = cx.update(|cx| user_update_settings(cx));
                 let alive = this.update(cx, |model, cx| {
-                    if let Some(settings) = user_update_settings(cx)
+                    if let Some(settings) = settings
                         && settings.auto_check
                     {
                         model.check(false, &settings, cx);
@@ -854,6 +856,22 @@ pub(crate) mod tests {
             coris_workspace::Workspace::single(other),
             &o.dir,
         );
+        cx.executor().advance_clock(FIRST_CHECK * 2);
+        cx.run_until_parked();
+        assert_eq!(fakes.checks.load(Ordering::SeqCst), 1);
+    }
+
+    #[gpui_kit::test]
+    fn with_no_window_open_the_automatic_check_asks_the_user_file(cx: &mut TestAppContext) {
+        let o = open(cx);
+        let fakes = fake(cx, Ok(json!([]).to_string()));
+        cx.update(|cx| {
+            UpdateModel::global(cx)
+                .unwrap()
+                .update(cx, |m, _| m.settings_file = o.dir.join("closed.json"));
+            cx.set_global(crate::windows::Windows::default());
+        });
+        start_timer(cx);
         cx.executor().advance_clock(FIRST_CHECK * 2);
         cx.run_until_parked();
         assert_eq!(fakes.checks.load(Ordering::SeqCst), 1);
