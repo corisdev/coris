@@ -5,6 +5,43 @@ All notable changes to Coris are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Entries are generated from commit
 messages by [git-cliff](https://git-cliff.org); see CONTRIBUTING.md.
 
+## [0.1.0-alpha.27] - 2026-12-25
+
+### Features
+
+- **ui:** Open a terminal from a workspace folder's menu (037) ([`2fe4f86`](https://github.com/shoaldev/coris/commit/2fe4f86a5969f0044646d7f8d387f71250c89114))
+- **ui:** Name the folder on terminal tabs and move them (020) ([`ad2c6d5`](https://github.com/shoaldev/coris/commit/ad2c6d5cd1381d8ce7fcf71d456f56b744ab185a))
+- **ui:** Send search results to the agent or keep them in a tab (080) ([`bf18693`](https://github.com/shoaldev/coris/commit/bf18693fe55576f1326eb44637276db1997c6520))
+- **settings:** Fonts, sizes and layout in appearance (016) ([`85cf71a`](https://github.com/shoaldev/coris/commit/85cf71a28bcbab45031a8984ef36893363c11800))
+- **ui:** Draw with the chosen fonts and sizes (016) ([`2270fbf`](https://github.com/shoaldev/coris/commit/2270fbfea94a8d47eacccc8e0dcd62f3635b1749))
+- **ui:** Make room for larger text and compact rows (016) ([`c5c8e2c`](https://github.com/shoaldev/coris/commit/c5c8e2c219cfca7026365b9738d8dfce20e1a6a3))
+- **ui:** Choose fonts, density and layout in settings (016) ([`bc5db6d`](https://github.com/shoaldev/coris/commit/bc5db6d7549ef74f02f9f218096c0040ca1226c0))
+- **ui:** Apply chat width and reduced motion (016) ([`3174434`](https://github.com/shoaldev/coris/commit/31744346eb2a297475e418eee4e15f5323ed4c3e))
+- **agent:** Drop vietnamese accents from worktree branches (027) ([`128c938`](https://github.com/shoaldev/coris/commit/128c9388831807882c73dff9f0afb67a69f5ed57))
+- **project:** Share a row between single-child folders (001) ([`9b6f0c5`](https://github.com/shoaldev/coris/commit/9b6f0c5973dc441f2e4184a24610a71eea9f36b6))
+
+### Refactoring
+
+- **ui:** Ask the theme for every text size (016) ([`9e12f1f`](https://github.com/shoaldev/coris/commit/9e12f1f910895e1b5b0105e2c2edbde4b30059b1))
+
+### Specifications
+
+- **spec:** Fonts and layout of the appearance page (016) ([`707c1b2`](https://github.com/shoaldev/coris/commit/707c1b2b63f865ef6585b325588467e749aa4e52))
+- **spec:** Plan and tasks for search results out (080) ([`c255e49`](https://github.com/shoaldev/coris/commit/c255e49721c5f2e4670630ecbbd8943d9aa4e834))
+- **spec:** Plan and tasks for fonts and layout (016) ([`4dbea4a`](https://github.com/shoaldev/coris/commit/4dbea4ae3aa43d1b5a933e259367570eedb0b44e))
+
+### Documentation
+
+- Record how fonts and layout were built (016) ([`314532e`](https://github.com/shoaldev/coris/commit/314532ee875c8c696f1c84cf477995e6b87a86b8))
+- Move built features out of planned ([`38e1af3`](https://github.com/shoaldev/coris/commit/38e1af3f21597217edd959ebd5a7d3632489a669))
+
+### Tests
+
+- **ui:** Make two window tests independent of machine speed (083) ([`27ee9a8`](https://github.com/shoaldev/coris/commit/27ee9a81f18902d68f4d51d4f25b4b4f6c64c70d))
+
+### CI
+
+- Warm the release cache once a release is out ([`9f00e0c`](https://github.com/shoaldev/coris/commit/9f00e0cf48113d7a369dfae914122d1483694fba))
 ## [0.1.0-alpha.26] - 2026-12-24
 
 ### Features
