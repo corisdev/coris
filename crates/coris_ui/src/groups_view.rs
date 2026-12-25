@@ -104,7 +104,7 @@ pub(crate) fn drop_zones(ix: usize, cx: &mut Context<Shell>) -> Option<AnyElemen
     ];
     let mut layer = div()
         .absolute()
-        .top(size(theme::TAB_BAR_HEIGHT))
+        .top(theme::height(theme::TAB_BAR_HEIGHT))
         .left_0()
         .right_0()
         .bottom_0();

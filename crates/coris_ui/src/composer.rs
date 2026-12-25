@@ -631,7 +631,7 @@ pub fn queue(
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_8))
-                .h(size(theme::QUEUE_ROW_HEIGHT))
+                .h(theme::height(theme::QUEUE_ROW_HEIGHT))
                 .when(sending, |b| b.opacity(theme::OPACITY_SENDING))
                 .test_support()
                 .child(
@@ -1138,7 +1138,7 @@ pub fn render(
         };
         div()
             .id("composer-remote-control")
-            .h(size(theme::REMOTE_CONTROL_HEIGHT))
+            .h(theme::room(theme::REMOTE_CONTROL_HEIGHT, theme::TEXT_SM))
             .px(size(theme::SPACE_8))
             .flex()
             .flex_shrink_0()
@@ -1820,7 +1820,7 @@ pub(crate) fn commands_menu(
 
 pub(crate) fn keycap(text: &'static str) -> gpui_kit::Div {
     div()
-        .h(size(theme::KEYCAP_HEIGHT))
+        .h(theme::room(theme::KEYCAP_HEIGHT, theme::TEXT_XS))
         .px(size(theme::SPACE_4))
         .flex()
         .items_center()
@@ -1836,7 +1836,10 @@ pub(crate) fn keycap(text: &'static str) -> gpui_kit::Div {
 /// without an icon.
 fn letter(text: String, token: u32) -> gpui_kit::Div {
     div()
-        .size(size(theme::MODE_LETTER_SIZE))
+        .size(theme::room(
+            theme::MODE_LETTER_SIZE,
+            theme::MODE_LETTER_TEXT,
+        ))
         .flex_shrink_0()
         .flex()
         .items_center()

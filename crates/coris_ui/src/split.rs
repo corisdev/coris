@@ -80,7 +80,7 @@ pub(crate) fn drop_zone(right: bool, cx: &mut Context<Shell>) -> impl IntoElemen
             format!("split-drop-{side}").into(),
         ))
         .absolute()
-        .top(size(theme::TAB_BAR_HEIGHT))
+        .top(theme::height(theme::TAB_BAR_HEIGHT))
         .bottom_0()
         .w(gpui_kit::relative(theme::DROP_ZONE_SHARE))
         .map(|zone| if right { zone.right_0() } else { zone.left_0() })
@@ -421,7 +421,7 @@ impl Shell {
                         .bg(color(theme::BACKGROUND))
                         .font_family(Fonts::mono(cx))
                         .text_size(theme::code(theme::TEXT_BASE))
-                        .line_height(size(theme::LINE_HEIGHT_CODE))
+                        .line_height(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE))
                         .child(tab.pane.clone())
                         .into_any_element(),
                     None => note(side, "The session has ended."),
@@ -469,7 +469,7 @@ fn header(
         .id(gpui_kit::ElementId::Name(
             format!("pane-header-{side}").into(),
         ))
-        .h(size(theme::PANE_HEADER_HEIGHT))
+        .h(theme::height(theme::PANE_HEADER_HEIGHT))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -622,7 +622,7 @@ mod tests {
         for side in ["left", "right"] {
             assert_eq!(
                 height(cx, o.window, &format!("pane-header-{side}")),
-                px(theme::PANE_HEADER_HEIGHT)
+                theme::height(theme::PANE_HEADER_HEIGHT)
             );
         }
         // The newest is selected: it stays on the left, the other goes right.

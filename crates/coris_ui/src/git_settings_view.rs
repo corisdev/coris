@@ -575,7 +575,7 @@ impl Shell {
                     .bg(color(theme::SUNKEN))
                     .font_family(Fonts::mono(cx))
                     .text_size(theme::code(theme::TEXT_SM))
-                    .line_height(size(theme::GIT_URL_LINE_HEIGHT))
+                    .line_height(theme::code_line(theme::GIT_URL_LINE_HEIGHT, theme::TEXT_SM))
                     .text_color(color(theme::MUTED))
                     .overflow_hidden()
                     .aria_label(saved.clone())
@@ -1011,7 +1011,7 @@ impl Shell {
             rows.push(
                 div()
                     .id(SharedString::from(format!("git-remote-{name}")))
-                    .h(size(theme::GIT_REMOTE_ROW_HEIGHT))
+                    .h(theme::room_for_two(theme::GIT_REMOTE_ROW_HEIGHT))
                     .flex()
                     .items_center()
                     .gap(size(theme::GENERAL_ROW_GAP))
@@ -1049,7 +1049,10 @@ impl Shell {
                             .min_w_0()
                             .font_family(mono.clone())
                             .text_size(theme::code(theme::TEXT_SM))
-                            .line_height(size(theme::GIT_URL_LINE_HEIGHT))
+                            .line_height(theme::code_line(
+                                theme::GIT_URL_LINE_HEIGHT,
+                                theme::TEXT_SM,
+                            ))
                             .aria_label(format!(
                                 "fetch {} push {}",
                                 mask_url(&remote.fetch_url),

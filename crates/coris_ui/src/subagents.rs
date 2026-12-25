@@ -199,7 +199,7 @@ pub(crate) fn state_icon(state: SubagentState) -> AnyElement {
 fn kind_chip(kind: &str) -> AnyElement {
     div()
         .flex_shrink_0()
-        .h(size(theme::SUBAGENT_CHIP_HEIGHT))
+        .h(theme::room(theme::SUBAGENT_CHIP_HEIGHT, theme::TEXT_XS))
         .px(size(theme::SPACE_6))
         .flex()
         .items_center()
@@ -275,7 +275,7 @@ fn step_row(ix: usize, n: usize, call: &ToolCall, mono: &SharedString) -> AnyEle
     let label = step_label(call);
     div()
         .id(SharedString::from(format!("subagent-step-{ix}-{n}")))
-        .h(size(theme::SUBAGENT_STEP_HEIGHT))
+        .h(theme::room(theme::SUBAGENT_STEP_HEIGHT, theme::TEXT_BASE))
         .flex()
         .items_center()
         .gap(size(theme::SPACE_8))
@@ -470,7 +470,7 @@ pub(crate) fn block(
                 .id(eid("subagent-toggle", ix))
                 .flex_1()
                 .min_w_0()
-                .h(size(theme::SUBAGENT_BUTTON))
+                .h(theme::room(theme::SUBAGENT_BUTTON, theme::TEXT_BASE))
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_8))

@@ -40,8 +40,9 @@ the file names. The system's name is always there. With no font set, the row of 
 
 | State | Where | Life |
 |---|---|---|
-| sizes, density, chat width in use | thread-local beside the theme (`themes.rs`) | set by `apply_theme` |
-| fonts in use, ligatures, names not found | `widgets::Fonts`, a global | set by `apply_theme` |
+| sizes, density, chat width, ligatures in use | `Metrics`, in the thread-local beside the theme (`themes.rs`) | set by `apply_theme` |
+| fonts in use | `widgets::Fonts`, a global | set by `apply_theme` |
+| a font that is not installed | not kept: `FontUse::in_use` tells it where it is shown | |
 | names of the installed families | a global | read at start, as today; again in the background when the page opens |
 | those of one width | the same global | worked out in the background when the page opens |
 | the open menu | `Shell`, at most one | until a choice, Escape, a click outside, a scroll, another menu, or leaving the page |
@@ -65,6 +66,8 @@ The menu: `Short` → "Choose a font…" → `List` → Escape → `Short` → E
 | `SIDEBAR_TITLE_HEIGHT` | 35, 30 | |
 | `SIDEBAR_ICON_BAR_HEIGHT` | 36, 30 | where toasts stop above it |
 
-The same in both: everything else. Close to the table but not in it: rows of the Quick Fix menu, the Context popover
+The same in both: everything else. A box of two lines (a row of Settings, a recent folder of the welcome screen)
+grows with both through `theme::room_for_two`, and the Date, Author and Commit columns of the Git Graph through
+`theme::column`. Close to the table but not in it: rows of the Quick Fix menu, the Context popover
 and the language servers panel (menus); `SUBAGENT_PANE_HEADER` (34), `MERGE_PANE_HEADER_HEIGHT` and
 `SPLIT_HEADER_HEIGHT` (28).

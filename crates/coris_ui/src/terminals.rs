@@ -932,7 +932,7 @@ pub fn render(
                 .p(size(theme::SPACE_8))
                 .overflow_hidden(),
             false => bar
-                .h(size(theme::TERMINAL_TAB_BAR_HEIGHT))
+                .h(theme::height(theme::TERMINAL_TAB_BAR_HEIGHT))
                 .items_center()
                 .px(size(theme::SPACE_16)),
         })
@@ -1126,7 +1126,7 @@ fn panes(list: &TerminalList, group: &Group, cx: &mut Context<Shell>) -> AnyElem
         .flex()
         .font_family(Fonts::mono(cx))
         .text_size(theme::code(theme::TEXT_BASE))
-        .line_height(size(theme::LINE_HEIGHT_CODE))
+        .line_height(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE))
         .on_drag_move(cx.listener(Shell::drag_divider));
     if group.ids().len() > 1 {
         row = row.key_context("TerminalSplit");

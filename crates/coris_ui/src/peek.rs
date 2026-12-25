@@ -20,7 +20,7 @@ use gpui_kit::base::input::{
     Enter, Escape, IndentInline, LineDecorationCollection, OutdentInline, Spacer, SpacerProvider,
     TextDecorationCollection,
 };
-use gpui_kit::component::input::{Editor, EditorState, Position, RopeExt as _};
+use gpui_kit::component::input::{EditorState, Position, RopeExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ClickEvent, ContentMask, Context,
@@ -37,7 +37,7 @@ use crate::icons::{self, Codicon};
 use crate::lsp::{Show, asked_at};
 use crate::search::{highlighted, trimmed};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip};
+use crate::widgets::{Fonts, chip, code_editor};
 use crate::{CenterTab, Shell, sidebar};
 
 actions!(peek, [NextPart, PreviousPart]);
@@ -877,7 +877,7 @@ impl Shell {
             return None;
         };
         let view = self.diffs.read(cx).tab(id)?.list().viewport_bounds().size;
-        let line = size(theme::LINE_HEIGHT_CODE);
+        let line = theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE);
         let narrow = view.width < size(theme::PEEK_LIST_BESIDE);
         let rows = open.rows(view.height, line, narrow);
         Some(PeekRow {
@@ -1313,8 +1313,7 @@ impl Shell {
                     }
                 }))
                 .child(
-                    Editor::new(&code.state)
-                        .bordered(false)
+                    code_editor(&code.state)
                         // Nothing in it could change this text.
                         .context_menu(|menu, _, _| menu)
                         .readonly(true)

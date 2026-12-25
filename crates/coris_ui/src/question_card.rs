@@ -172,7 +172,7 @@ pub fn question_element(
                 }))
                 .child(
                     div()
-                        .size(size(theme::NUMBER_HINT_SIZE))
+                        .size(theme::room(theme::NUMBER_HINT_SIZE, theme::TEXT_XS))
                         .flex()
                         .items_center()
                         .justify_center()

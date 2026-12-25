@@ -223,7 +223,7 @@ impl Render for FindBar {
                 div().flex_1().min_w_0().child(
                     Input::new(&self.input)
                         .id("terminal-find-input")
-                        .h(size(theme::DIFF_CHIP_HEIGHT)),
+                        .h(theme::room(theme::DIFF_CHIP_HEIGHT, theme::TEXT_BASE)),
                 ),
             )
             .child(

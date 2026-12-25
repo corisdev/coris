@@ -45,7 +45,7 @@ pub(crate) fn review_header(tab: DiffId, items: &[ReviewItem], cx: &Context<Shel
     let any = !undecided.is_empty();
     div()
         .id("review-header")
-        .h(size(theme::DIFF_HEADER_HEIGHT))
+        .h(theme::height(theme::DIFF_HEADER_HEIGHT))
         .flex_shrink_0()
         .px(size(theme::SPACE_14))
         .flex()

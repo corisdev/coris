@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
 use coris_settings::{AppearanceSettings, FontUse};
+use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, Global, Image, ImageFormat, InteractiveElement as _,
+    App, Div, ElementId, Entity, FontWeight, Global, Image, ImageFormat, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Svg, TestSupportExt as _, div,
     img,
@@ -67,6 +68,13 @@ impl Fonts {
     }
 }
 
+/// An editor in a view of code: no frame, and ligatures as chosen.
+pub fn code_editor(state: &Entity<EditorState>) -> Editor {
+    Editor::new(state)
+        .bordered(false)
+        .font_features(theme::ligatures())
+}
+
 /// A rounded label with an outline, as the design's `.chip`.
 pub fn chip() -> Div {
     div()
@@ -74,7 +82,7 @@ pub fn chip() -> Div {
         .flex_shrink_0()
         .items_center()
         .gap(size(theme::SPACE_5))
-        .h(size(theme::CHIP_HEIGHT))
+        .h(theme::room(theme::CHIP_HEIGHT, theme::TEXT_XS))
         .px(size(theme::SPACE_7))
         .rounded(size(theme::RADIUS_CHIP))
         .bg(color(theme::ELEVATED))
@@ -187,7 +195,7 @@ pub fn thumbnail_remove(id: impl Into<ElementId>) -> Stateful<Div> {
 pub fn key_cap(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .min_w(size(theme::KEY_CAP_MIN_WIDTH))
-        .h(size(theme::KEYCAP_HEIGHT))
+        .h(theme::room(theme::KEYCAP_HEIGHT, theme::TEXT_KEY_CAP))
         .px(size(theme::SPACE_4))
         .flex()
         .flex_shrink_0()
@@ -310,12 +318,13 @@ pub fn markdown_table() -> (
 }
 
 /// Markdown inline code, in the chat and in a file preview (`050`, `057`
-/// FR-005): mono at 0.9em in `SUCCESS` on `SELECTED`, radius 3.
+/// FR-005): mono at 0.9 of the code size in `SUCCESS` on `SELECTED`, radius 3.
 pub fn markdown_inline_code(mono: gpui_kit::SharedString) -> gpui_kit::StyleRefinement {
-    use gpui_kit::{StyleRefinement, Styled as _, rems};
+    use gpui_kit::{StyleRefinement, Styled as _};
     StyleRefinement::default()
         .font_family(mono)
-        .text_size(rems(0.9))
+        .font_features(theme::ligatures())
+        .text_size(theme::code(theme::TEXT_BASE) * 0.9)
         .text_color(color(theme::SUCCESS))
         .bg(color(theme::SELECTED))
         .rounded(size(3.))

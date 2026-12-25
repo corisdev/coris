@@ -199,7 +199,7 @@ fn row(inset: f32) -> Div {
     div()
         .relative()
         .w_full()
-        .h(size(theme::TREE_ROW_HEIGHT))
+        .h(theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -514,7 +514,7 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
                 .child(
                     div()
                         .id(id(format!("run-send-{n}")))
-                        .h(size(20.))
+                        .h(theme::room(20., theme::TEXT_BRANCH))
                         .px(size(theme::SPACE_7))
                         .flex()
                         .items_center()

@@ -1565,7 +1565,7 @@ impl Palette {
     fn line(id: ElementId, highlighted: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
         div()
             .id(id)
-            .h(size(theme::QUICK_PICK_ROW_HEIGHT))
+            .h(theme::room(theme::QUICK_PICK_ROW_HEIGHT, theme::TEXT_BASE))
             .mx(size(theme::SPACE_6))
             .px(size(theme::SPACE_10))
             .flex_shrink_0()
@@ -1898,7 +1898,10 @@ impl Palette {
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
                 .id(id)
-                .h(size(theme::QUICK_PICK_FOOTER_BUTTON_HEIGHT))
+                .h(theme::room(
+                    theme::QUICK_PICK_FOOTER_BUTTON_HEIGHT,
+                    theme::TEXT_BASE,
+                ))
                 .px(size(theme::SPACE_8))
                 .flex()
                 .items_center()
@@ -1996,7 +1999,10 @@ impl Palette {
     ) -> AnyElement {
         div()
             .id(id)
-            .h(size(theme::QUICK_PICK_FOOTER_BUTTON_HEIGHT))
+            .h(theme::room(
+                theme::QUICK_PICK_FOOTER_BUTTON_HEIGHT,
+                theme::TEXT_BASE,
+            ))
             .px(size(theme::SPACE_6))
             .flex()
             .items_center()

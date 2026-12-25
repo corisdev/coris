@@ -21,8 +21,8 @@ use coris_workspace::palette::binding_label;
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::input::FoldRange;
 use gpui_kit::component::input::{
-    Editor, EditorState, InputEditsEvent, OverviewRulerDecoration,
-    OverviewRulerDecorationCollection, Redo, Spacer, SpacerProvider, Undo,
+    EditorState, InputEditsEvent, OverviewRulerDecoration, OverviewRulerDecorationCollection, Redo,
+    Spacer, SpacerProvider, Undo,
 };
 use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -39,7 +39,7 @@ use crate::git_panel::RepoId;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::title_menu::{tool, tool_separator, tool_with};
-use crate::widgets::Fonts;
+use crate::widgets::{Fonts, code_editor};
 
 gpui_kit::actions!(merge, [UndoMerge, RedoMerge]);
 
@@ -1048,7 +1048,7 @@ impl Render for MergeView {
             .child(
                 div()
                     .id("merge-path")
-                    .h(size(theme::MERGE_PATH_HEIGHT))
+                    .h(theme::room(theme::MERGE_PATH_HEIGHT, theme::TEXT_SM))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -1081,7 +1081,7 @@ impl Render for MergeView {
                 el.child(
                     div()
                         .id("merge-stale")
-                        .h(size(theme::MERGE_PATH_HEIGHT))
+                        .h(theme::room(theme::MERGE_PATH_HEIGHT, theme::TEXT_BASE))
                         .flex()
                         .items_center()
                         .px(size(theme::SPACE_12))
@@ -1657,7 +1657,7 @@ impl MergeView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(Editor::new(&state).bordered(false).h(relative(1.))),
+                    .child(code_editor(&state).h(relative(1.))),
             )
             .child(Overlay {
                 state,

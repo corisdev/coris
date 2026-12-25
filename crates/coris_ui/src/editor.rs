@@ -28,7 +28,7 @@ use coris_project::search::Matcher;
 use coris_settings::AutoSave;
 use gpui_kit::component::RopeExt as _;
 use gpui_kit::component::input::{
-    Cut, Editor, EditorState, Escape, GutterDecoration, GutterDecorationCollection, InputEvent,
+    Cut, EditorState, Escape, GutterDecoration, GutterDecorationCollection, InputEvent,
     LineDecoration, LineDecorationCollection, LineDecorationProvider, Paste, Position, Replace,
     Search, TabSize, TextDecoration, TextDecorationCollection,
 };
@@ -45,7 +45,7 @@ use crate::find_bar::FindBar;
 use crate::icons::Codicon;
 use crate::image_view::{Picture, PictureId, Zoom};
 use crate::theme::{self, color, size};
-use crate::widgets::{Fonts, chip};
+use crate::widgets::{Fonts, chip, code_editor};
 use crate::{CenterTab, Shell};
 
 /// How long typing must stop before "After delay" saves.
@@ -2516,8 +2516,7 @@ pub fn file_view(view: &FileView, peek: Option<AnyElement>, cx: &mut Context<She
                                     // keys before the text.
                                     .map(|text| crate::completion_menu::over_text(text, id, cx))
                                     .child(
-                                        Editor::new(&view.state)
-                                            .bordered(false)
+                                        code_editor(&view.state)
                                             .context_menu({
                                                 // An empty system menu shows
                                                 // nothing: ours opens instead.
@@ -2659,8 +2658,9 @@ fn preview_style(mono: SharedString) -> gpui_kit::base::text::TextViewStyle {
                 .border_0()
                 .p(size(MD_BLOCK_GAP))
                 .font_family(mono.clone())
+                .font_features(theme::ligatures())
                 .text_size(theme::code(theme::TEXT_BASE))
-                .line_height(size(20.)),
+                .line_height(theme::code_line(20., theme::TEXT_BASE)),
         )
         .with_inline_code_style(markdown_inline_code(mono))
         .with_list_style(StyleRefinement::default().text_color(c(theme::MUTED)))
@@ -2709,7 +2709,7 @@ fn markdown_preview(view: &FileView, cx: &mut Context<Shell>) -> AnyElement {
         .track_scroll(&view.preview_scroll)
         .font_family(cx.global::<Fonts>().ui.clone())
         .text_size(theme::text(theme::TEXT_MESSAGE))
-        .line_height(size(theme::LINE_HEIGHT_MESSAGE))
+        .line_height(theme::line(theme::LINE_HEIGHT_MESSAGE, theme::TEXT_MESSAGE))
         .text_color(color(theme::FOREGROUND))
         .child(
             div()

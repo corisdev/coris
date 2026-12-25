@@ -347,7 +347,7 @@ pub(crate) fn server_docs(
 pub(crate) fn row(title: SharedString, reason: Option<SharedString>) -> impl IntoElement {
     div()
         .flex_1()
-        .min_h(size(theme::ROW_HEIGHT))
+        .min_h(size(theme::QUICK_FIX_ROW_HEIGHT))
         .flex()
         .flex_col()
         .justify_center()

@@ -552,7 +552,7 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
             body = body.child(
                 div()
                     .id("problems-none")
-                    .h(size(theme::PROBLEMS_ROW_HEIGHT))
+                    .h(theme::height(theme::PROBLEMS_ROW_HEIGHT))
                     .px(size(theme::SPACE_16))
                     .flex()
                     .items_center()
@@ -569,7 +569,7 @@ pub(crate) fn render(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElemen
         body =
             body.child(
                 div()
-                    .h(size(theme::PROBLEMS_ROW_HEIGHT))
+                    .h(theme::height(theme::PROBLEMS_ROW_HEIGHT))
                     .px(size(theme::SPACE_16))
                     .flex()
                     .items_center()

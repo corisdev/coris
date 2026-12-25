@@ -270,7 +270,7 @@ pub struct Graph {
     pub pending_reveal: Option<Reveal>,
     source: Option<Arc<dyn Repository>>,
     generation: u64,
-    list: ListState,
+    pub(crate) list: ListState,
     focus: FocusHandle,
 }
 
@@ -336,10 +336,6 @@ impl Graph {
             list: ListState::new(0, ListAlignment::Top, px(240.)),
             focus: cx.focus_handle(),
         }
-    }
-
-    pub(crate) fn remeasure(&self) {
-        self.list.remeasure();
     }
 
     /// Shows `repo` and reads its first page, limited to `filter`, or, when
@@ -841,7 +837,7 @@ fn cell(row: &GraphRow, width: f32) -> impl IntoElement {
         },
     )
     .w(size(width))
-    .h(size(theme::GRAPH_ROW_HEIGHT))
+    .h(theme::height(theme::GRAPH_ROW_HEIGHT))
     .flex_shrink_0()
 }
 
@@ -917,9 +913,9 @@ fn render_header(lanes_width: f32) -> impl IntoElement {
         .text_color(color(theme::MUTED))
         .child(header_cell("Graph").w(size(lanes_width)))
         .child(header_cell("Description").flex_1().min_w_0())
-        .child(header_cell("Date").w(size(theme::GRAPH_DATE_WIDTH)))
-        .child(header_cell("Author").w(size(theme::GRAPH_AUTHOR_WIDTH)))
-        .child(header_cell("Commit").w(size(theme::GRAPH_COMMIT_WIDTH)))
+        .child(header_cell("Date").w(theme::column(theme::GRAPH_DATE_WIDTH)))
+        .child(header_cell("Author").w(theme::column(theme::GRAPH_AUTHOR_WIDTH)))
+        .child(header_cell("Commit").w(theme::column(theme::GRAPH_COMMIT_WIDTH)))
         .test_support()
 }
 
@@ -981,7 +977,7 @@ fn render_row(
     div()
         .id(ElementId::Name(format!("graph-row-{at}").into()))
         .w_full()
-        .h(size(theme::GRAPH_ROW_HEIGHT))
+        .h(theme::height(theme::GRAPH_ROW_HEIGHT))
         .flex_shrink_0()
         .overflow_hidden()
         .pl(size(theme::GRAPH_ROW_PADDING))
@@ -1041,21 +1037,21 @@ fn render_row(
         )
         .child(
             div()
-                .w(size(theme::GRAPH_DATE_WIDTH))
+                .w(theme::column(theme::GRAPH_DATE_WIDTH))
                 .flex_shrink_0()
                 .text_color(color(theme::MUTED))
                 .child(short_age(row.commit.time, now)),
         )
         .child(
             div()
-                .w(size(theme::GRAPH_AUTHOR_WIDTH))
+                .w(theme::column(theme::GRAPH_AUTHOR_WIDTH))
                 .flex_shrink_0()
                 .truncate()
                 .child(author_name(row)),
         )
         .child(
             div()
-                .w(size(theme::GRAPH_COMMIT_WIDTH))
+                .w(theme::column(theme::GRAPH_COMMIT_WIDTH))
                 .flex_shrink_0()
                 .font_family(mono.clone())
                 .text_size(theme::code(theme::TEXT_SM))
@@ -1254,7 +1250,7 @@ fn render_details(
             .id(ElementId::Name(
                 format!("graph-file-{}", file.path.display()).into(),
             ))
-            .h(size(theme::TREE_ROW_HEIGHT))
+            .h(theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE))
             .flex_shrink_0()
             .pl(size(inset))
             .pr(size(theme::SPACE_8))
@@ -1336,7 +1332,7 @@ fn render_details(
                     tree = tree.child(
                         div()
                             .id(ElementId::Name(format!("graph-dir-{path}").into()))
-                            .h(size(theme::TREE_ROW_HEIGHT))
+                            .h(theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE))
                             .flex_shrink_0()
                             .pl(size(
                                 theme::GRAPH_TREE_INSET
@@ -2354,7 +2350,7 @@ impl Shell {
                     div().flex_1().min_w_0().child(
                         Input::new(&query)
                             .id("graph-find-input")
-                            .h(size(theme::DIFF_CHIP_HEIGHT)),
+                            .h(theme::room(theme::DIFF_CHIP_HEIGHT, theme::TEXT_BASE)),
                     ),
                 )
                 .child(
@@ -2533,7 +2529,7 @@ impl Shell {
             let chip = chip()
                 .id(id)
                 .aria_label(aria)
-                .h(size(theme::DIFF_CHIP_HEIGHT))
+                .h(theme::room(theme::DIFF_CHIP_HEIGHT, theme::TEXT_SM))
                 .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .when(open == Some(menu), |this| {
@@ -3924,7 +3920,10 @@ mod tests {
             height(cx, &o, "graph-header"),
             px(theme::GRAPH_HEADER_HEIGHT)
         );
-        assert_eq!(height(cx, &o, "graph-row-0"), px(theme::GRAPH_ROW_HEIGHT));
+        assert_eq!(
+            height(cx, &o, "graph-row-0"),
+            theme::height(theme::GRAPH_ROW_HEIGHT)
+        );
         let all = rows(cx, &o);
         assert_eq!(all.len(), 4);
         assert_eq!(all[0].0, "merge topic");

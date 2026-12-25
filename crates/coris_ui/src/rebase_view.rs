@@ -599,7 +599,7 @@ fn notice(name: &str, glyph: Codicon, tint: u32, text: impl Into<SharedString>) 
 
 fn label_chip(name: &str, mono: &SharedString) -> impl IntoElement {
     chip()
-        .h(size(theme::REBASE_LABEL_CHIP))
+        .h(theme::room(theme::REBASE_LABEL_CHIP, theme::TEXT_XS))
         .font_family(mono.clone())
         .text_size(theme::code(theme::TEXT_XS))
         .border_color(color(theme::PRIMARY))
@@ -772,7 +772,7 @@ impl RebaseScreen {
                 this.child(
                     chip()
                         .id("rebase-reset")
-                        .h(size(theme::REBASE_HEADER_CHIP))
+                        .h(theme::room(theme::REBASE_HEADER_CHIP, theme::TEXT_BASE))
                         .when(editable, |c| c.cursor_pointer())
                         .when(!editable, |c| c.opacity(theme::DISABLED_OPACITY))
                         .child("Reset")
@@ -781,7 +781,7 @@ impl RebaseScreen {
                 )
                 .child(
                     chip()
-                        .h(size(theme::REBASE_HEADER_CHIP))
+                        .h(theme::room(theme::REBASE_HEADER_CHIP, theme::TEXT_BASE))
                         .child("Newest first")
                         .child(div().text_color(color(theme::MUTED)).child("\u{25be}")),
                 )

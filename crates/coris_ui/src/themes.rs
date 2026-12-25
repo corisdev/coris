@@ -611,6 +611,7 @@ pub(crate) struct Metrics {
     pub interface: f32,
     pub code: f32,
     pub compact: bool,
+    pub ligatures: bool,
     /// The chat column's widest, `None` for the full width.
     pub chat_width: Option<f32>,
 }
@@ -621,6 +622,7 @@ impl Metrics {
         interface: 0.,
         code: 0.,
         compact: false,
+        ligatures: true,
         chat_width: Some(CHAT_MAX_WIDTH),
     };
 
@@ -630,6 +632,7 @@ impl Metrics {
             interface: over(appearance.interface_font_size.px()),
             code: over(appearance.code_font_size.px()),
             compact: appearance.density == Density::Compact,
+            ligatures: appearance.ligatures,
             chat_width: appearance.chat_width.px().map(f32::from),
         }
     }

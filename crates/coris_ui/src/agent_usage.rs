@@ -167,7 +167,7 @@ pub fn section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .border_color(color(theme::BORDER))
         .child(
             div()
-                .h(size(theme::AGENTS_HEADING_HEIGHT))
+                .h(theme::room(theme::AGENTS_HEADING_HEIGHT, theme::TEXT_BASE))
                 .flex()
                 .items_center()
                 .child(heading("AGENTS \u{b7} USAGE")),
@@ -179,7 +179,7 @@ pub fn section(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             section.child(
                 div()
                     .id(format!("agent-usage-{}", row.id))
-                    .h(size(theme::AGENTS_ROW_HEIGHT))
+                    .h(theme::height(theme::AGENTS_ROW_HEIGHT))
                     .mx(size(-theme::SPACE_6))
                     .px(size(theme::SPACE_6))
                     .flex()
@@ -475,7 +475,7 @@ fn popover(shell: &Shell, agent: &str, cx: &mut Context<Shell>) -> AnyElement {
     let counted = counted(shell, agent, cx);
     let line = |name: &'static str, note: String, value: String| {
         div()
-            .h(size(theme::STATUS_LINE_HEIGHT))
+            .h(theme::room(theme::STATUS_LINE_HEIGHT, theme::TEXT_BASE))
             .flex()
             .items_center()
             .gap(size(theme::SPACE_8))

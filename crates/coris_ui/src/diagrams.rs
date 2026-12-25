@@ -501,7 +501,7 @@ impl Block {
                     div()
                         .flex()
                         .text_size(theme::text(theme::TEXT_TAB))
-                        .line_height(size(LINK_LINE))
+                        .line_height(theme::line(LINK_LINE, theme::TEXT_TAB))
                         .child(back.test_support()),
                 )
                 .into_any_element();
@@ -556,7 +556,7 @@ impl Block {
             .items_start()
             .gap(size(theme::SPACE_7))
             .text_size(theme::text(theme::TEXT_TAB))
-            .line_height(size(REASON_LINE))
+            .line_height(theme::line(REASON_LINE, theme::TEXT_TAB))
             .text_color(color(theme::MUTED))
             .child(
                 div()
@@ -724,7 +724,12 @@ impl Block {
                 (Some(seen), Some(answer)) => {
                     let spots = vec![(self.spot.clone(), seen)];
                     // The link leaves with the source.
-                    shell.settle_diagrams(&spots, &answer, theme::SPACE_6 + LINK_LINE, cx);
+                    shell.settle_diagrams(
+                        &spots,
+                        &answer,
+                        theme::SPACE_6 + theme::line(LINK_LINE, theme::TEXT_TAB).as_f32(),
+                        cx,
+                    );
                 }
                 _ => shell.measure_diagram(&self.spot.place, None, cx),
             })
@@ -805,7 +810,7 @@ impl Shell {
             let (old, width) = (f32::from(seen.size.height), f32::from(seen.size.width));
             let new = match answer {
                 Ok(picture) => shown_size(picture.diagram.size, width).1 + 2. * theme::SPACE_16,
-                Err(_) => old + theme::SPACE_6 + REASON_LINE,
+                Err(_) => old + theme::SPACE_6 + theme::line(REASON_LINE, theme::TEXT_TAB).as_f32(),
             };
             let moved = Moved {
                 top: seen.top(),

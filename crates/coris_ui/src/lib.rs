@@ -1810,7 +1810,7 @@ impl Shell {
     fn toast_layer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut bottom = theme::STATUS_BAR_HEIGHT + theme::SPACE_12;
         if self.right_shown(cx) {
-            bottom += theme::SIDEBAR_ICON_BAR_HEIGHT;
+            bottom += theme::height(theme::SIDEBAR_ICON_BAR_HEIGHT).as_f32();
         }
         gpui_kit::deferred(
             div()

@@ -244,7 +244,7 @@ fn card(
                 .child(
                     div()
                         .text_size(theme::text(theme::TEXT_SM))
-                        .line_height(size(16.))
+                        .line_height(theme::line(16., theme::TEXT_SM))
                         .text_color(color(theme::FOREGROUND_BRIGHT))
                         .truncate()
                         .child(label),
@@ -252,7 +252,7 @@ fn card(
                 .child(
                     div()
                         .text_size(theme::text(theme::TEXT_XS))
-                        .line_height(size(14.))
+                        .line_height(theme::line(14., theme::TEXT_XS))
                         .text_color(color(theme::MUTED))
                         .truncate()
                         .child(hint),
@@ -271,7 +271,7 @@ fn card(
 fn chip(theme: ColorTheme, on: bool, cx: &mut Context<Shell>) -> impl IntoElement {
     let p = themes::palette(theme);
     choice(theme, on, cx)
-        .h(size(theme::APPEARANCE_CHIP_HEIGHT))
+        .h(theme::room(theme::APPEARANCE_CHIP_HEIGHT, theme::TEXT_SM))
         .pl(size(theme::QUOTE_BAR_WIDTH))
         .pr(size(theme::SPACE_8))
         .flex()
@@ -446,7 +446,7 @@ impl Shell {
                         div()
                             .mt(size(theme::SPACE_2))
                             .text_size(theme::text(theme::TEXT_SM))
-                            .line_height(size(16.))
+                            .line_height(theme::line(16., theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .truncate()
                             .child(hint),
@@ -469,7 +469,7 @@ impl Shell {
         let code_size: Pixels = size(f32::from(self.editor_settings().font_size.px()));
         let bar = || {
             div()
-                .h(size(theme::TAB_BAR_HEIGHT))
+                .h(theme::height(theme::TAB_BAR_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -617,14 +617,18 @@ fn preview_code(cx: &Context<Shell>) -> StyledText {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use coris_project::FsEvent;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, WindowHandle};
+    use gpui_kit::{ListOffset, TestAppContext, WindowHandle};
 
     use super::*;
-    use crate::files::tests::{Opened, open_proj, write};
+    use crate::agent_sessions::window_tests::git;
+    use crate::edit_commands::tests::{act, press};
+    use crate::files::tests::{Opened, open_proj, right_click, write};
     use crate::git_panel::tests::{click, label, present, with};
     use crate::lsp::tests::user_text;
+    use crate::widgets::InstalledFonts;
 
     fn open_page(cx: &mut TestAppContext) -> Opened {
         let o = open_proj(cx, |p| write(p, "a.rs", "fn main() {}\n"));
@@ -644,6 +648,200 @@ mod tests {
     ) -> gpui_kit::Bounds<Pixels> {
         let id = SharedString::from(id.to_owned());
         with(cx, window, |w, _| w.find(id).bounds())
+    }
+
+    /// Writes `appearance` in the user's file, as by hand.
+    pub(crate) fn look(cx: &mut TestAppContext, o: &Opened, appearance: serde_json::Value) {
+        let user = o.dir.path().join("user");
+        let text = serde_json::json!({ "appearance": appearance }).to_string();
+        write(&user, "settings.json", &text);
+        crate::tests::deliver(cx, o.window, &o.shell, FsEvent::DirChanged(user));
+    }
+
+    fn heights(cx: &mut TestAppContext, o: &Opened, ids: &[&str]) -> Vec<f32> {
+        let height = |id: &&str| bounds(cx, o.window, id).size.height.as_f32();
+        ids.iter().map(height).collect()
+    }
+
+    fn repo(cx: &mut TestAppContext, lines: usize) -> Opened {
+        open_proj(cx, |proj| {
+            write(proj, "a.rs", "fn main() {}\n");
+            git(proj, &["init", "-q", "-b", "main"]);
+            git(proj, &["add", "."]);
+            git(proj, &["commit", "-q", "-m", "init"]);
+            let text: String = (0..lines).map(|n| format!("line {n}\n")).collect();
+            write(proj, "a.rs", &text);
+        })
+    }
+
+    /// `016` US3.3: the parts of the table follow the density, a tree row and
+    /// the status bar do not.
+    #[gpui_kit::test]
+    fn compact_makes_tabs_and_rows_lower(cx: &mut TestAppContext) {
+        let o = repo(cx, 1);
+        // A tab is as high as its bar less the border.
+        let ids = [
+            "center-tab-Graph",
+            "session-group-0",
+            "graph-row-0",
+            "right-icon-bar",
+            "files-root-proj",
+            "status-bar",
+        ];
+        // The title has no name; the tree starts where it ends.
+        let title = |cx: &mut TestAppContext| {
+            let tree = bounds(cx, o.window, "files-root-proj").origin.y;
+            (tree - bounds(cx, o.window, "right-sidebar").origin.y).as_f32()
+        };
+        let terminal = |cx: &mut TestAppContext| {
+            crate::terminals::tests::open_terminal(cx, o.window);
+            let bar = heights(cx, &o, &["terminal-bar"])[0];
+            click(cx, o.window, "center-tab-Graph");
+            bar
+        };
+        let comfortable = [35., 26., 28., 36., 22., 26.];
+        assert_eq!(terminal(cx), 30.);
+        assert_eq!(heights(cx, &o, &ids), comfortable);
+        assert_eq!(title(cx), 35.);
+        look(cx, &o, serde_json::json!({ "density": "compact" }));
+        assert_eq!(heights(cx, &o, &ids), [29., 22., 24., 30., 22., 26.]);
+        assert_eq!(terminal(cx), 26.);
+        assert_eq!(title(cx), 30.);
+        look(cx, &o, serde_json::json!({}));
+        assert_eq!(heights(cx, &o, &ids), comfortable);
+    }
+
+    /// `016` US3.3: a box of one line holds its text at 18, for either font.
+    #[gpui_kit::test]
+    fn large_text_has_room(cx: &mut TestAppContext) {
+        let o = repo(cx, 1);
+        click(cx, o.window, "center-tab-Graph");
+        for size in ["interface_font_size", "code_font_size"] {
+            look(
+                cx,
+                &o,
+                serde_json::json!({ size: 18, "density": "compact" }),
+            );
+            let ids = ["files-root-proj", "session-group-0", "graph-row-0"];
+            assert_eq!(heights(cx, &o, &ids), [26., 26., 26.], "{size}");
+        }
+        assert!(
+            cx.update(|cx| cx.theme().mono_font_size) == px(18.),
+            "the library's code too"
+        );
+        let both = serde_json::json!({ "interface_font_size": 18, "code_font_size": 18 });
+        look(cx, &o, both);
+        right_click(cx, o.window, "files-root-proj");
+        let menu = heights(cx, &o, &["files-menu-new-file"])[0];
+        assert!(menu >= 26., "{menu}");
+        press(cx, &o, "escape");
+        click(cx, o.window, "title-settings");
+        click(cx, o.window, "settings-nav-agents");
+        let chip = heights(cx, &o, &["adapters-check"])[0];
+        assert!(chip >= 16. + 8., "{chip}");
+        click(cx, o.window, "settings-nav-general");
+        let row = heights(cx, &o, &["general-row-wrap"])[0];
+        assert!(row >= 18. * 1.6 + 17. * 1.6, "two lines: {row}");
+    }
+
+    /// `016` R12: a font that is not installed leaves the default in use, and
+    /// without that one the system's.
+    #[gpui_kit::test]
+    fn the_fonts_in_use_are_chosen_from_the_installed_ones(cx: &mut TestAppContext) {
+        let o = repo(cx, 1);
+        let fonts = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let used = cx.global::<Fonts>();
+                (used.ui.to_string(), used.mono.to_string())
+            })
+        };
+        let system = (
+            theme::UI_FONT_FALLBACK.to_owned(),
+            theme::MONO_FONT_FALLBACK.to_owned(),
+        );
+        assert_eq!(fonts(cx), system, "a test has no fonts");
+        let installed = ["Inter", "JetBrains Mono", "Noto Sans"].map(str::to_owned);
+        cx.update(|cx| cx.set_global(InstalledFonts(installed.into())));
+        look(
+            cx,
+            &o,
+            serde_json::json!({ "interface_font": "Noto Sans", "code_font": "Berkeley Mono" }),
+        );
+        let used = ("Noto Sans".to_owned(), "JetBrains Mono".to_owned());
+        assert_eq!(fonts(cx), used);
+        let library = cx.update(|cx| {
+            let theme = cx.theme();
+            let (ui, mono) = (&theme.font_family, &theme.mono_font_family);
+            (ui.to_string(), mono.to_string())
+        });
+        assert_eq!(library, used, "the library's parts too");
+        look(
+            cx,
+            &o,
+            serde_json::json!({ "interface_font": "System UI", "code_font": "System monospace" }),
+        );
+        assert_eq!(fonts(cx), system);
+    }
+
+    /// `016` R10: what keeps its rows' heights measures them again when the
+    /// text may wrap elsewhere, from where it was read, and not for a colour.
+    #[gpui_kit::test]
+    fn a_long_view_is_measured_again_only_for_text(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| {
+            git(proj, &["init", "-q", "-b", "main"]);
+            for _ in 0..120 {
+                git(proj, &["commit", "-q", "--allow-empty", "-m", "a commit"]);
+            }
+        });
+        click(cx, o.window, "center-tab-Graph");
+        let list = cx.update(|cx| o.shell.read(cx).graph.read(cx).list.clone());
+        // Reading to the end and back measures every row.
+        let last = list.item_count() - 1;
+        let read = |cx: &mut TestAppContext, at: usize| {
+            list.scroll_to(ListOffset {
+                item_ix: at,
+                offset_in_item: px(0.),
+            });
+            with(cx, o.window, |_, _| ());
+        };
+        let read_all = |cx: &mut TestAppContext| {
+            for at in (0..last).step_by(20).chain([30]) {
+                read(cx, at);
+            }
+        };
+        let measured = || list.bounds_for_item(last - 5).is_some();
+        read_all(cx);
+        assert!(measured());
+
+        act(cx, &o, |shell, window, cx| {
+            shell.open_theme_picker(window, cx)
+        });
+        let was = color(theme::BACKGROUND);
+        press(cx, &o, "down");
+        assert_ne!(color(theme::BACKGROUND), was, "a preview");
+        assert!(measured(), "colours measure nothing");
+        press(cx, &o, "escape");
+        look(
+            cx,
+            &o,
+            serde_json::json!({ "theme": "Nord", "bold": false }),
+        );
+        assert!(measured());
+
+        cx.update(|cx| cx.set_global(InstalledFonts(vec!["Fira Code".into()])));
+        for change in [
+            serde_json::json!({ "code_font": "Fira Code" }),
+            serde_json::json!({ "code_font_size": 15 }),
+            serde_json::json!({ "interface_font_size": 15 }),
+            serde_json::json!({ "ligatures": false }),
+            serde_json::json!({ "density": "compact" }),
+            serde_json::json!({ "chat_width": 640 }),
+        ] {
+            look(cx, &o, change.clone());
+            assert!(!measured(), "{change}");
+            assert_eq!(list.logical_scroll_top().item_ix, 30, "{change}");
+            read_all(cx);
+        }
     }
 
     #[gpui_kit::test]

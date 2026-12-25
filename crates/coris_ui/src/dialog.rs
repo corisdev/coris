@@ -3335,7 +3335,10 @@ fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
                                 )
                                 .child(
                                     div()
-                                        .line_height(size(theme::DIALOG_LINE_HEIGHT))
+                                        .line_height(theme::line(
+                                            theme::DIALOG_LINE_HEIGHT,
+                                            theme::TEXT_BASE,
+                                        ))
                                         .child(body),
                                 ),
                         ),

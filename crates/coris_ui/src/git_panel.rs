@@ -2204,7 +2204,7 @@ impl GitPanel {
         let toggle =
             div()
                 .id(id(format!("repo-toggle-{name}")))
-                .h(size(theme::TREE_ROW_HEIGHT))
+                .h(theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE))
                 // A long name gives way with the branch instead of pushing
                 // it under the buttons.
                 .min_w_0()
@@ -2238,7 +2238,7 @@ impl GitPanel {
                 .test_support();
         let mut header = div()
             .id(id(format!("repo-{name}")))
-            .h(size(theme::REPO_HEADER_HEIGHT))
+            .h(theme::room(theme::REPO_HEADER_HEIGHT, theme::TEXT_BASE))
             .flex_shrink_0()
             .pl(size(theme::SPACE_4))
             .pr(size(theme::SPACE_6))
@@ -2303,7 +2303,7 @@ impl GitPanel {
         };
         let sync = div()
             .id(id(format!("sync-{name}")))
-            .h(size(theme::ICON_BUTTON_SIZE_SMALL))
+            .h(theme::room(theme::ICON_BUTTON_SIZE_SMALL, theme::TEXT_XS))
             .px(size(3.))
             .flex_shrink_0()
             .flex()
@@ -2619,7 +2619,7 @@ impl GitPanel {
     ) -> AnyElement {
         let compact = || {
             div()
-                .h(size(theme::ROW_HEIGHT_COMPACT))
+                .h(theme::room(theme::ROW_HEIGHT_COMPACT, theme::TEXT_BASE))
                 .flex_shrink_0()
                 .pr(size(theme::SPACE_8))
                 .flex()

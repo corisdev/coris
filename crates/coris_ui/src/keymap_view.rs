@@ -761,7 +761,7 @@ impl Shell {
             .id("keymap-search")
             .w(size(theme::KEYMAP_SEARCH_WIDTH))
             .h(size(theme::CONTROL_HEIGHT))
-            .flex_shrink_0()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(size(theme::SPACE_8))
@@ -800,7 +800,7 @@ impl Shell {
             let active = self.keymap.filter == filter;
             div()
                 .id(id)
-                .h(size(theme::KEYMAP_SEGMENT_HEIGHT))
+                .h(theme::room(theme::KEYMAP_SEGMENT_HEIGHT, theme::TEXT_SM))
                 .px(size(theme::SPACE_10))
                 .flex()
                 .items_center()
@@ -832,6 +832,7 @@ impl Shell {
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .rounded(size(theme::RADIUS_BUTTON))
                     .border_1()
                     .border_color(color(theme::BORDER_STRONG))
@@ -963,6 +964,8 @@ fn columns(
             div()
                 .w(size(theme::KEYMAP_WHEN_WIDTH))
                 .flex_shrink_0()
+                .overflow_hidden()
+                .text_ellipsis()
                 .whitespace_nowrap()
                 .child(when),
         )
@@ -1030,7 +1033,7 @@ fn key_caps(keys: &str, mac: bool, mono: &gpui_kit::SharedString) -> impl IntoEl
             out = out.child(
                 div()
                     .min_w(size(theme::KEYMAP_KEY_SIZE))
-                    .h(size(theme::KEYMAP_KEY_SIZE))
+                    .h(theme::room(theme::KEYMAP_KEY_SIZE, theme::TEXT_XS))
                     .px(size(theme::SPACE_6))
                     .flex()
                     .items_center()
@@ -1062,7 +1065,7 @@ fn action_row(
     let keys: AnyElement = if recording {
         div()
             .id("keymap-recording")
-            .h(size(theme::KEYMAP_RECORDING_HEIGHT))
+            .h(theme::room(theme::KEYMAP_RECORDING_HEIGHT, theme::TEXT_SM))
             .px(size(theme::SPACE_10))
             .flex()
             .items_center()

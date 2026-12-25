@@ -501,7 +501,7 @@ fn group_rows(
                     .flex_col()
                     .children(items.into_iter().map(|(item, tokens)| {
                         div()
-                            .h(size(theme::CONTEXT_ITEM_HEIGHT))
+                            .h(theme::room(theme::CONTEXT_ITEM_HEIGHT, theme::TEXT_TAB))
                             .flex()
                             .items_center()
                             .gap(size(theme::SPACE_8))

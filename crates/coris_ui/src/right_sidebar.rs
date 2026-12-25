@@ -40,7 +40,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .child(
             div()
                 .id("right-icon-bar")
-                .h(size(theme::SIDEBAR_ICON_BAR_HEIGHT))
+                .h(theme::height(theme::SIDEBAR_ICON_BAR_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -129,7 +129,7 @@ fn view_button(
         .id(ElementId::Name(format!("right-tab-{tab:?}").into()))
         .relative()
         .w(size(theme::SIDEBAR_ICON_BUTTON_WIDTH))
-        .h(size(theme::SIDEBAR_ICON_BAR_HEIGHT - 1.))
+        .h(theme::height(theme::SIDEBAR_ICON_BAR_HEIGHT) - size(1.))
         .flex()
         .items_center()
         .justify_center()
@@ -170,7 +170,10 @@ fn view_button(
                     .right_0()
                     .top(size(theme::SPACE_4))
                     .min_w(size(theme::SIDEBAR_BADGE_SIZE))
-                    .h(size(theme::SIDEBAR_BADGE_SIZE))
+                    .h(theme::room(
+                        theme::SIDEBAR_BADGE_SIZE,
+                        theme::TEXT_SIDEBAR_BADGE,
+                    ))
                     .px(gpui_kit::px(3.))
                     .flex()
                     .items_center()

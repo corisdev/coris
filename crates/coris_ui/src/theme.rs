@@ -11,7 +11,7 @@
 //! yet, so it can be compared with the design line by line.
 #![allow(dead_code)]
 
-use gpui_kit::{Length, Pixels, Rgba, px, relative, rgb};
+use gpui_kit::{FontFeatures, Length, Pixels, Rgba, px, relative, rgb};
 
 use crate::themes::{metrics, shown};
 
@@ -104,9 +104,9 @@ pub const MONO_FONT_FALLBACK: &str = if cfg!(target_os = "macos") {
 
 // Shell sizes in pixels, as in the design canvas.
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
-pub const TAB_BAR_HEIGHT: f32 = 36.;
+pub const TAB_BAR_HEIGHT: Dense = Dense(36., 30.);
 pub const STATUS_BAR_HEIGHT: f32 = 26.;
-pub const ROW_HEIGHT: f32 = 26.;
+pub const ROW_HEIGHT: Dense = Dense(26., 22.);
 /// Compare attempts (`066` US2): the row labels, each attempt's column,
 /// and the least height of the three-way view.
 pub const COMPARE_LABEL_WIDTH: f32 = 80.;
@@ -115,7 +115,7 @@ pub const COMPARE_VIEW_HEIGHT: f32 = 320.;
 /// Compact rows: the change list.
 pub const ROW_HEIGHT_COMPACT: f32 = 22.;
 /// Rows of a tool-call card.
-pub const CARD_ROW_HEIGHT: f32 = 32.;
+pub const CARD_ROW_HEIGHT: Dense = Dense(32., 26.);
 /// The default widths; a drag changes them (`coris_workspace::PanelRange`).
 pub const LEFT_SIDEBAR_WIDTH: f32 = coris_workspace::SESSIONS_PANEL.default;
 pub const RIGHT_SIDEBAR_WIDTH: f32 = coris_workspace::RIGHT_PANEL.default;
@@ -214,13 +214,13 @@ pub const TEST_MARK_SIZE: f32 = 15.;
 pub const FAILED_LINE_OPACITY: f32 = 0.10;
 /// The bar beside lines changed since the last commit.
 pub const LINE_CHANGE_BAR_WIDTH: f32 = 3.;
-pub const TERMINAL_TAB_BAR_HEIGHT: f32 = 30.;
+pub const TERMINAL_TAB_BAR_HEIGHT: Dense = Dense(30., 26.);
 /// The terminal's tabs when they are on its left or right.
 pub const TERMINAL_TABS_WIDTH: f32 = 180.;
 /// The longest folder name on a terminal's chip in the bar.
 pub const TERMINAL_CHIP_FOLDER_WIDTH: f32 = 160.;
 /// The header of a pane in the split view (`011`).
-pub const PANE_HEADER_HEIGHT: f32 = 30.;
+pub const PANE_HEADER_HEIGHT: Dense = Dense(30., 26.);
 /// The share of the center column's width an edge drop zone takes.
 pub const DROP_ZONE_SHARE: f32 = 0.25;
 /// The opacity of the primary tint over a drop zone a session is dragged over.
@@ -252,7 +252,7 @@ pub const GUTTER_WIDTH: f32 = 34.;
 pub const PROBLEMS_FILTER_WIDTH: f32 = 300.;
 /// A line of PROBLEMS that says why there are none, the "servers are off"
 /// line and its `.btn`.
-pub const PROBLEMS_ROW_HEIGHT: f32 = 26.;
+pub const PROBLEMS_ROW_HEIGHT: Dense = Dense(26., 22.);
 pub const PROBLEMS_OFF_HEIGHT: f32 = 40.;
 pub const PROBLEMS_BUTTON_HEIGHT: f32 = 28.;
 /// Settings › Language servers (`019` US9): a folder row and its name and
@@ -268,8 +268,8 @@ pub const LSP_PAGE_VERSION_WIDTH: f32 = 90.;
 pub const LSP_PAGE_SIZE_WIDTH: f32 = 70.;
 /// The right sidebar (`Main.dc.html` @ `fc62caf`): the view's title row, the
 /// icon bar at the bottom and one of its icon buttons.
-pub const SIDEBAR_TITLE_HEIGHT: f32 = 35.;
-pub const SIDEBAR_ICON_BAR_HEIGHT: f32 = 36.;
+pub const SIDEBAR_TITLE_HEIGHT: Dense = Dense(35., 30.);
+pub const SIDEBAR_ICON_BAR_HEIGHT: Dense = Dense(36., 30.);
 pub const SIDEBAR_ICON_BUTTON_WIDTH: f32 = 32.;
 pub const SIDEBAR_ICON_SIZE: f32 = 17.;
 /// The count badge on the Source Control icon.
@@ -347,7 +347,7 @@ pub const RADIUS_TOAST: f32 = 8.;
 /// The commit graph (`SourceControl.dc.html`): header and row heights, the
 /// graph column and its lanes, the text columns and the action bar.
 pub const GRAPH_HEADER_HEIGHT: f32 = 26.;
-pub const GRAPH_ROW_HEIGHT: f32 = 28.;
+pub const GRAPH_ROW_HEIGHT: Dense = Dense(28., 24.);
 pub const GRAPH_CELL_WIDTH: f32 = 64.;
 pub const GRAPH_LANE_SPACING: f32 = 18.;
 pub const GRAPH_LANE_X: f32 = 12.;
@@ -513,9 +513,24 @@ pub fn code(token: f32) -> Pixels {
     px(token + metrics().code)
 }
 
+/// What code is drawn with, for ligatures on or off. For the places that
+/// show code and not for the window: Inter uses the same feature.
+pub fn ligatures() -> FontFeatures {
+    if metrics().ligatures {
+        FontFeatures::default()
+    } else {
+        FontFeatures::disable_ligatures()
+    }
+}
+
 /// The fixed line height of interface text drawn at `token`.
 pub fn line(height: f32, token: f32) -> Pixels {
     px((height * text(token).as_f32() / token).round())
+}
+
+/// [`line`] for what is in the code font.
+pub fn code_line(height: f32, token: f32) -> Pixels {
+    px((height * code(token).as_f32() / token).round())
 }
 
 /// The height of a box of one line of text drawn at `token`, the same in
@@ -526,6 +541,21 @@ pub fn room(height: f32, token: f32) -> Pixels {
     let spare = (height - token).min(TEXT_ROOM);
     px(height.max(token + larger() + spare))
 }
+
+/// The height of a box of two lines, a name above its note: it grows with
+/// both lines once the larger font is over the design's.
+pub fn room_for_two(height: f32) -> Pixels {
+    px(height + (2. * larger().max(0.) * LINE_OF_TEXT).ceil())
+}
+
+/// The width of a column of text that does not wrap, in proportion to the
+/// larger font once it is over the design's.
+pub fn column(width: f32) -> Pixels {
+    px((width * (TEXT_BASE + larger().max(0.)) / TEXT_BASE).round())
+}
+
+/// The height of a line of text whose height is not set, in font sizes.
+const LINE_OF_TEXT: f32 = std::f32::consts::GOLDEN_RATIO;
 
 /// What a line of text has above and below it, together, at the least.
 const TEXT_ROOM: f32 = 8.;
@@ -584,14 +614,14 @@ pub const SELECTION_BUTTON_HEIGHT: f32 = 24.;
 /// The session row's right-click menu (`037`).
 pub const SESSION_MENU_WIDTH: f32 = 200.;
 pub const TOOLBAR_BUTTON: f32 = 24.;
-pub const QUEUE_ROW_HEIGHT: f32 = 26.;
+pub const QUEUE_ROW_HEIGHT: Dense = Dense(26., 22.);
 pub const COMPOSER_MIN_ROWS: usize = 2;
 /// The side chat panel (`SideChat.dc.html` card 1): its width and the
 /// range its left border drags in, and its header's height.
 pub const SIDE_CHAT_WIDTH: f32 = 340.;
 pub const SIDE_CHAT_MIN_WIDTH: f32 = 280.;
 pub const SIDE_CHAT_MAX_WIDTH: f32 = 480.;
-pub const SIDE_CHAT_HEADER_HEIGHT: f32 = 36.;
+pub const SIDE_CHAT_HEADER_HEIGHT: Dense = Dense(36., 30.);
 pub const COMPOSER_MAX_SHARE: f32 = 0.35;
 
 /// Composer popups (`Main.dc.html` @ `c31c1b2`): the model and mode menus,
@@ -634,7 +664,7 @@ pub const TIMELINE_RING: f32 = 3.;
 pub const TIMELINE_SPINNER: f32 = 11.;
 pub const TIMELINE_SPINNER_OFFSET: f32 = 2.;
 pub const TIMELINE_LINE_HEIGHT: f32 = 22.;
-pub const TIMELINE_ROW_HEIGHT: f32 = 26.;
+pub const TIMELINE_ROW_HEIGHT: Dense = Dense(26., 22.);
 pub const TIMELINE_CHEVRON: f32 = 12.;
 pub const TIMELINE_BODY_INSET: f32 = 20.;
 pub const TIMELINE_CODE_LINE_HEIGHT: f32 = 19.;
@@ -649,7 +679,7 @@ pub const STATUS_SPINNER_GAP: f32 = 3.;
 /// (`ec65498`): the heading, a row, its dot, meter and percentage, and the
 /// usage popover with its buttons and bars.
 pub const AGENTS_HEADING_HEIGHT: f32 = 22.;
-pub const AGENTS_ROW_HEIGHT: f32 = 26.;
+pub const AGENTS_ROW_HEIGHT: Dense = Dense(26., 22.);
 pub const AGENTS_DOT: f32 = 7.;
 pub const AGENTS_METER_WIDTH: f32 = 44.;
 pub const AGENTS_METER_HEIGHT: f32 = 4.;
@@ -690,6 +720,7 @@ pub const BLAME_CARD_WIDTH: f32 = 300.;
 /// Quick fixes (`CodeEdits.dc.html` cards 1 and 2): the most the menu and
 /// the card of a problem take, the server's text in that card, and the bulb.
 pub const QUICK_FIX_MENU_MAX: f32 = 420.;
+pub const QUICK_FIX_ROW_HEIGHT: f32 = 26.;
 pub const QUICK_FIX_DOCS_HEIGHT: f32 = 240.;
 /// The hover of a symbol, and the room above the line it needs.
 pub const HOVER_WIDTH: f32 = 500.;
@@ -722,7 +753,7 @@ pub const MENU_BAR_ITEM_HEIGHT: f32 = 24.;
 /// The diff tab (`SourceControl.dc.html` @ `fc62caf`): its header, the
 /// Split column headers, the line number column, the inset of hunk headers,
 /// the mode chips; the branch picker's width (`specs/021-source-control-review`).
-pub const DIFF_HEADER_HEIGHT: f32 = 36.;
+pub const DIFF_HEADER_HEIGHT: Dense = Dense(36., 30.);
 pub const SPLIT_HEADER_HEIGHT: f32 = 28.;
 pub const LINE_NUMBER_WIDTH: f32 = 34.;
 pub const DIFF_HUNK_INSET: f32 = 52.;
@@ -1080,3 +1111,88 @@ pub const PEEK_LIST_BESIDE: f32 = 480.;
 pub const PEEK_LIST_BELOW: f32 = 96.;
 /// The lines of a file in the list.
 pub const PEEK_LINE_INSET: f32 = 27.;
+
+#[cfg(test)]
+mod tests {
+    use coris_settings::{AppearanceSettings, AppearanceSize, ChatWidth, Density};
+
+    use super::*;
+    use crate::themes::{Metrics, set_metrics};
+
+    fn draw_with(change: impl FnOnce(&mut AppearanceSettings)) {
+        let mut appearance = AppearanceSettings::default();
+        change(&mut appearance);
+        set_metrics(Metrics::of(&appearance));
+    }
+
+    #[test]
+    fn the_defaults_are_the_design() {
+        draw_with(|_| {});
+        for token in [TEXT_BADGE, TEXT_SM, TEXT_TAB, TEXT_BASE, TEXT_TITLE] {
+            assert_eq!((text(token), code(token)), (px(token), px(token)));
+            assert_eq!(line(22., token), px(22.));
+            assert_eq!(code_line(21., token), px(21.));
+        }
+        // Boxes with more room than 8, and with less.
+        for (box_height, token) in [
+            (22., TEXT_BASE),
+            (CHIP_HEIGHT, TEXT_XS),
+            (KEYCAP_HEIGHT, 11.),
+        ] {
+            assert_eq!(room(box_height, token), px(box_height));
+        }
+        assert_eq!(room_for_two(GENERAL_ROW_HEIGHT), px(GENERAL_ROW_HEIGHT));
+        assert_eq!(column(GRAPH_COMMIT_WIDTH), px(GRAPH_COMMIT_WIDTH));
+        for token in [TAB_BAR_HEIGHT, ROW_HEIGHT, GRAPH_ROW_HEIGHT] {
+            assert_eq!(height(token), px(token.0));
+        }
+        assert_eq!(chat_width(), px(CHAT_MAX_WIDTH).into());
+        assert_eq!(ligatures(), FontFeatures::default());
+    }
+
+    #[test]
+    fn a_text_keeps_its_distance_from_the_chosen_size() {
+        draw_with(|a| a.interface_font_size = AppearanceSize::new(14));
+        assert_eq!((text(TEXT_SM), code(TEXT_SM)), (px(13.), px(12.)));
+        draw_with(|a| a.code_font_size = AppearanceSize::new(11));
+        assert_eq!((text(TEXT_SM), code(TEXT_SM)), (px(12.), px(10.)));
+        assert_eq!(code_line(LINE_HEIGHT_CODE, TEXT_BASE), px(18.));
+        assert_eq!(room(22., TEXT_BASE), px(22.), "nothing gets lower");
+        draw_with(|a| {
+            a.interface_font_size = AppearanceSize::new(11);
+            a.code_font_size = AppearanceSize::new(11);
+        });
+        assert_eq!(room_for_two(44.), px(44.));
+        assert_eq!(column(64.), px(64.));
+    }
+
+    #[test]
+    fn heights_follow_the_density_and_make_room_for_the_larger_font() {
+        draw_with(|a| a.density = Density::Compact);
+        assert_eq!(height(ROW_HEIGHT), px(22.));
+        for of_code in [false, true] {
+            draw_with(|a| {
+                a.density = Density::Compact;
+                let size = AppearanceSize::new(18);
+                match of_code {
+                    true => a.code_font_size = size,
+                    false => a.interface_font_size = size,
+                }
+            });
+            assert_eq!(height(ROW_HEIGHT), px(26.));
+            assert_eq!(height(TAB_BAR_HEIGHT), px(30.));
+            assert_eq!(room(TREE_ROW_HEIGHT, TEXT_BASE), px(26.));
+            // Lines of 29.1 and 25.9 in it, and a commit of 7 at 0.6 of 17.
+            assert_eq!(room_for_two(44.), px(61.));
+            assert_eq!(column(GRAPH_COMMIT_WIDTH), px(89.));
+        }
+    }
+
+    #[test]
+    fn the_chat_can_take_the_full_width() {
+        draw_with(|a| a.chat_width = ChatWidth::Narrow);
+        assert_eq!(chat_width(), px(640.).into());
+        draw_with(|a| a.chat_width = ChatWidth::Full);
+        assert_eq!(chat_width(), relative(1.).into());
+    }
+}

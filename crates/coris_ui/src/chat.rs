@@ -171,7 +171,7 @@ fn tab_bar(
         format!("split-right-{ix}")
     };
     div()
-        .h(size(theme::TAB_BAR_HEIGHT))
+        .h(theme::height(theme::TAB_BAR_HEIGHT))
         .flex_shrink_0()
         .flex()
         .bg(color(theme::PANEL))
@@ -1874,7 +1874,7 @@ fn side_header(
         .child(
             div()
                 .relative()
-                .h(size(theme::SIDE_CHAT_HEADER_HEIGHT))
+                .h(theme::height(theme::SIDE_CHAT_HEADER_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -2291,7 +2291,7 @@ fn status_line(
         .pb(size(theme::SPACE_8))
         .child(
             div()
-                .h(size(theme::STATUS_LINE_HEIGHT))
+                .h(theme::room(theme::STATUS_LINE_HEIGHT, theme::TEXT_BASE))
                 .ml(size(-theme::TIMELINE_SPINNER_OFFSET))
                 .flex()
                 .items_center()
@@ -2522,7 +2522,8 @@ pub(crate) fn markdown_style(view: TextView, mono: &SharedString) -> TextView {
         gpui_kit::component::text::TextViewStyle::default()
             .table(table)
             .table_head(head)
-            .table_cell(cell),
+            .table_cell(cell)
+            .code_block(gpui_kit::StyleRefinement::default().font_features(theme::ligatures())),
     )
     .inline_code_style(crate::widgets::markdown_inline_code(mono.clone()))
     .selectable(true)
@@ -2723,7 +2724,7 @@ fn entry_element(
                 .child(
                     div()
                         .id(eid("thought", ix))
-                        .min_h(size(theme::TIMELINE_LINE_HEIGHT))
+                        .min_h(theme::line(theme::TIMELINE_LINE_HEIGHT, theme::TEXT_BASE))
                         .flex()
                         .items_center()
                         .gap(size(theme::SPACE_6))
@@ -2761,7 +2762,7 @@ fn entry_element(
                 .border_color(color(theme::BORDER_STRONG))
                 .rounded(size(theme::RADIUS_CARD))
                 .text_size(theme::text(theme::TEXT_BASE))
-                .line_height(size(theme::TIMELINE_LINE_HEIGHT));
+                .line_height(theme::line(theme::TIMELINE_LINE_HEIGHT, theme::TEXT_BASE));
             for (n, p) in items.iter().enumerate() {
                 let done = p.status == PlanStatus::Done;
                 let current = p.status == PlanStatus::InProgress;
@@ -2988,7 +2989,7 @@ fn turn_header(
         .flex()
         .items_center()
         .gap(size(theme::SPACE_6))
-        .min_h(size(theme::TIMELINE_LINE_HEIGHT))
+        .min_h(theme::line(theme::TIMELINE_LINE_HEIGHT, theme::TEXT_BASE))
         .cursor_pointer()
         .text_size(theme::text(theme::TEXT_BASE))
         .text_color(color(theme::MUTED))
@@ -3127,7 +3128,10 @@ fn open_selection_menu(
 fn selection_button(id: &'static str, label: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
-        .h(size(theme::SELECTION_BUTTON_HEIGHT))
+        .h(theme::room(
+            theme::SELECTION_BUTTON_HEIGHT,
+            theme::TEXT_BASE,
+        ))
         .px(size(theme::SPACE_8))
         .flex()
         .items_center()
@@ -3266,7 +3270,7 @@ fn toolbar(
             .aria_label(name)
             .when(user, |b| {
                 b.w(size(theme::TOOLBAR_BUTTON + 2.))
-                    .h(size(theme::TOOLBAR_BUTTON))
+                    .h(theme::room(theme::TOOLBAR_BUTTON, theme::TEXT_BASE))
             })
             .when(!user, |b| b.size(size(theme::TOOLBAR_BUTTON)))
             .flex()
@@ -3456,7 +3460,7 @@ fn text_button(id: ElementId, label: &'static str, primary: bool) -> Stateful<Di
         .id(id)
         .aria_label(label)
         .cursor_pointer()
-        .h(size(theme::TOOLBAR_BUTTON))
+        .h(theme::room(theme::TOOLBAR_BUTTON, theme::TEXT_SM))
         .px(size(theme::SPACE_10))
         .flex()
         .items_center()
@@ -4014,7 +4018,7 @@ fn group_line(
     let sid = sid.clone();
     let mut line = div()
         .id(eid("tool-group", ix))
-        .min_h(size(theme::TIMELINE_LINE_HEIGHT))
+        .min_h(theme::line(theme::TIMELINE_LINE_HEIGHT, theme::TEXT_BASE))
         .flex()
         .items_center()
         .gap(size(theme::SPACE_6))
@@ -4121,7 +4125,7 @@ fn tool_row(
     let sid_toggle = sid.clone();
     let row = div()
         .id(eid("tool", ix))
-        .h(size(theme::TIMELINE_ROW_HEIGHT))
+        .h(theme::height(theme::TIMELINE_ROW_HEIGHT))
         .px(size(theme::SPACE_6))
         .flex()
         .items_center()
@@ -4201,7 +4205,10 @@ fn tool_row(
             .bg(color(theme::SUNKEN))
             .font_family(mono.clone())
             .text_size(theme::code(theme::TEXT_SM))
-            .line_height(size(theme::TIMELINE_CODE_LINE_HEIGHT))
+            .line_height(theme::code_line(
+                theme::TIMELINE_CODE_LINE_HEIGHT,
+                theme::TEXT_SM,
+            ))
     };
     let code_line = |text: String, token: u32, bg: Option<u32>| {
         div()
@@ -4324,7 +4331,7 @@ fn permission_element(
             .font_weight(FontWeight::MEDIUM)
             .child(
                 div()
-                    .size(size(theme::NUMBER_HINT_SIZE))
+                    .size(theme::room(theme::NUMBER_HINT_SIZE, theme::TEXT_XS))
                     .flex()
                     .items_center()
                     .justify_center()

@@ -55,7 +55,7 @@ impl Shell {
                 div()
                     .id(ElementId::Name(format!("menu-bar-{}", menu.name).into()))
                     .relative()
-                    .h(size(theme::MENU_BAR_ITEM_HEIGHT))
+                    .h(theme::room(theme::MENU_BAR_ITEM_HEIGHT, theme::TEXT_BASE))
                     .px(size(theme::SPACE_8))
                     .flex()
                     .items_center()

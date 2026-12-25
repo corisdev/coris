@@ -237,7 +237,10 @@ pub(crate) fn section_head(title: &'static str, description: &'static str) -> im
         )
         .child(
             div()
-                .line_height(size(theme::SETTINGS_DESCRIPTION_LINE_HEIGHT))
+                .line_height(theme::line(
+                    theme::SETTINGS_DESCRIPTION_LINE_HEIGHT,
+                    theme::TEXT_BASE,
+                ))
                 .text_color(color(theme::MUTED))
                 .child(description),
         )
@@ -691,7 +694,7 @@ fn agent_row(entry: &AgentEntry, mono: gpui_kit::SharedString) -> gpui_kit::Stat
     let found = entry.is_found();
     div()
         .id(ElementId::Name(format!("settings-agent-{id}").into()))
-        .h(size(theme::AGENT_ROW_HEIGHT))
+        .h(theme::room_for_two(theme::AGENT_ROW_HEIGHT))
         .flex()
         .items_center()
         .gap(size(theme::SPACE_12))

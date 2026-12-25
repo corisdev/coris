@@ -12366,6 +12366,36 @@ pub(crate) mod window_tests {
         );
     }
 
+    /// `016` US3.4: another font size keeps the line being read.
+    #[gpui_kit::test]
+    fn scrolled_up_stays_put_when_the_font_size_changes(cx: &mut TestAppContext) {
+        let o = open_with(cx, long_reply(60, 1), "", |_| {});
+        let id = start(cx, &o, "");
+        wait_idle(cx, &o, &id);
+        let list = list_of(cx, &o, &id);
+        for _ in 0..2 {
+            send(cx, &o, &id, "stream");
+            turn_done(cx, &o, &id);
+        }
+        list.scroll_by(-gpui_kit::px(900.));
+        cx.run_until_parked();
+        let share = |list: &ListState| {
+            let top = list.logical_scroll_top();
+            let row = list.bounds_for_item(top.item_ix).unwrap();
+            (top.item_ix, top.offset_in_item / row.size.height)
+        };
+        let before = share(&list);
+        for change in [
+            serde_json::json!({ "code_font_size": 18, "interface_font_size": 18 }),
+            serde_json::json!({ "density": "compact" }),
+        ] {
+            crate::appearance_view::tests::look(cx, &o, change);
+            let after = share(&list);
+            assert_eq!(before.0, after.0, "the message being read");
+            assert!((before.1 - after.1).abs() < 0.01, "{before:?} {after:?}");
+        }
+    }
+
     /// 040 US2.3: a block above grows; the line being read stays, and
     /// scrolling back to the end follows again.
     #[gpui_kit::test]

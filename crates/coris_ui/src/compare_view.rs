@@ -502,7 +502,7 @@ impl Shell {
         let mono = Fonts::mono(cx);
         let label = |text: &'static str| {
             div()
-                .h(size(theme::ROW_HEIGHT))
+                .h(theme::height(theme::ROW_HEIGHT))
                 .flex()
                 .items_center()
                 .text_color(color(theme::MUTED))
@@ -525,7 +525,7 @@ impl Shell {
             let cell = |id: String| {
                 div()
                     .id(ElementId::Name(id.into()))
-                    .h(size(theme::ROW_HEIGHT))
+                    .h(theme::height(theme::ROW_HEIGHT))
                     .flex()
                     .items_center()
                     .gap(size(theme::SPACE_4))
@@ -660,7 +660,7 @@ impl Shell {
             let path = row.path.clone();
             let mut line = div()
                 .id(ElementId::Name(format!("compare-file-{n}").into()))
-                .h(size(theme::ROW_HEIGHT))
+                .h(theme::height(theme::ROW_HEIGHT))
                 .px(size(theme::SPACE_8))
                 .flex()
                 .items_center()

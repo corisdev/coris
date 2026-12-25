@@ -1188,7 +1188,7 @@ pub(crate) fn run_control(
     let own = runs.iter().find(|r| r.session == info.id).cloned();
     let sid = info.id.clone();
     let button = div()
-        .h(size(22.))
+        .h(theme::room(22., theme::TEXT_SM))
         .px(size(theme::SPACE_8))
         .flex()
         .items_center()
@@ -1353,7 +1353,7 @@ pub(crate) fn archive_button(id: &SessionId, cx: &mut Context<Shell>) -> AnyElem
     let id = id.clone();
     div()
         .id("archive-button")
-        .h(size(22.))
+        .h(theme::room(22., theme::TEXT_SM))
         .px(size(theme::SPACE_8))
         .flex()
         .items_center()

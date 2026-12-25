@@ -982,7 +982,10 @@ fn footer_button(
     let spot = Spot::Footer(n);
     let button = div()
         .id(id)
-        .h(size(theme::QUICK_PICK_FOOTER_BUTTON_HEIGHT))
+        .h(theme::room(
+            theme::QUICK_PICK_FOOTER_BUTTON_HEIGHT,
+            theme::TEXT_BASE,
+        ))
         .px(size(theme::SPACE_6 - 1.))
         .flex()
         .items_center()

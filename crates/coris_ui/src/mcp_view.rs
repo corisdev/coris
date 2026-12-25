@@ -790,7 +790,7 @@ impl Shell {
         div()
             .id(id("row"))
             .relative()
-            .h(size(theme::MCP_ROW_HEIGHT))
+            .h(theme::room_for_two(theme::MCP_ROW_HEIGHT))
             .pl(size(theme::SPACE_14))
             .pr(size(theme::SPACE_12))
             .flex()
@@ -885,7 +885,7 @@ impl Shell {
             .children(action.map(|action| {
                 chip()
                     .id(id("action"))
-                    .h(size(theme::MCP_ACTION_HEIGHT))
+                    .h(theme::room(theme::MCP_ACTION_HEIGHT, theme::TEXT_BASE))
                     .cursor_pointer()
                     .text_color(color(if action == "Trust\u{2026}" {
                         theme::WARNING

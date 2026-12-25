@@ -95,13 +95,16 @@ pub(crate) fn fit_rows(available: f32, fixed: f32, row: f32, len: usize) -> usiz
 /// The column's height without the recent rows: padding, lockup, title,
 /// buttons, the RECENT label and card border, the agents block, the gaps.
 fn fixed_height(agents: usize) -> f32 {
-    let label = theme::WELCOME_LABEL_HEIGHT + theme::WELCOME_LABEL_GAP;
-    let title = theme::WELCOME_TITLE_LINE + theme::WELCOME_TITLE_GAP + theme::WELCOME_LINE_HEIGHT;
+    let line = |height, token| theme::line(height, token).as_f32();
+    let label = line(theme::WELCOME_LABEL_HEIGHT, theme::TEXT_XS) + theme::WELCOME_LABEL_GAP;
+    let title = line(theme::WELCOME_TITLE_LINE, theme::TEXT_WELCOME_TITLE)
+        + theme::WELCOME_TITLE_GAP
+        + line(theme::WELCOME_LINE_HEIGHT, theme::TEXT_MESSAGE);
     let agents_block = label
         + agents as f32 * theme::WELCOME_AGENT_ROW
         + 2.
         + theme::WELCOME_NOTE_GAP
-        + theme::WELCOME_NOTE_LINE;
+        + line(theme::WELCOME_NOTE_LINE, theme::TEXT_SM);
     2. * theme::WELCOME_PAD_Y
         + theme::WELCOME_MARK_SIZE
         + title
@@ -223,7 +226,7 @@ pub fn render(shell: &Shell, window: &Window, cx: &mut Context<Shell>) -> AnyEle
             let shown = fit_rows(
                 available,
                 fixed_height(agents.len()),
-                theme::WELCOME_RECENT_ROW,
+                theme::room_for_two(theme::WELCOME_RECENT_ROW).as_f32(),
                 recent.len(),
             );
             recent.truncate(shown);
@@ -258,7 +261,7 @@ fn lockup(mark: &Arc<Image>, mono: &SharedString) -> impl IntoElement {
             div()
                 .font_family(mono.clone())
                 .text_size(theme::code(theme::TEXT_WELCOME_LOCKUP))
-                .line_height(size(theme::TEXT_WELCOME_LOCKUP))
+                .line_height(theme::code(theme::TEXT_WELCOME_LOCKUP))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child("coris"),
@@ -275,7 +278,10 @@ fn title() -> impl IntoElement {
         .child(
             div()
                 .text_size(theme::text(theme::TEXT_WELCOME_TITLE))
-                .line_height(size(theme::WELCOME_TITLE_LINE))
+                .line_height(theme::line(
+                    theme::WELCOME_TITLE_LINE,
+                    theme::TEXT_WELCOME_TITLE,
+                ))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color(theme::FOREGROUND_BRIGHT))
                 .child("Open a workspace"),
@@ -283,7 +289,7 @@ fn title() -> impl IntoElement {
         .child(
             div()
                 .text_size(theme::text(theme::TEXT_MESSAGE))
-                .line_height(size(theme::WELCOME_LINE_HEIGHT))
+                .line_height(theme::line(theme::WELCOME_LINE_HEIGHT, theme::TEXT_MESSAGE))
                 .text_color(color(theme::MUTED))
                 .child(
                     "A workspace is one or more folders. Agents, files and git all work inside it.",
@@ -376,10 +382,10 @@ fn actions(cloning: bool, cx: &mut Context<Shell>) -> impl IntoElement {
 /// RECENT, AGENTS ON THIS COMPUTER: 11 px, semibold, muted, 8 above the card.
 fn label(text: &'static str) -> impl IntoElement {
     div()
-        .h(size(theme::WELCOME_LABEL_HEIGHT))
+        .h(theme::line(theme::WELCOME_LABEL_HEIGHT, theme::TEXT_XS))
         .mb(size(theme::WELCOME_LABEL_GAP))
         .text_size(theme::text(theme::TEXT_XS))
-        .line_height(size(theme::WELCOME_LABEL_HEIGHT))
+        .line_height(theme::line(theme::WELCOME_LABEL_HEIGHT, theme::TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text)
@@ -406,7 +412,7 @@ fn recent_card(
         let path = row.path.clone();
         div()
             .id(SharedString::from(format!("welcome-recent-{n}")))
-            .h(size(theme::WELCOME_RECENT_ROW))
+            .h(theme::room_for_two(theme::WELCOME_RECENT_ROW))
             .px(size(theme::SPACE_14))
             .flex()
             .items_center()
@@ -536,7 +542,7 @@ fn agents_card(
                 .id("welcome-agents-note")
                 .mt(size(theme::WELCOME_NOTE_GAP))
                 .text_size(theme::text(theme::TEXT_SM))
-                .line_height(size(theme::WELCOME_NOTE_LINE))
+                .line_height(theme::line(theme::WELCOME_NOTE_LINE, theme::TEXT_SM))
                 .text_color(color(theme::MUTED))
                 .child("Each agent signs in through its own CLI. Coris stores no API keys.")
                 .test_support(),
@@ -573,7 +579,7 @@ fn guide_page(id: &str, cx: &mut Context<Shell>) -> impl IntoElement {
                 .min_h_0()
                 .overflow_y_scroll()
                 .text_size(theme::text(theme::TEXT_MESSAGE))
-                .line_height(size(theme::LINE_HEIGHT_MESSAGE))
+                .line_height(theme::line(theme::LINE_HEIGHT_MESSAGE, theme::TEXT_MESSAGE))
                 .child(
                     gpui_kit::component::text::TextView::markdown(
                         SharedString::from(format!("welcome-guide-{id}")),

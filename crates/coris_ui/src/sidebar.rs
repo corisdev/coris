@@ -15,7 +15,7 @@ use crate::theme::{self, color, size};
 /// The 35 px title row: the view's name and its actions on the right.
 pub fn title_row(title: impl Into<SharedString>, actions: Vec<AnyElement>) -> Div {
     div()
-        .h(size(theme::SIDEBAR_TITLE_HEIGHT))
+        .h(theme::height(theme::SIDEBAR_TITLE_HEIGHT))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -92,7 +92,7 @@ pub fn tree_row(depth: usize) -> Div {
     let mut row = div()
         .relative()
         .w_full()
-        .h(size(theme::TREE_ROW_HEIGHT))
+        .h(theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -144,7 +144,7 @@ pub fn twisty(open: Option<bool>) -> Div {
 pub fn badge(count: impl Into<SharedString>) -> Div {
     div()
         .min_w(size(theme::BADGE_MIN_WIDTH))
-        .h(size(theme::BADGE_SIZE))
+        .h(theme::room(theme::BADGE_SIZE, theme::TEXT_XS))
         .px(size(theme::SPACE_5))
         .flex_shrink_0()
         .flex()
@@ -165,7 +165,7 @@ pub fn section_header(
 ) -> Stateful<Div> {
     div()
         .id(element_id)
-        .h(size(theme::SECTION_HEADER_HEIGHT))
+        .h(theme::room(theme::SECTION_HEADER_HEIGHT, theme::TEXT_XS))
         .flex_shrink_0()
         .flex()
         .items_center()

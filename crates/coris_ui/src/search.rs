@@ -487,7 +487,7 @@ impl SearchPanel {
                 let depth = self.list.rows()[at].1;
                 let below = point(
                     size(theme::TREE_INDENT * (depth + 1) as f32),
-                    size(theme::TREE_ROW_HEIGHT * (at + 1) as f32),
+                    theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE) * (at + 1) as f32,
                 );
                 let at = list.bounds().origin + list.offset() + below;
                 self.open_menu(at, window, cx);
@@ -1349,7 +1349,7 @@ impl SearchPanel {
     fn render_details(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let label = |text: &'static str| {
             div()
-                .h(size(theme::SEARCH_LABEL_HEIGHT))
+                .h(theme::room(theme::SEARCH_LABEL_HEIGHT, theme::TEXT_BASE))
                 .flex()
                 .items_center()
                 .child(text)

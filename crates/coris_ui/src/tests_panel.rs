@@ -205,9 +205,10 @@ impl Shell {
             }
             ("menu" | "f10", Some(at)) if key == "menu" || event.keystroke.modifiers.shift => {
                 let list = self.tests.view.scroll.0.borrow().base_handle.clone();
-                let top = theme::TREE_ROW_HEIGHT * (at + 1) as f32;
+                let row = theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE);
                 let left = px(4. + INDENT * (rows[at].depth + 1) as f32);
-                let below = list.bounds().origin + list.offset() + point(left, size(top));
+                let below =
+                    list.bounds().origin + list.offset() + point(left, row * (at + 1) as f32);
                 return self.open_test_menu(vec![rows[at].pick.clone()], below, window, cx);
             }
             ("left", Some(at)) if rows[at].expandable && !rows[at].collapsed => {
@@ -752,7 +753,7 @@ fn row(shell: &Shell, ix: usize, row: &TestRow, cx: &mut Context<Shell>) -> AnyE
         .group(ROW)
         .relative()
         .w_full()
-        .h(size(theme::TREE_ROW_HEIGHT))
+        .h(theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE))
         .flex()
         .items_center()
         .gap(size(theme::SPACE_5))

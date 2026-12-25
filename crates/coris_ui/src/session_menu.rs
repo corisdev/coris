@@ -174,7 +174,7 @@ pub(crate) fn button(
             div()
                 .id("session-more")
                 .w(size(theme::USAGE_BUTTON_WIDTH))
-                .h(size(theme::USAGE_BUTTON_HEIGHT))
+                .h(theme::room(theme::USAGE_BUTTON_HEIGHT, theme::TEXT_BASE))
                 .flex()
                 .items_center()
                 .justify_center()

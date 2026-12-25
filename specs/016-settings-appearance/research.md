@@ -8,7 +8,7 @@ Read in the code at `bf18693`, the design at `8ae08a9`, and `gpui-pre` 0.3.16, `
 **Decision.** `theme::text(token)` gives a text size of the interface and `theme::code(token)` one of code:
 the token plus how far the chosen size is from 13. `text_size(size(theme::…))` becomes
 `text_size(text(theme::…))`, or `code(…)` where the text is in the code font. Fixed line heights of
-text grow with it through `theme::line(height, token)`.
+text grow with it through `theme::line(height, token)`, or `theme::code_line` for code.
 
 **Why.** The spec wants hints, chips and headings to keep their distance from 13, so it is an addition, not
 a factor. About 570 places name a token, most of them `TEXT_…`, a few by the part they are for; the change is mechanical and at 13 it changes no pixel, so
@@ -28,6 +28,11 @@ chosen fonts, and is drawn again when they change.
 change from `f32` to `Dense`, and `theme::height(token)` gives the one in use, never less than the larger of
 the two font sizes plus 8. Fixed boxes of one line that are the same in both densities (chips, menu rows,
 tree rows, status bar, buttons) go through `theme::room(height, token)`: the height, or the text shown plus 8.
+A box the design gives less than 8 to spare (a badge, a key cap) keeps the room it has, or it would grow at 13.
+
+Seen at 18 while building: boxes of two lines cut both, and the Commit column of the Git Graph wrapped its id. So
+`theme::room_for_two(height)` adds what two lines grow by, and `theme::column(width)` widens in proportion. Neither
+does anything at 13 or below.
 
 **Why.** A constant of another type makes the compiler list every use. 18 + 8 = 26 is the design's own
 example, and at 13 no height changes. The larger font counts because rows mix names and paths.
@@ -62,7 +67,8 @@ the same clamping and rounding.
 
 **Decision.** `appearance` keeps the name as chosen; "System UI" and "System monospace" are names Coris gives a
 meaning. `coris_settings` decides from the name and the installed families: chosen, else the default, else
-the system's. `widgets::Fonts` becomes the result of that, set by `apply_theme`, with the names it could not use.
+the system's. `widgets::Fonts` becomes the result of that, set by `apply_theme`. A name it could not use is not kept
+there: the page asks `FontUse::in_use` for it.
 
 Coris ships no font. **On the computer this was written on, Inter is not installed**, so the default itself is
 missing. So a font that is not set stays `None`, apart from one set to "Inter": without one, the chip names the font in
@@ -93,6 +99,9 @@ merge editor, diffs, result tabs and peek, code blocks and inline code in Markdo
 keeps them off always, as built: its cells are a grid.
 
 **Why not on the window**: the feature is inherited, and Inter uses `calt` as well.
+
+The choice is read through `theme::ligatures()`, from the same thread-local as the sizes, as code is drawn in places
+that have no `cx`.
 
 ## R15. The menu
 

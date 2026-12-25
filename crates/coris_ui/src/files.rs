@@ -1146,7 +1146,7 @@ impl FilesPanel {
             Line::NewEntry { depth } => self.render_new_entry(*depth, cx),
             Line::NewEntryError { depth } => div()
                 .id("files-new-entry-error")
-                .min_h(size(theme::TREE_ROW_HEIGHT))
+                .min_h(theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_SM))
                 .pl(size(sidebar::tree_inset(*depth) + theme::TREE_TWISTY_SIZE))
                 .pr(size(theme::SPACE_10))
                 .flex()
@@ -1194,7 +1194,7 @@ impl FilesPanel {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h(size(theme::TREE_ROW_HEIGHT - 2.))
+                    .h(theme::room(theme::TREE_ROW_HEIGHT, theme::TEXT_BASE) - size(2.))
                     .flex()
                     .items_center()
                     .px(size(theme::SPACE_4))

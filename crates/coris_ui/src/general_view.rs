@@ -1142,7 +1142,7 @@ impl Shell {
         div()
             .id(SharedString::from(format!("general-row-{id}")))
             .relative()
-            .h(size(theme::GENERAL_ROW_HEIGHT))
+            .h(theme::room_for_two(theme::GENERAL_ROW_HEIGHT))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1158,7 +1158,11 @@ impl Shell {
                         .id(SharedString::from(format!("general-dot-{id}")))
                         .absolute()
                         .left(size(theme::GENERAL_DOT_LEFT))
-                        .top(size((theme::GENERAL_ROW_HEIGHT - theme::GENERAL_DOT) / 2.))
+                        .top(
+                            (theme::room_for_two(theme::GENERAL_ROW_HEIGHT)
+                                - size(theme::GENERAL_DOT))
+                                / 2.,
+                        )
                         .size(size(theme::GENERAL_DOT))
                         .rounded_full()
                         .bg(color(theme::PRIMARY))
@@ -1176,6 +1180,8 @@ impl Shell {
                             .flex()
                             .items_baseline()
                             .gap(size(theme::SPACE_6))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
                             .text_color(color(theme::FOREGROUND_BRIGHT))
                             .child(spec.name)
                             .children(from.map(|text| {
@@ -1237,7 +1243,7 @@ impl Shell {
                 let value = value.clone();
                 div()
                     .id(SharedString::from(format!("general-{id}-{i}")))
-                    .h(size(theme::GENERAL_SEGMENT_HEIGHT))
+                    .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_SM))
                     .px(size(theme::SPACE_10))
                     .flex()
                     .items_center()
@@ -1323,7 +1329,7 @@ impl Shell {
                     "general-{id}-{}",
                     label.to_lowercase()
                 )))
-                .h(size(theme::GENERAL_SEGMENT_HEIGHT))
+                .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_BASE))
                 .px(size(theme::SPACE_10))
                 .flex()
                 .items_center()
@@ -1362,7 +1368,7 @@ impl Shell {
                 div()
                     .id(SharedString::from(format!("general-{id}")))
                     .w(size(theme::GENERAL_FONT_SIZE_WIDTH))
-                    .h(size(theme::GENERAL_SEGMENT_HEIGHT))
+                    .h(theme::room(theme::GENERAL_SEGMENT_HEIGHT, theme::TEXT_SM))
                     .flex()
                     .items_center()
                     .justify_center()

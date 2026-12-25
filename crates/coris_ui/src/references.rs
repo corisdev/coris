@@ -93,6 +93,12 @@ impl EventEmitter<ReferencesEvent> for ReferencesPanel {}
 /// Why the title row's buttons are dimmed.
 const NO_RESULTS: &str = "no results";
 
+/// The line of rows that mix words with paths and code.
+fn reference_line() -> gpui_kit::Pixels {
+    let (height, text) = (theme::REFERENCES_LINE_HEIGHT, theme::TEXT_SM);
+    theme::line(height, text).max(theme::code_line(height, text))
+}
+
 /// "Send to agent" under the summary.
 fn send_link(cx: &mut Context<ReferencesPanel>) -> impl IntoElement + use<> {
     summary_link(
@@ -555,7 +561,7 @@ impl ReferencesPanel {
                     .px(size(theme::SPACE_12))
                     .pb(size(theme::SPACE_6))
                     .text_size(theme::text(theme::TEXT_SM))
-                    .line_height(size(theme::REFERENCES_LINE_HEIGHT))
+                    .line_height(reference_line())
                     .text_color(color(theme::MUTED))
                     .child(
                         div()
@@ -878,7 +884,7 @@ impl ReferencesPanel {
                     .px(size(theme::SPACE_12))
                     .pb(size(theme::SPACE_8))
                     .text_size(theme::text(theme::TEXT_SM))
-                    .line_height(size(theme::REFERENCES_LINE_HEIGHT))
+                    .line_height(reference_line())
                     .text_color(color(theme::MUTED))
                     .child("No results. Run an earlier search again:"),
             )

@@ -201,7 +201,7 @@ impl TaskOutputView {
             .min_h_0()
             .font_family(Fonts::mono(cx))
             .text_size(theme::code(theme::TEXT_BASE))
-            .line_height(size(theme::LINE_HEIGHT_CODE))
+            .line_height(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE))
             .child(self.pane.clone())
             .when(back, |text| {
                 text.child(

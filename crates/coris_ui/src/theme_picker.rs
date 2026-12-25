@@ -391,9 +391,12 @@ impl Shell {
     /// stays where it is.
     fn remeasure(&mut self, cx: &mut Context<Self>) {
         self.agents.update(cx, |agents, _| agents.remeasure());
-        self.graph.update(cx, |graph, _| graph.remeasure());
+        self.graph.read(cx).list.remeasure();
         self.diffs.update(cx, |diffs, _| diffs.remeasure());
         self.remeasure_plan_tabs();
+        for (_, results) in &self.results_tabs {
+            results.update(cx, |results, cx| results.lay_out(cx));
+        }
     }
 }
 

@@ -383,7 +383,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 .border_t_1()
                 .border_color(color(theme::BORDER))
                 .text_size(theme::text(theme::TEXT_SM))
-                .line_height(px(theme::TEXT_SM * 1.45))
+                .line_height(theme::text(theme::TEXT_SM) * 1.45)
                 .text_color(color(theme::MUTED))
                 .aria_label(FOOTER)
                 .child(FOOTER)

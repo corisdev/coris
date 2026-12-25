@@ -312,21 +312,21 @@ impl ResultsTab {
         cx.notify();
     }
 
-    /// Makes the rows of what there is.
-    fn lay_out(&mut self, cx: &mut Context<Self>) {
+    /// Makes the rows of what there is, at the code size in use.
+    pub(crate) fn lay_out(&mut self, cx: &mut Context<Self>) {
         self.rows = self.listing.rows(self.context.as_deref());
         if !self.selected.is_some_and(|row| self.rows.contains(&row)) {
             self.selected = None;
         }
         let height = |row: &SheetRow| match row {
-            SheetRow::File(_) => theme::RESULTS_FILE_HEIGHT,
-            SheetRow::Space => theme::SPACE_6,
-            _ => theme::LINE_HEIGHT_CODE,
+            SheetRow::File(_) => size(theme::RESULTS_FILE_HEIGHT),
+            SheetRow::Space => size(theme::SPACE_6),
+            _ => theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE),
         };
         let heights = self
             .rows
             .iter()
-            .map(|row| gpui_kit::size(px(0.), size(height(row))));
+            .map(|row| gpui_kit::size(px(0.), height(row)));
         self.heights = Rc::new(heights.collect());
         self.count_hits(cx);
         cx.notify();
@@ -418,8 +418,8 @@ impl ResultsTab {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let page =
-            f32::from(self.scroll.bounds().size.height) / f32::from(size(theme::LINE_HEIGHT_CODE));
+        let page = f32::from(self.scroll.bounds().size.height)
+            / f32::from(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE));
         let page = (page as isize - 1).max(1);
         match event.keystroke.key.as_str() {
             "down" => self.move_by(1, cx),
@@ -823,10 +823,12 @@ impl ResultsTab {
         let row = self.rows[at];
         let line = |number: String, bright: bool| {
             div()
-                .h(size(theme::LINE_HEIGHT_CODE))
+                .h(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE))
                 .flex()
                 .font_family(mono.clone())
-                .line_height(size(theme::LINE_HEIGHT_CODE))
+                .font_features(theme::ligatures())
+                .text_size(theme::code(theme::TEXT_BASE))
+                .line_height(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE))
                 .child(
                     div()
                         .w(size(theme::GUTTER_WIDTH))

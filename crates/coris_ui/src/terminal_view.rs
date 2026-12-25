@@ -1118,12 +1118,7 @@ impl Element for GridElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepaint {
-        let font = Font {
-            family: Fonts::mono(cx),
-            features: FontFeatures::disable_ligatures(),
-            fallbacks: icon_fallbacks(cx),
-            ..Font::default()
-        };
+        let font = cell_font(cx);
         let font_size = size(self.pane.read(cx).font_size);
         let font_id = cx.text_system().resolve_font(&font);
         let cell_width = cx
@@ -1423,6 +1418,17 @@ fn paint_text(
     );
 }
 
+/// The code font without ligatures, whatever is chosen for other code: the
+/// cells are a grid.
+fn cell_font(cx: &App) -> Font {
+    Font {
+        family: Fonts::mono(cx),
+        features: FontFeatures::disable_ligatures(),
+        fallbacks: icon_fallbacks(cx),
+        ..Font::default()
+    }
+}
+
 /// Fonts that carry the Powerline and Nerd Font icons prompts draw with, for
 /// the glyphs the monospace font lacks. Only the ones installed are listed.
 fn icon_fallbacks(cx: &App) -> Option<gpui_kit::FontFallbacks> {
@@ -1448,9 +1454,35 @@ fn icon_fallbacks(cx: &App) -> Option<gpui_kit::FontFallbacks> {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Keystroke, Modifiers};
+    use gpui_kit::component::input::EditorState;
+    use gpui_kit::{
+        AppContext as _, FontFeatures, Keystroke, Modifiers, Styled as _, TestAppContext,
+    };
 
-    use super::is_typed;
+    use super::{cell_font, is_typed};
+    use crate::appearance_view::tests::look;
+    use crate::files::tests::{open_proj, write};
+    use crate::git_panel::tests::with;
+    use crate::widgets::code_editor;
+
+    /// `016` US3.6: the switch is for the views of code, not for the terminal.
+    #[gpui_kit::test]
+    fn ligatures_are_for_code_and_never_for_the_terminal(cx: &mut TestAppContext) {
+        let o = open_proj(cx, |proj| write(proj, "a.rs", "a -> b\n"));
+        for (ligatures, code) in [
+            (true, FontFeatures::default()),
+            (false, FontFeatures::disable_ligatures()),
+        ] {
+            look(cx, &o, serde_json::json!({ "ligatures": ligatures }));
+            let (editor, terminal) = with(cx, o.window, |window, cx| {
+                let state = cx.new(|cx| EditorState::new(window, cx));
+                let editor = code_editor(&state).style().text.font_features.clone();
+                (editor, cell_font(cx).features)
+            });
+            assert_eq!(editor, Some(code));
+            assert_eq!(terminal, FontFeatures::disable_ligatures());
+        }
+    }
 
     fn stroke(key: &str, key_char: Option<&str>) -> Keystroke {
         Keystroke {

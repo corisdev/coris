@@ -253,7 +253,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 .when_first(index == 0)
                 .id(ElementId::Name(format!("session-group-{index}").into()))
                 .group(FOLDER_GROUP)
-                .h(size(theme::ROW_HEIGHT))
+                .h(theme::height(theme::ROW_HEIGHT))
                 .pl(size(theme::SPACE_6))
                 .pr(size(theme::SPACE_8))
                 .flex()
@@ -394,7 +394,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .child(
             div()
                 .relative()
-                .h(size(theme::TAB_BAR_HEIGHT))
+                .h(theme::height(theme::TAB_BAR_HEIGHT))
                 .flex_shrink_0()
                 .pl(size(theme::SPACE_12))
                 .pr(size(theme::SPACE_8))
@@ -547,7 +547,7 @@ fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
             div()
                 .id("sessions-needs-you")
                 .ml(size(theme::SPACE_6))
-                .h(size(theme::NEEDS_YOU_HEIGHT))
+                .h(theme::room(theme::NEEDS_YOU_HEIGHT, theme::TEXT_XS))
                 .px(size(theme::SPACE_6))
                 .flex()
                 .items_center()
@@ -679,7 +679,10 @@ fn session_row(
                 let (sid, child) = (session.info.id.clone(), agent.id.clone());
                 div()
                     .id(row_id(&format!("session-subagent-{n}"), &session.info.id))
-                    .h(size(theme::SESSIONS_SUBAGENT_ROW))
+                    .h(theme::room(
+                        theme::SESSIONS_SUBAGENT_ROW,
+                        theme::SUBAGENT_RETURNED_TEXT,
+                    ))
                     .pl(size(theme::SESSIONS_SUBAGENT_INDENT - theme::SPACE_12))
                     .flex()
                     .items_center()
@@ -890,7 +893,7 @@ fn attempt_group_row(
     let group = attempt.group.clone();
     div()
         .id(ElementId::Name(format!("attempt-group-{group}").into()))
-        .h(size(theme::ROW_HEIGHT))
+        .h(theme::height(theme::ROW_HEIGHT))
         .pl(size(theme::SPACE_12))
         .pr(size(theme::SPACE_8))
         .flex()
@@ -977,7 +980,7 @@ fn state(session: &Row) -> AnyElement {
         };
         return chip()
             .id(row_id(prefix, &session.info.id))
-            .h(size(theme::STATE_CHIP_HEIGHT))
+            .h(theme::room(theme::STATE_CHIP_HEIGHT, theme::TEXT_BASE))
             .border_color(color(if session.asks {
                 theme::PRIMARY
             } else {
@@ -1099,7 +1102,7 @@ fn done_header(open: bool, count: usize, cx: &mut Context<Shell>) -> AnyElement 
     div()
         .id("session-group-done")
         .mt(size(theme::SPACE_8))
-        .h(size(theme::ROW_HEIGHT))
+        .h(theme::height(theme::ROW_HEIGHT))
         .pl(size(theme::SPACE_6))
         .pr(size(theme::SPACE_10))
         .flex()
@@ -1314,7 +1317,7 @@ pub(crate) fn row_menu(
         menu = menu.child(
             div()
                 .id(element)
-                .h(size(theme::ROW_HEIGHT_COMPACT))
+                .h(theme::room(theme::ROW_HEIGHT_COMPACT, theme::TEXT_BASE))
                 .px(size(theme::SPACE_10))
                 .flex()
                 .items_center()

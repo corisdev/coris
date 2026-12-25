@@ -1585,7 +1585,7 @@ impl Shell {
         };
         let header = div()
             .id("diff-header")
-            .h(size(theme::DIFF_HEADER_HEIGHT))
+            .h(theme::height(theme::DIFF_HEADER_HEIGHT))
             .flex_shrink_0()
             .px(size(theme::SPACE_14))
             .flex()
@@ -1723,7 +1723,10 @@ impl Shell {
                     .relative()
                     .children(top_note.map(|text| {
                         let at = div().absolute().top_0().left(size(theme::SPACE_14));
-                        at.child(crate::code_actions::note_below(text, theme::TEXT_BASE))
+                        at.child(crate::code_actions::note_below(
+                            text,
+                            theme::code(theme::TEXT_BASE).as_f32(),
+                        ))
                     }))
                     .child(list),
             )
@@ -1807,11 +1810,12 @@ fn split_headers(side: DiffSide, added: usize, removed: usize) -> impl IntoEleme
 pub(crate) fn row_base(mono: &SharedString) -> Div {
     div()
         .w_full()
-        .h(size(theme::LINE_HEIGHT_CODE))
+        .h(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE))
         .flex_shrink_0()
         .flex()
         .items_center()
         .font_family(mono.clone())
+        .font_features(theme::ligatures())
         .text_size(theme::code(theme::TEXT_BASE))
         .whitespace_nowrap()
         .overflow_hidden()
@@ -1820,10 +1824,11 @@ pub(crate) fn row_base(mono: &SharedString) -> Div {
 /// A line of code: one row high, or taller when it wraps. Number and sign
 /// stay on its first row.
 fn code_row(c: &RowContext) -> Div {
-    let row = row_base(&c.mono).line_height(size(theme::LINE_HEIGHT_CODE));
+    let row =
+        row_base(&c.mono).line_height(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE));
     if c.wrap {
         row.h_auto()
-            .min_h(size(theme::LINE_HEIGHT_CODE))
+            .min_h(theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE))
             .items_start()
             .whitespace_normal()
     } else {
@@ -2127,7 +2132,10 @@ fn code(
             under: gpui_kit::Point::default(),
         },
         text: line.text.clone().into(),
-        font: gpui_kit::font(c.mono.clone()),
+        font: gpui_kit::Font {
+            features: theme::ligatures(),
+            ..gpui_kit::font(c.mono.clone())
+        },
         wrap: c.wrap,
         bounds: Rc::default(),
     });
@@ -2161,7 +2169,10 @@ fn code(
         })
         .children(note.map(|(text, under)| {
             let at = div().absolute().left(under.x).top(under.y);
-            at.child(crate::code_actions::note_below(text, theme::TEXT_BASE))
+            at.child(crate::code_actions::note_below(
+                text,
+                theme::code(theme::TEXT_BASE).as_f32(),
+            ))
         }))
         .test_support()
 }
@@ -2197,7 +2208,8 @@ impl Clicked {
             font: self.font.clone(),
             ..Default::default()
         };
-        let (font, line) = (size(theme::TEXT_BASE), size(theme::LINE_HEIGHT_CODE));
+        let font = theme::code(theme::TEXT_BASE);
+        let line = theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE);
         let wrap = self.wrap.then_some(bounds.size.width);
         let text = window.text_system();
         let Ok(lines) = text.shape_text(self.text.clone(), font, &[run], wrap, None) else {
@@ -2566,6 +2578,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
 
+    use crate::appearance_view::tests::look;
     use crate::files::tests::{Opened, open_proj, write};
     use crate::git_panel::tests::{click, label, present, with};
     use crate::theme;
@@ -2974,7 +2987,7 @@ mod tests {
         click(cx, o.window, "file-proj-changes-list.txt");
         assert_eq!(
             height(cx, &o, "diff-header"),
-            gpui_kit::px(theme::DIFF_HEADER_HEIGHT)
+            theme::height(theme::DIFF_HEADER_HEIGHT)
         );
         assert_eq!(
             height(cx, &o, "hunk-0"),
@@ -3450,7 +3463,8 @@ mod tests {
                     font: gpui_kit::font(Fonts::mono(cx)),
                     ..Default::default()
                 };
-                let (font, line) = (size(theme::TEXT_BASE), size(theme::LINE_HEIGHT_CODE));
+                let font = theme::code(theme::TEXT_BASE);
+                let line = theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE);
                 let system = w.text_system();
                 let wrap = wraps.then_some(bounds.size.width);
                 let shaped = system.shape_text(text, font, &[run], wrap, None).unwrap();
@@ -3461,7 +3475,7 @@ mod tests {
             cx.run_until_parked();
         };
         fn shell_wraps(bounds: gpui_kit::Bounds<gpui_kit::Pixels>) -> bool {
-            bounds.size.height > size(theme::LINE_HEIGHT_CODE) * 1.5
+            bounds.size.height > theme::code_line(theme::LINE_HEIGHT_CODE, theme::TEXT_BASE) * 1.5
         }
 
         // Without a place, at the top of the view.
@@ -3500,6 +3514,13 @@ mod tests {
         let clicked = place(cx).unwrap();
         assert_eq!((clicked.old_side, clicked.line, clicked.at), (true, 1, 5));
         assert!(current(cx, &o).is_some(), "its change is the current one");
+
+        // With larger code (`016`): the row is higher, a click still finds it.
+        look(cx, &o, serde_json::json!({ "code_font_size": 18 }));
+        assert_eq!(height(cx, &o, &old), px(29.));
+        click_char(cx, &old, "old name here", 10);
+        assert_eq!(place(cx).unwrap().at, 10);
+        look(cx, &o, serde_json::json!({}));
 
         // Wrapped, on a later row of the same line.
         cx.update(|cx| {
