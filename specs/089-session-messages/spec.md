@@ -25,7 +25,7 @@ A session knows nothing of the others. The user carries text between them by han
 | Messages to several sessions at once | A later spec, if asked for |
 | Between workspaces, windows of other workspaces, or computers | Not planned |
 | Sending files | Not planned; the text can name a path |
-| An agent that starts a session | Not planned: it can only suggest one |
+| An agent that starts a session | Not planned: it can only suggest one. Several for one task, started by Coris after one approval: `090-split-work` |
 | Claude Code's own messages between its sessions | Switched off in Coris: only Claude Code has them, and they would go around Coris's question and count |
 
 ## Clarifications
