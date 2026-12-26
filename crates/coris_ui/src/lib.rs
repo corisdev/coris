@@ -106,6 +106,7 @@ mod sessions;
 mod settings_view;
 mod sidebar;
 mod split;
+mod split_view;
 mod startup;
 mod status_bar;
 mod subagents;
@@ -1853,8 +1854,10 @@ impl Render for Shell {
             .children(self.render_rename(cx))
             .children(self.render_editor_menu())
             .children(self.session_menu.clone().and_then(|(id, at)| {
-                let info = self.agents.read(cx).session(&id)?.info.clone();
-                Some(sessions::row_menu(&info, at, cx))
+                let agents = self.agents.read(cx);
+                let info = agents.session(&id)?.info.clone();
+                let parts = session_menu::parts_items(agents, &id);
+                Some(sessions::row_menu(&info, &parts, at, cx))
             }))
             .children(self.picker_overlay(cx))
             .children(self.send_picker_overlay(cx))

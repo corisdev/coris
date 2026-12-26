@@ -73,7 +73,7 @@ Both agents finished. The user opens Compare, sees size, tests, time and tokens 
 
 - **FR-001**: New session MUST let the user add up to 4 attempts, each with its own agent, only when New worktree is selected.
 - **FR-002**: Starting MUST create one branch and worktree per attempt from the same base, set each up (`065`), and send each agent the same first message; a failed attempt MUST NOT stop the others.
-- **FR-003**: Attempts MUST be grouped under one row in Sessions, each showing letter, agent, branch, change size and state.
+- **FR-003**: Attempts MUST be grouped under one row in Sessions, each showing letter, agent, branch, change size and state. The parts of a split (`090`) form another kind of group, under the session that proposed them: they do different work, so they have no letters, no Compare and no Keep.
 - **FR-004**: Compare MUST be offered once two attempts have changes, and MUST open an editor tab with per-attempt Changes, Tests, Time, Tokens and Keep, and the files touched by any attempt with per-attempt sizes.
 - **FR-005**: A file in Compare MUST open a read-only three-way view of base and two attempts.
 - **FR-006**: Keep MUST make the chosen attempt the session, archive the others without deleting their branches, and open Review diff; it MUST NOT merge anything.

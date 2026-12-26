@@ -447,6 +447,9 @@ pub fn before_clear_copy(saved: &SavedSession, new_id: SessionId) -> SavedSessio
     copy.info.connected = false;
     copy.info.agent_session_id = None;
     copy.info.queue = Default::default();
+    // The session keeps its parts and its place (`090`).
+    copy.info.split = None;
+    copy.info.part = None;
     copy
 }
 
@@ -486,13 +489,16 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
                 let text = entry_markdown(entry).unwrap_or_default();
                 let mentions: Vec<&str> =
                     message.mentions.iter().map(|m| m.label.as_str()).collect();
-                let who = match (&message.from, &message.fixing) {
+                let who = match (&message.from, message.of_coris()) {
                     (Some(from), _) => format!(
                         "Message from \u{201c}{}\u{201d} ({})",
                         from.peer.title, from.peer.agent
                     ),
-                    (None, Some(fixing)) => fixing.text(),
-                    (None, None) => "You".to_owned(),
+                    (None, Some(coris)) => coris,
+                    (None, None) => match &message.proposed_by {
+                        Some(lead) => format!("Prompt by {}, started by you", lead.agent),
+                        None => "You".to_owned(),
+                    },
                 };
                 let mut block = format!("## {who}\n\n{text}");
                 if !mentions.is_empty() {
@@ -637,11 +643,11 @@ fn summary_with(title: &str, entries: &[Entry], reply_limit: usize) -> String {
             } => {}
             Entry::User { message, .. } => {
                 let text = entry_markdown(entry).unwrap_or_default();
-                let who = match (&message.from, &message.fixing) {
+                let who = match (&message.from, message.of_coris()) {
                     (Some(from), _) => {
                         format!("Another session, \u{201c}{}\u{201d}", from.peer.title)
                     }
-                    (None, Some(fixing)) => fixing.text(),
+                    (None, Some(coris)) => coris,
                     (None, None) => "User".to_owned(),
                 };
                 out.push_str(&format!("\n## {who}\n\n{}\n", text.trim()));

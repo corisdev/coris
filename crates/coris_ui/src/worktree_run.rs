@@ -18,8 +18,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, canvas,
-    deferred, div,
+    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, WeakEntity, Window,
+    canvas, deferred, div,
 };
 
 use crate::Shell;
@@ -139,53 +139,44 @@ impl Shell {
         })
     }
 
-    /// Starts the session's setup: asks for its commands first when needed.
+    /// Starts the setup of these sessions' worktrees: asks for the commands
+    /// first when needed, once for all of them (`090`).
     pub(crate) fn begin_setup(
         &mut self,
-        id: &SessionId,
+        ids: &[SessionId],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let asking = self
-            .agents
-            .read(cx)
-            .session(id)
-            .and_then(|s| s.setup.as_ref())
-            .map(|s| (s.asking, s.config.setup.clone(), s.config.run.clone()));
-        let Some((asking, setup, run)) = asking else {
+        let agents = self.agents.read(cx);
+        let setup = |id: &SessionId| agents.session(id).and_then(|s| s.setup.as_ref());
+        let (asking, ready): (Vec<_>, Vec<_>) = (ids.iter().filter(|id| setup(id).is_some()))
+            .cloned()
+            .partition(|id| setup(id).is_some_and(|s| s.asking));
+        let commands = asking.first().and_then(setup).map(|s| {
+            let run = s.config.run.iter().map(|(n, c)| format!("{n}: {c}"));
+            let all = s.config.setup.iter().cloned().chain(run);
+            all.map(SharedString::from).collect::<Vec<_>>()
+        });
+        for id in &ready {
+            self.setup_next(id, window, cx);
+        }
+        let Some(commands) = commands else {
             return;
         };
-        if !asking {
-            self.setup_next(id, window, cx);
-            return;
-        }
-        let commands = setup
-            .into_iter()
-            .chain(run.into_iter().map(|(n, c)| format!("{n}: {c}")))
-            .map(SharedString::from)
-            .collect();
         let shell = cx.entity().downgrade();
-        let (run_id, skip_id) = (id.clone(), id.clone());
-        let skip_shell = shell.clone();
-        crate::dialog::approve_commands(
-            commands,
+        let answer = move |run: bool| -> crate::dialog::Action {
+            let (shell, ids) = (shell.clone(), asking.clone());
             Rc::new(move |window, cx| {
                 shell
                     .update(cx, |this, cx| {
-                        this.setup_answered(&run_id, true, window, cx)
+                        for id in &ids {
+                            this.setup_answered(id, run, window, cx);
+                        }
                     })
                     .ok();
-            }),
-            Rc::new(move |window, cx| {
-                skip_shell
-                    .update(cx, |this, cx| {
-                        this.setup_answered(&skip_id, false, window, cx)
-                    })
-                    .ok();
-            }),
-            window,
-            cx,
-        );
+            })
+        };
+        crate::dialog::approve_commands(commands, answer(true), answer(false), window, cx);
     }
 
     fn setup_answered(
@@ -432,7 +423,7 @@ impl Shell {
                             }
                         });
                         this.sync_git(window, cx);
-                        this.begin_setup(&id, window, cx);
+                        this.begin_setup(std::slice::from_ref(&id), window, cx);
                     })
                     .ok();
             }),
@@ -773,7 +764,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use coris_git::Repository as _;
+        let lead = id.clone();
+        self.ask_about_parts(
+            id,
+            Rc::new(move |this, window, cx| this.ask_to_archive(&lead, window, cx)),
+            window,
+            cx,
+        );
+    }
+
+    fn ask_to_archive(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(info) = self.agents.read(cx).session(id).map(|s| s.info.clone()) else {
             return;
         };
@@ -810,31 +810,17 @@ impl Shell {
             .map_or((None, None), |pr| (Some(pr.number), pr.ended_at));
         let taken = pull.map(|pr| coris_git::CommitId(pr.head.commit.clone()));
         let of = taken.clone();
-        let task = cx.background_executor().spawn(async move {
-            let repo = coris_git::GitRepository::open(&p).ok();
-            // When the base took the branch in.
-            let when = repo
-                .as_ref()
-                .and_then(|r| r.merged_at(&b, &bs).ok())
-                .flatten();
-            // A pull request that was squashed leaves the branch outside the
-            // base; what counts is that it took all of it (`074` US4.4).
-            let left = repo
-                .as_ref()
-                .zip(of)
-                .and_then(|(r, taken)| r.left_over(&b, &taken).ok().flatten());
-            let there = w.is_dir();
-            let size = there.then(|| dir_size(&w));
-            let changed = if there {
-                coris_git::changed_files(&w).unwrap_or(0)
-            } else {
-                0
-            };
-            (when, left, size, changed)
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { standing(&p, &w, &b, &bs, of) });
         let id = id.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let (when, left, size, changed) = task.await;
+            let Standing {
+                when,
+                left,
+                size,
+                changed,
+            } = task.await;
             this.update_in(cx, |this, window, cx| {
                 let shell = cx.entity().downgrade();
                 let tasks = this.agents.read(cx).ending_tasks(std::slice::from_ref(&id));
@@ -880,6 +866,7 @@ impl Shell {
                                         window,
                                         cx,
                                     )
+                                    .detach()
                                 })
                                 .ok();
                         }),
@@ -893,6 +880,164 @@ impl Shell {
         .detach();
     }
 
+    /// "2 parts still work": archiving the session that proposed them leaves
+    /// them alone (`090`). `then` runs at once when none does.
+    pub(crate) fn ask_about_parts(
+        &mut self,
+        id: &SessionId,
+        then: crate::editing::Done,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let states = self.agents.read(cx).parts_of(id);
+        let title = match states.iter().filter(|s| !s.is_over()).count() {
+            0 => return then(self, window, cx),
+            1 => "1 part still works.".to_owned(),
+            n => format!("{n} parts still work."),
+        };
+        let shell = cx.entity().downgrade();
+        crate::dialog::destructive_with(
+            crate::dialog::Destructive {
+                typed: None,
+                title: title.into(),
+                names: Vec::new(),
+                consequence:
+                    "They go on as sessions of their own. Their results have nowhere to go.".into(),
+                confirm: "Archive".into(),
+                on_confirm: Rc::new(move |window, cx| {
+                    shell.update(cx, |this, cx| then(this, window, cx)).ok();
+                }),
+            },
+            None,
+            window,
+            cx,
+        );
+    }
+
+    /// "Archive Parts…" (`090` US3.6): one dialog with what each part would
+    /// lose, by the rules of archiving one session.
+    pub(crate) fn archive_parts(
+        &mut self,
+        lead: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agents = self.agents.read(cx);
+        let parts: Vec<PartToArchive> = agents
+            .parts_there(lead)
+            .into_iter()
+            .filter_map(|id| {
+                let info = &agents.session(&id)?.info;
+                let SessionWorkdir::Worktree {
+                    project,
+                    worktree,
+                    branch,
+                    base,
+                } = info.workdir.clone()
+                else {
+                    return None;
+                };
+                let pull = crate::github::shown(&worktree, cx).and_then(|s| s.pr);
+                let pull = pull.filter(|pr| pr.state == coris_git::github::PrState::Merged);
+                Some(PartToArchive {
+                    title: info.title.clone(),
+                    works: info.state.is_live_turn(),
+                    runs: (agents.runs.iter().filter(|r| r.session == id).cloned()).collect(),
+                    taken: pull.map(|pr| coris_git::CommitId(pr.head.commit.clone())),
+                    id,
+                    project,
+                    worktree,
+                    branch,
+                    base,
+                })
+            })
+            .collect();
+        if parts.is_empty() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async move {
+            let look = |p: PartToArchive| {
+                let of = p.taken.clone();
+                let found = standing(&p.project, &p.worktree, &p.branch, &p.base, of);
+                (p, found)
+            };
+            parts.into_iter().map(look).collect::<Vec<_>>()
+        });
+        let lead = lead.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let parts = task.await;
+            this.update_in(cx, |_, window, cx| {
+                let shell = cx.entity().downgrade();
+                let rows = parts.iter().map(|(part, found)| part.row(found)).collect();
+                let parts = Rc::new(parts);
+                crate::dialog::archive_parts(
+                    rows,
+                    Rc::new(move |ticked, window, cx| {
+                        let (parts, lead) = (parts.clone(), lead.clone());
+                        shell
+                            .update(cx, |this, cx| {
+                                this.run_archive_parts(&lead, parts, ticked, window, cx)
+                            })
+                            .ok();
+                    }),
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn run_archive_parts(
+        &mut self,
+        lead: &SessionId,
+        parts: Rc<Vec<(PartToArchive, Standing)>>,
+        ticked: Vec<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Nothing goes back to the session any more, and nothing writes into
+        // a worktree that goes.
+        self.agents.update(cx, |a, cx| {
+            a.forget_split(lead, cx);
+            for (part, _) in parts.iter() {
+                let works = |s: &crate::agent_sessions::SessionView| s.info.state.is_live_turn();
+                if a.session(&part.id).is_some_and(works) {
+                    a.end(&part.id, cx);
+                }
+            }
+        });
+        // One after another: git locks the repository.
+        cx.spawn_in(window, async move |this, cx| {
+            for ((part, found), ticked) in parts.iter().zip(ticked) {
+                let choice = crate::dialog::ArchiveChoice {
+                    remove_worktree: ticked && found.size.is_some(),
+                    delete_branch: ticked && found.merged(),
+                    stop: (0..part.runs.len()).collect(),
+                };
+                let place = (
+                    part.project.clone(),
+                    part.worktree.clone(),
+                    part.branch.clone(),
+                );
+                let taken = part.taken.clone();
+                let archived = this.update_in(cx, |this, window, cx| {
+                    let changed = found.changed;
+                    this.run_archive(
+                        &part.id, choice, &part.runs, place, changed, taken, window, cx,
+                    )
+                });
+                match archived {
+                    Ok(task) => task.await,
+                    Err(_) => return,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The task archives; dropped, it stops half way.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_archive(
         &mut self,
@@ -904,7 +1049,7 @@ impl Shell {
         taken: Option<coris_git::CommitId>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Task<()> {
         use coris_git::Repository as _;
         for i in &choice.stop {
             if let Some(run) = runs.get(*i) {
@@ -955,7 +1100,6 @@ impl Shell {
             })
             .ok();
         })
-        .detach();
     }
 
     /// Reopen of a session whose worktree is gone (`065` US3.6): the
@@ -1028,7 +1172,7 @@ impl Shell {
                         }
                         cx.notify();
                     });
-                    this.begin_setup(&id, window, cx);
+                    this.begin_setup(std::slice::from_ref(&id), window, cx);
                 }
                 Err(reason) => crate::toast::show(
                     crate::toast::Toast::error(format!(
@@ -1041,6 +1185,97 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+}
+
+/// What archiving finds of a worktree and its branch.
+struct Standing {
+    /// When the base took the branch in.
+    when: Option<i64>,
+    /// The commits its merged pull request did not take.
+    left: Option<usize>,
+    /// Of the worktree, when it is still there.
+    size: Option<u64>,
+    /// Files with changes in it.
+    changed: usize,
+}
+
+impl Standing {
+    fn merged(&self) -> bool {
+        self.when.is_some() || self.left == Some(0)
+    }
+}
+
+fn standing(
+    project: &Path,
+    worktree: &Path,
+    branch: &str,
+    base: &str,
+    taken: Option<coris_git::CommitId>,
+) -> Standing {
+    use coris_git::Repository as _;
+    let repo = coris_git::GitRepository::open(project).ok();
+    let there = worktree.is_dir();
+    Standing {
+        when: repo
+            .as_ref()
+            .and_then(|r| r.merged_at(branch, base).ok())
+            .flatten(),
+        // A pull request that was squashed leaves the branch outside the
+        // base; what counts is that it took all of it (`074` US4.4).
+        left: repo
+            .as_ref()
+            .zip(taken)
+            .and_then(|(r, taken)| r.left_over(branch, &taken).ok().flatten()),
+        size: there.then(|| dir_size(worktree)),
+        changed: match there {
+            true => coris_git::changed_files(worktree).unwrap_or(0),
+            false => 0,
+        },
+    }
+}
+
+/// A part of a split that "Archive Parts…" archives (`090`).
+struct PartToArchive {
+    id: SessionId,
+    title: String,
+    works: bool,
+    runs: Vec<RunningCommand>,
+    project: PathBuf,
+    worktree: PathBuf,
+    branch: String,
+    base: String,
+    /// The head its merged pull request took.
+    taken: Option<coris_git::CommitId>,
+}
+
+impl PartToArchive {
+    fn row(&self, found: &Standing) -> crate::dialog::ArchivePart {
+        let (title, branch, base) = (&self.title, &self.branch, &self.base);
+        let label = match (found.size.is_some(), found.merged()) {
+            (true, true) => format!("{title}: worktree and branch"),
+            (true, false) => format!("{title}: worktree"),
+            (false, true) => format!("{title}: branch"),
+            (false, false) => title.clone(),
+        };
+        let mut note = match (found.changed, found.merged()) {
+            (0, true) => format!("{branch} is merged into {base}"),
+            (0, false) => format!("{branch} is not merged, the branch stays"),
+            (1, _) => "1 uncommitted file would be lost".to_owned(),
+            (n, _) => format!("{n} uncommitted files would be lost"),
+        };
+        if let Some(size) = found.size {
+            note.push_str(&format!(" \u{b7} {}", size_text(size)));
+        }
+        if self.works {
+            note.push_str(". It is working. The turn is stopped.");
+        }
+        crate::dialog::ArchivePart {
+            label: label.into(),
+            note: note.into(),
+            can: found.size.is_some() || found.merged(),
+            ticked: found.changed == 0,
+        }
     }
 }
 

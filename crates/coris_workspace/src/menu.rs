@@ -136,6 +136,7 @@ const PEEK: &str = "078-peek-call-hierarchy";
 const PALETTE: &str = "008-command-palette";
 const SESSIONS: &str = "027-agent-sessions";
 const CHAT: &str = "028-chat-details";
+const SPLIT_WORK: &str = "090-split-work";
 const GIT_PANEL: &str = "004-git-panel";
 const GIT_OPS: &str = "023-graph-git-operations";
 const STASHES: &str = "024-graph-stashes-tags";
@@ -422,6 +423,9 @@ const SESSION: Menu = Menu {
             "menu::SendToSession",
             "089-session-messages",
         ),
+        act("Send Results Now", "menu::SendResultsNow", SPLIT_WORK),
+        act("Stop All Parts", "menu::StopAllParts", SPLIT_WORK),
+        act("Archive Parts\u{2026}", "menu::ArchiveParts", SPLIT_WORK),
         SEP,
         sub("Mode", Contents::Off, SESSIONS),
         sub("Model", Contents::Off, SESSIONS),
@@ -744,7 +748,7 @@ mod tests {
             ),
             (
                 "Session",
-                "New Session|New Session in Folder ›|Session History…|---|Stop Turn|Clear Conversation…|Compact Conversation|---|Open Side Chat|Follow the Agent|Review Changes|Check in Browser|Send to Session…|---|Mode ›|Model ›|Agent ›|---|Rename…|Mark as Done|Export as Markdown…|Copy Transcript|---|Show Usage|Agents and Usage…",
+                "New Session|New Session in Folder ›|Session History…|---|Stop Turn|Clear Conversation…|Compact Conversation|---|Open Side Chat|Follow the Agent|Review Changes|Check in Browser|Send to Session…|Send Results Now|Stop All Parts|Archive Parts…|---|Mode ›|Model ›|Agent ›|---|Rename…|Mark as Done|Export as Markdown…|Copy Transcript|---|Show Usage|Agents and Usage…",
             ),
             (
                 "Git",

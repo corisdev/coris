@@ -153,6 +153,15 @@ pub const SPACE_20: f32 = 20.;
 pub const SPACE_24: f32 = 24.;
 /// "From" and "To" of a message between sessions (`089`).
 pub const MESSAGE_WHO_WIDTH: f32 = 36.;
+/// The card of a split (`090`): the numbers of its parts, its menus, the
+/// height from which the parts scroll and the lines a prompt grows to while
+/// it is changed. The last two are not in the design.
+pub const SPLIT_NUMBER_WIDTH: f32 = 12.;
+/// The narrowest a part's title gets before its agent moves under it.
+pub const SPLIT_TITLE_WIDTH: f32 = 140.;
+pub const SPLIT_MENU_WIDTH: f32 = 250.;
+pub const SPLIT_PARTS_HEIGHT: f32 = 460.;
+pub const SPLIT_EDIT_LINES: usize = 14;
 
 // Sizes of small parts.
 /// The macOS window buttons, from the window's top-left corner, centred in the title bar.

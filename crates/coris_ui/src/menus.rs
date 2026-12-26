@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::lsp::Show;
+use crate::session_menu::{self, Item as SessionItem};
 use crate::settings_view::SettingsSection;
 use crate::windows::AppState;
 use crate::{RightTab, Shell};
@@ -37,6 +38,9 @@ actions!(
         CheckForUpdates,
         CheckInBrowser,
         SendToSession,
+        SendResultsNow,
+        StopAllParts,
+        ArchiveParts,
         CheckoutTo,
         ClearConversation,
         ClearTerminal,
@@ -543,6 +547,9 @@ impl Shell {
         let can_review = selected.is_some_and(|s| !s.review.turns().is_empty());
         let can_check = self.checkable(cx).is_some();
         let selected_chat = selected.is_some();
+        let parts = selected.map_or(Vec::new(), |s| {
+            session_menu::parts_items(agents, &s.info.id)
+        });
         let side_chat = agents
             .selected_id()
             .is_some_and(|id| agents.offers_side_chat(id));
@@ -785,6 +792,21 @@ impl Shell {
                     }
                 }))
             })
+            .when(parts.contains(&SessionItem::SendResults), |el| {
+                el.on_action(cx.listener(|this, _: &SendResultsNow, window, cx| {
+                    this.run_parts_item(SessionItem::SendResults, window, cx)
+                }))
+            })
+            .when(parts.contains(&SessionItem::StopParts), |el| {
+                el.on_action(cx.listener(|this, _: &StopAllParts, window, cx| {
+                    this.run_parts_item(SessionItem::StopParts, window, cx)
+                }))
+            })
+            .when(parts.contains(&SessionItem::ArchiveParts), |el| {
+                el.on_action(cx.listener(|this, _: &ArchiveParts, window, cx| {
+                    this.run_parts_item(SessionItem::ArchiveParts, window, cx)
+                }))
+            })
             .when(can_check, |el| {
                 el.on_action(cx.listener(|this, _: &CheckInBrowser, window, cx| {
                     this.check_command(window, cx)
@@ -806,6 +828,12 @@ impl Shell {
                     },
                 ))
             })
+    }
+
+    fn run_parts_item(&mut self, item: SessionItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.agents.read(cx).selected_id().cloned() {
+            self.run_session_item(&id, item, window, cx);
+        }
     }
 
     /// A right sidebar view, showing the sidebar if it was hidden.

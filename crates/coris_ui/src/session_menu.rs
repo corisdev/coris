@@ -33,6 +33,10 @@ pub(crate) enum Item {
     Fork,
     Clear,
     Compact,
+    /// Of the parts of a split (`090`).
+    SendResults,
+    StopParts,
+    ArchiveParts,
     /// A worktree session's branch (`031` US2.1).
     CreatePullRequest,
     Archive,
@@ -40,7 +44,7 @@ pub(crate) enum Item {
 }
 
 impl Item {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Item::Rename => "Rename\u{2026}",
             Item::Copy => "Copy transcript",
@@ -49,13 +53,16 @@ impl Item {
             Item::Fork => "Fork session\u{2026}",
             Item::Clear => "Clear conversation\u{2026}",
             Item::Compact => "Compact conversation",
+            Item::SendResults => "Send Results Now",
+            Item::StopParts => "Stop All Parts",
+            Item::ArchiveParts => "Archive Parts\u{2026}",
             Item::CreatePullRequest => "Create Pull Request\u{2026}",
             Item::Archive => "Archive session",
             Item::Delete => "Delete session",
         }
     }
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Item::Rename => "session-menu-rename",
             Item::Copy => "session-menu-copy",
@@ -64,6 +71,9 @@ impl Item {
             Item::Fork => "session-menu-fork",
             Item::Clear => "session-menu-clear",
             Item::Compact => "session-menu-compact",
+            Item::SendResults => "session-menu-send-results",
+            Item::StopParts => "session-menu-stop-parts",
+            Item::ArchiveParts => "session-menu-archive-parts",
             Item::CreatePullRequest => "session-menu-pull-request",
             Item::Archive => "session-menu-archive",
             Item::Delete => "session-menu-delete",
@@ -73,8 +83,9 @@ impl Item {
 
 /// The items for a session: a read-only copy offers only Copy, Export and
 /// Delete; Compact only with a `compact` command (FR-016); Fork session…
-/// only with a checkpoint to start from (`064` US4.7).
-pub(crate) fn items(info: &SessionInfo, forkable: bool) -> Vec<Vec<Item>> {
+/// only with a checkpoint to start from (`064` US4.7). `parts` is what the
+/// parts of its split offer.
+pub(crate) fn items(info: &SessionInfo, forkable: bool, parts: &[Item]) -> Vec<Vec<Item>> {
     if info.read_only {
         return vec![vec![Item::Copy, Item::Export, Item::Delete]];
     }
@@ -88,6 +99,9 @@ pub(crate) fn items(info: &SessionInfo, forkable: bool) -> Vec<Vec<Item>> {
         conversation.push(Item::Compact);
     }
     groups.push(conversation);
+    if !parts.is_empty() {
+        groups.push(parts.to_vec());
+    }
     if matches!(info.workdir, coris_agent::SessionWorkdir::Worktree { .. }) {
         groups.push(vec![Item::CreatePullRequest]);
     }
@@ -95,7 +109,7 @@ pub(crate) fn items(info: &SessionInfo, forkable: bool) -> Vec<Vec<Item>> {
     groups
 }
 
-const NO_TOOLS: &str = "This agent cannot send messages to sessions. Use \u{201c}Send to Session\u{2026}\u{201d} yourself.";
+const NO_TOOLS: &str = "This agent cannot send messages to sessions. Use \u{201c}Send to Session\u{2026}\u{201d} yourself. It cannot propose a split. It can still do a part.";
 
 /// The "⋯" button after the usage button and, when open, its popover.
 pub(crate) fn button(
@@ -104,6 +118,7 @@ pub(crate) fn button(
     renaming: Option<&gpui_kit::Entity<InputState>>,
     can_clear: bool,
     forkable: bool,
+    parts: &[Item],
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let open = menu == Some(ComposerMenu::Session);
@@ -134,7 +149,7 @@ pub(crate) fn button(
             );
             return deferred(list.test_support());
         }
-        for (n, group) in items(info, forkable).into_iter().enumerate() {
+        for (n, group) in items(info, forkable, parts).into_iter().enumerate() {
             if n > 0 {
                 list = list.child(
                     div()
@@ -265,6 +280,22 @@ pub(crate) fn latest_checkpoint(session: &crate::agent_sessions::SessionView) ->
     })
 }
 
+/// What can be done with the parts of the split of session `id`; each only
+/// when it does something (`090`).
+pub(crate) fn parts_items(
+    agents: &crate::agent_sessions::AgentSessions,
+    id: &SessionId,
+) -> Vec<Item> {
+    let can = [
+        (agents.can_send_results(id), Item::SendResults),
+        (agents.can_stop_parts(id), Item::StopParts),
+        (!agents.parts_there(id).is_empty(), Item::ArchiveParts),
+    ];
+    can.into_iter()
+        .filter_map(|(can, item)| can.then_some(item))
+        .collect()
+}
+
 impl Shell {
     pub(crate) fn run_session_item(
         &mut self,
@@ -313,6 +344,18 @@ impl Shell {
                     crate::toast::show(crate::toast::Toast::error(message), window, cx);
                 }
             }
+            Item::SendResults => {
+                self.close_composer_menu(id, cx);
+                self.agents.update(cx, |a, cx| a.send_results(id, cx));
+            }
+            Item::StopParts => {
+                self.close_composer_menu(id, cx);
+                self.agents.update(cx, |a, cx| a.stop_parts(id, cx));
+            }
+            Item::ArchiveParts => {
+                self.close_composer_menu(id, cx);
+                self.archive_parts(id, window, cx);
+            }
             Item::CreatePullRequest => {
                 self.close_composer_menu(id, cx);
                 self.session_pull_request(id, window, cx);
@@ -329,13 +372,20 @@ impl Shell {
                     self.archive_session(id, window, cx);
                 } else {
                     let archived = id.clone();
-                    self.ask_to_close(
+                    let close: crate::editing::Done = Rc::new(move |this, _, cx| {
+                        this.stop_session_runs(&archived, cx);
+                        this.agents.update(cx, |agents, cx| {
+                            agents.close(&archived, cx);
+                            // The parts go on as sessions of their own (`090`).
+                            agents.forget_split(&archived, cx);
+                        });
+                    });
+                    let lead = id.clone();
+                    self.ask_about_parts(
                         id,
-                        ("Archive", "Archive"),
-                        Rc::new(move |this, _, cx| {
-                            this.stop_session_runs(&archived, cx);
-                            this.agents
-                                .update(cx, |agents, cx| agents.close(&archived, cx));
+                        Rc::new(move |this, window, cx| {
+                            let question = ("Archive", "Archive");
+                            this.ask_to_close(&lead, question, close.clone(), window, cx)
                         }),
                         window,
                         cx,

@@ -53,7 +53,9 @@ fn mode_hint(mode: Mode) -> &'static str {
     match mode {
         Mode::Ask => "Every edit and every command asks first.",
         Mode::AcceptEdits => "File edits in the workspace go through; commands still ask.",
-        Mode::Auto => "The agent decides. Deny rules and untrusted folders still apply.",
+        Mode::Auto => {
+            "The agent decides. Deny rules and untrusted folders still apply. Messages to a session, archiving and splitting work still ask."
+        }
     }
 }
 
@@ -61,6 +63,7 @@ fn action_hint(action: Action) -> Option<&'static str> {
     match action {
         Action::RunCommand => Some("unless a rule matches"),
         Action::Network => Some("fetch, install, clone"),
+        Action::SessionSplit => Some("shows every part first"),
         _ => None,
     }
 }
@@ -1087,6 +1090,7 @@ fn action_key(action: Action) -> &'static str {
         Action::SessionMessage => "permissions.session_message",
         Action::SessionRename => "permissions.session_rename",
         Action::SessionArchive => "permissions.session_archive",
+        Action::SessionSplit => "permissions.session_split",
     }
 }
 
@@ -1161,6 +1165,13 @@ mod tests {
         assert!(present(cx, o.window, "perm-page"));
     }
 
+    /// The folders stand under the actions, out of view at first.
+    fn click_trust(cx: &mut TestAppContext, o: &Opened) {
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
+        with(cx, o.window, |w, cx| w.scroll("perm-page", down, cx));
+        click(cx, o.window, "perm-trust-0-switch");
+    }
+
     fn user_file(o: &Opened) -> PathBuf {
         o.dir.path().join("user").join("settings.json")
     }
@@ -1232,7 +1243,7 @@ mod tests {
         click(cx, o.window, "perm-mode-auto");
         assert_eq!(
             label(cx, o.window, "perm-mode-hint"),
-            "The agent decides. Deny rules and untrusted folders still apply."
+            "The agent decides. Deny rules and untrusted folders still apply. Messages to a session, archiving and splitting work still ask."
         );
         assert!(read(&user_file(&o)).contains("\"mode\": \"auto\""));
 
@@ -1249,8 +1260,8 @@ mod tests {
         assert_eq!(policy.values.level(Action::GitPush), Level::Deny);
     }
 
-    /// `089` FR-007: the four actions between sessions stand apart, and the
-    /// two that always ask have no Allow.
+    /// `089` FR-007, `090` FR-003: the five actions between sessions stand
+    /// apart, and the three that always ask have no Allow.
     #[gpui_kit::test]
     fn messages_and_archiving_cannot_be_allowed(cx: &mut TestAppContext) {
         let o = open_two(cx, "", json!({}), "");
@@ -1259,7 +1270,7 @@ mod tests {
         for key in ["session_read", "session_rename"] {
             assert!(present(cx, o.window, &format!("perm-action-{key}-allow")));
         }
-        for key in ["session_message", "session_archive"] {
+        for key in ["session_message", "session_archive", "session_split"] {
             assert!(!present(cx, o.window, &format!("perm-action-{key}-allow")));
             assert!(present(cx, o.window, &format!("perm-action-{key}-ask")));
         }
@@ -1267,6 +1278,11 @@ mod tests {
         assert!(read(&user_file(&o)).contains("\"session_message\": \"deny\""));
         let policy = policy_of(cx, &o);
         assert_eq!(policy.values.level(Action::SessionMessage), Level::Deny);
+        click(cx, o.window, "perm-action-session_split-deny");
+        assert_eq!(
+            policy_of(cx, &o).values.level(Action::SessionSplit),
+            Level::Deny
+        );
     }
 
     #[gpui_kit::test]
@@ -1346,10 +1362,10 @@ mod tests {
         assert_eq!(policy.values.mode, Mode::Ask);
 
         // Trusted, the folder's own layer may loosen.
-        click(cx, o.window, "perm-trust-0-switch");
+        click_trust(cx, &o);
         assert_eq!(
             label(cx, o.window, "perm-mode-hint"),
-            "The agent decides. Deny rules and untrusted folders still apply."
+            "The agent decides. Deny rules and untrusted folders still apply. Messages to a session, archiving and splitting work still ask."
         );
         assert_eq!(policy_of(cx, &o).values.allow, ["curl *"]);
     }
@@ -1365,7 +1381,7 @@ mod tests {
         );
         assert!(!policy_of(cx, &o).workdir_trusted);
         let before: Vec<_> = std::fs::read_dir(proj(&o)).unwrap().collect();
-        click(cx, o.window, "perm-trust-0-switch");
+        click_trust(cx, &o);
         assert_eq!(label(cx, o.window, "perm-trust-0-state"), "Trusted");
         assert_eq!(
             label(cx, o.window, "perm-trust-0-description"),
@@ -1375,7 +1391,7 @@ mod tests {
         assert!(trusted);
         assert!(policy_of(cx, &o).workdir_trusted);
         assert_eq!(std::fs::read_dir(proj(&o)).unwrap().count(), before.len());
-        click(cx, o.window, "perm-trust-0-switch");
+        click_trust(cx, &o);
         assert_eq!(label(cx, o.window, "perm-trust-0-state"), "Restricted");
     }
 

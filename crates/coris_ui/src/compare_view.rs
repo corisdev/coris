@@ -519,7 +519,8 @@ impl Shell {
                 None,
                 window,
                 cx,
-            );
+            )
+            .detach();
         }
         self.close_compare(cx);
         self.select_session(&kept, window, cx);

@@ -742,10 +742,19 @@ impl AgentProcess {
     /// is `Sent` when the agent takes it, or `Failed` with its reason; a
     /// prompt sent during a turn is ignored (the queue holds it, FR-002).
     pub fn prompt(&self, session: &SessionId, message: OutgoingMessage) {
+        self.hide_prompt(&message);
         self.send(AgentCommand::Prompt {
             session: session.clone(),
             message,
         });
+    }
+
+    /// Keeps the prompt an agent wrote for a part of its split out of the
+    /// log (`090`), before it goes out or comes back in a replay.
+    pub fn hide_prompt(&self, message: &OutgoingMessage) {
+        if message.proposed_by.is_some() {
+            self.traffic.hide_prompt(&message.text);
+        }
     }
 
     /// Runs one of the agent's local commands (such as `/context`) without
@@ -1263,7 +1272,7 @@ enum Done {
     },
     Steered {
         session: SessionId,
-        message: OutgoingMessage,
+        message: Box<OutgoingMessage>,
         result: Result<acp::Steered, AcpError>,
     },
     PermissionCancelled(RequestId),
@@ -2832,7 +2841,7 @@ impl Driver {
                 .steer(&acp, parts)
                 .map(move |result| Done::Steered {
                     session,
-                    message,
+                    message: Box::new(message),
                     result,
                 })
                 .boxed(),
@@ -3872,7 +3881,7 @@ impl Driver {
                 session,
                 message,
                 result,
-            } => self.steered(&session, message, result),
+            } => self.steered(&session, *message, result),
             Done::Listed { cwd, result } => {
                 // An agent that fails to list adds nothing to the history.
                 let sessions = result.unwrap_or_default();

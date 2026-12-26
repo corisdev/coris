@@ -98,7 +98,7 @@ impl SavedSession {
         let mut saved: SavedSession =
             serde_json::from_value(value).map_err(|e| AgentError::Protocol(e.to_string()))?;
         saved.version = VERSION;
-        saved.info.queue.restored();
+        restore(&mut saved.info);
         drop_repeated_subagents(&mut saved.entries);
         Ok(saved)
     }
@@ -146,7 +146,7 @@ impl SavedSession {
             findings: head.findings,
             tasks,
         };
-        saved.info.queue.restored();
+        restore(&mut saved.info);
         if let Some(turn) = interrupted_turn(&saved.entries, &saved.review) {
             saved.entries.push(Entry::TurnSummary { turn });
         }
@@ -157,6 +157,14 @@ impl SavedSession {
             ..SaveState::default()
         };
         Ok((saved, state))
+    }
+}
+
+/// Nothing of the session goes on by itself after a restart.
+fn restore(info: &mut SessionInfo) {
+    info.queue.restored();
+    if let Some(split) = &mut info.split {
+        split.restored();
     }
 }
 
@@ -524,6 +532,9 @@ pub(crate) mod tests {
             parent: Some(SessionId("s-0-0".into())),
             attempt: None,
             pull_request: None,
+            split: None,
+            part: None,
+            mode: None,
         }
     }
 

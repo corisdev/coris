@@ -856,6 +856,7 @@ mod tests {
                     attempt: None,
                     choices: Vec::new(),
                     folders: Vec::new(),
+                    part: None,
                 };
                 agents
                     .update(cx, |a, cx| a.start(start, composer, cx))

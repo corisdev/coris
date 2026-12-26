@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::{SessionCall, Task, TaskState};
 use crate::SessionId;
+use crate::split::{MAX_PARTS, MIN_PARTS, Proposal, Proposed};
 
 /// The longest message, and the longest prompt of a suggested task.
 pub const MAX_TEXT: usize = 20_000;
@@ -102,6 +103,31 @@ pub fn tools() -> Vec<ToolSpec> {
                 "required": ["title", "reason", "prompt"],
             }),
         },
+        ToolSpec {
+            name: "split_work",
+            description: "Splits your task into parts that run at the same time, each in a session of its own on its own branch and worktree. Use it for parts that do not touch the same files. The user reads every part, may change or remove it, and is always asked, which can take minutes. A part knows nothing of this conversation, starts from your last commit without your uncommitted changes, and should commit its work: say in its prompt all it needs. The answer says which parts started. Their results come once, as one message of its own when all are done: do not wait for them in this turn and do not do their work yourself.",
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "reason": { "type": "string", "maxLength": MAX_REASON, "description": "Why the work can be split, in one sentence for the user." },
+                    "parts": {
+                        "type": "array",
+                        "minItems": MIN_PARTS,
+                        "maxItems": MAX_PARTS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": { "type": "string", "maxLength": MAX_NAME },
+                                "prompt": { "type": "string", "maxLength": MAX_TEXT, "description": "All the new session is told." },
+                                "agent": { "type": "string", "description": "Another agent of Coris by its name, when it is not to be yours." },
+                            },
+                            "required": ["title", "prompt"],
+                        },
+                    },
+                },
+                "required": ["reason", "parts"],
+            }),
+        },
     ]
 }
 
@@ -112,26 +138,8 @@ pub fn is_tool(name: &str) -> bool {
 
 /// Reads a call. An error is what the agent is told.
 pub fn parse(tool: &str, arguments: &Value) -> Result<Asked, String> {
-    let text = |key: &str, most: usize| -> Result<String, String> {
-        let text = arguments
-            .get(key)
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("“{key}” is missing."))?;
-        if text.trim().is_empty() {
-            return Err(format!("“{key}” is empty."));
-        }
-        let length = text.chars().count();
-        if length > most {
-            return Err(format!(
-                "“{key}” has {length} characters, the limit is {most}. Nothing was cut or sent."
-            ));
-        }
-        Ok(text.to_owned())
-    };
-    let line = |key: &str, most: usize| -> Result<String, String> {
-        let text = text(key, most)?;
-        Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
-    };
+    let text = |key: &str, most: usize| text(arguments, key, most);
+    let line = |key: &str, most: usize| line(arguments, key, most);
     let session = || -> Result<Option<SessionId>, String> {
         Ok(Some(SessionId(
             text("session", MAX_NAME)?.trim().to_owned(),
@@ -167,18 +175,66 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Asked, String> {
                 title: line("title", MAX_NAME)?,
                 reason: line("reason", MAX_REASON)?,
                 prompt: text("prompt", MAX_TEXT)?,
-                folder: arguments
-                    .get("folder")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|f| !f.is_empty())
-                    .map(str::to_owned),
+                folder: optional(arguments, "folder"),
                 state: TaskState::Open,
             }),
             None,
         ),
+        "split_work" => {
+            let parts = arguments
+                .get("parts")
+                .and_then(Value::as_array)
+                .ok_or("“parts” is missing.")?;
+            let part = |(i, part): (usize, &Value)| {
+                let read = || {
+                    Ok(Proposed {
+                        title: self::line(part, "title", MAX_NAME)?,
+                        prompt: self::text(part, "prompt", MAX_TEXT)?.trim().to_owned(),
+                        agent: optional(part, "agent"),
+                    })
+                };
+                read().map_err(|e: String| format!("Part {}: {e}", i + 1))
+            };
+            // How many there may be is decided where the chat shows it.
+            let proposal = Proposal {
+                reason: line("reason", MAX_REASON)?,
+                parts: parts
+                    .iter()
+                    .enumerate()
+                    .map(part)
+                    .collect::<Result<_, _>>()?,
+            };
+            asked(SessionCall::Split(proposal), None)
+        }
         _ => Err(format!("There is no tool “{tool}”.")),
     }
+}
+
+fn text(arguments: &Value, key: &str, most: usize) -> Result<String, String> {
+    let text = arguments
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("“{key}” is missing."))?;
+    if text.trim().is_empty() {
+        return Err(format!("“{key}” is empty."));
+    }
+    let length = text.chars().count();
+    if length > most {
+        return Err(format!(
+            "“{key}” has {length} characters, the limit is {most}. Nothing was cut or sent."
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+fn line(arguments: &Value, key: &str, most: usize) -> Result<String, String> {
+    let text = text(arguments, key, most)?;
+    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn optional(arguments: &Value, key: &str) -> Option<String> {
+    let text = arguments.get(key)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 #[cfg(test)]
@@ -190,7 +246,10 @@ mod tests {
         for tool in tools() {
             let mut arguments = json!({});
             for key in tool.input["required"].as_array().into_iter().flatten() {
-                arguments[key.as_str().expect("a name")] = "x".into();
+                arguments[key.as_str().expect("a name")] = match key.as_str() {
+                    Some("parts") => json!([{ "title": "x", "prompt": "x" }]),
+                    _ => "x".into(),
+                };
             }
             assert!(parse(tool.name, &arguments).is_ok(), "{}", tool.name);
             assert!(is_tool(tool.name));
@@ -265,6 +324,38 @@ mod tests {
         for bad in [json!(0), json!(51), json!(-1), json!("3")] {
             assert!(read(bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_split_reads_its_parts_and_names_the_one_that_is_wrong() {
+        let part = |prompt: &str| json!({ "title": " Refund\n docs ", "prompt": prompt });
+        let split = |parts: Value| parse("split_work", &json!({ "reason": "r", "parts": parts }));
+        let mut second = part("b");
+        second["agent"] = " Codex ".into();
+        let Ok(Asked {
+            call: SessionCall::Split(proposal),
+            session: None,
+        }) = split(json!([part("\n a\n  b \n"), second]))
+        else {
+            panic!("read");
+        };
+        assert_eq!(proposal.parts[0].title, "Refund docs");
+        assert_eq!(proposal.parts[0].prompt, "a\n  b");
+        assert_eq!(proposal.parts[0].agent, None);
+        assert_eq!(proposal.parts[1].agent.as_deref(), Some("Codex"));
+
+        let long = part(&"p".repeat(MAX_TEXT + 1));
+        for (parts, words) in [
+            (json!([part("a"), part("  ")]), "Part 2: “prompt” is empty."),
+            (json!([part("a"), long]), "Part 2: “prompt” has 20001"),
+            (json!(["a"]), "Part 1: “title” is missing."),
+            (json!("a"), "“parts” is missing."),
+        ] {
+            let error = split(parts).unwrap_err();
+            assert!(error.starts_with(words), "{error}");
+        }
+        // Too many or too few is for the chat to show.
+        assert!(split(json!([])).is_ok());
     }
 
     /// FR-005: what the agent says about itself changes nothing.

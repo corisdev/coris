@@ -19,7 +19,7 @@ Open **Settings → Permissions**. Each kind of action is Allow, Ask or Deny. A 
 | Push to a remote | `git_push` | Ask |
 | Read or write outside the workspace | `outside_workspace` | Deny |
 
-Four more are about [other sessions](/docs/agents/parallel#sessions-that-talk-to-each-other). All start
+Five more are about [other sessions](/docs/agents/parallel#sessions-that-talk-to-each-other). All start
 with Ask:
 
 | Action | Key | Can be Allow |
@@ -28,8 +28,9 @@ with Ask:
 | Send messages to sessions | `session_message` | No |
 | Rename sessions | `session_rename` | Yes |
 | Archive sessions | `session_archive` | No |
+| [Split work into sessions](/docs/agents/parallel#let-an-agent-split-the-work) | `session_split` | No |
 
-Sending a message and archiving always ask, in Auto too. A message can be allowed for two sessions until you
+Sending a message, archiving and splitting work always ask, in Auto too. A message can be allowed for two sessions until you
 close Coris.
 
 A folder you [add to a session](/docs/agents/chat#work-in-more-folders) counts as the workspace for that
@@ -43,7 +44,7 @@ The mode, on the same page, sits on top of the actions.
 | --- | --- |
 | **Ask** | Edits, commands and pushes always ask |
 | **Accept edits** | Edits are allowed; the rest follows its own setting |
-| **Auto** | Everything not set to Deny is allowed, except messages to sessions and archiving them |
+| **Auto** | Everything not set to Deny is allowed, except messages to sessions, archiving them and splitting work |
 
 ### The agent's own mode
 

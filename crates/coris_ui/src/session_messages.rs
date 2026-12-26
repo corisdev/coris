@@ -117,6 +117,8 @@ struct Suggested {
 pub(crate) struct CardState {
     agent: String,
     ask: Option<Ask>,
+    /// A split that waits (`090`).
+    split: Option<crate::split_view::Ask>,
     /// The tasks of the turn, at the first of them.
     tasks: Vec<Suggested>,
     /// No message of the user came after it: a dismissed task has Undo.
@@ -160,12 +162,13 @@ impl CardState {
                 })
                 .collect();
         }
+        let call = agents
+            .open_call(&session.info.id, step.id)
+            .filter(|_| step.waits());
         Some(Some(CardState {
             agent: session.info.agent_name.clone(),
-            ask: agents
-                .open_call(&session.info.id, step.id)
-                .filter(|_| step.waits())
-                .and_then(|call| Ask::of(agents, call, cx)),
+            ask: call.and_then(|call| Ask::of(agents, call, cx)),
+            split: call.and_then(|call| crate::split_view::Ask::of(agents, call, cx)),
             tasks,
             latest: !entries[ix..]
                 .iter()
@@ -196,6 +199,8 @@ pub(crate) struct Place<'a> {
 pub(crate) fn step(at: &Place, step: &SessionStep, expanded: bool, state: CardState) -> AnyElement {
     let body = if !state.tasks.is_empty() {
         tasks(at, state)
+    } else if let Some(split) = state.split {
+        crate::split_view::card(at, split)
     } else if let Some(ask) = state.ask {
         match step.state {
             StepState::Held => paused(at.shell, step, ask),
@@ -211,7 +216,7 @@ pub(crate) fn step(at: &Place, step: &SessionStep, expanded: bool, state: CardSt
         .into_any_element()
 }
 
-fn small(text: impl Into<SharedString>) -> Div {
+pub(crate) fn small(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(theme::text(theme::TEXT_SM))
         .text_color(color(theme::MUTED))
@@ -219,7 +224,12 @@ fn small(text: impl Into<SharedString>) -> Div {
 }
 
 /// The name of a session as a link to it.
-fn name_link(id: ElementId, title: &str, to: &SessionId, shell: &WeakEntity<Shell>) -> AnyElement {
+pub(crate) fn name_link(
+    id: ElementId,
+    title: &str,
+    to: &SessionId,
+    shell: &WeakEntity<Shell>,
+) -> AnyElement {
     let to = to.clone();
     link(id, format!("\u{201c}{title}\u{201d}"))
         .on_click(act(shell, move |this, window, cx| {
@@ -271,8 +281,18 @@ fn line(at: &Place, step: &SessionStep, expanded: bool) -> AnyElement {
         SessionCall::Rename { .. } => Codicon::Edit,
         SessionCall::Archive => Codicon::Archive,
         SessionCall::Suggest(_) => Codicon::Lightbulb,
+        SessionCall::Split(_) => match step.state {
+            StepState::Done { .. } => Codicon::Check,
+            _ => Codicon::CircleSlash,
+        },
     };
-    let refused = matches!(step.state, StepState::NotDone(_));
+    let tint = match (&step.call, &step.state) {
+        (SessionCall::Split(_), StepState::Done { .. }) => theme::SUCCESS,
+        (SessionCall::Split(_), StepState::NotDone(Why::Denied)) => theme::DANGER,
+        (SessionCall::Split(_), _) => theme::MUTED,
+        (_, StepState::NotDone(_)) => theme::WARNING,
+        _ => theme::MUTED,
+    };
     let text = match &step.call {
         SessionCall::Message { text } => Some(text.clone()),
         _ => None,
@@ -306,11 +326,7 @@ fn line(at: &Place, step: &SessionStep, expanded: bool) -> AnyElement {
                 .child(div().pt(size(theme::SPACE_4)).child(codicon(
                     icon,
                     theme::ICON_SIZE_SMALL,
-                    if refused {
-                        theme::WARNING
-                    } else {
-                        theme::MUTED
-                    },
+                    tint,
                 )))
                 .child(
                     div()
@@ -462,7 +478,7 @@ fn offer(at: &Place, step: &SessionStep) -> Option<AnyElement> {
 }
 
 /// The frame of what needs the user, as a permission's.
-fn frame(id: ElementId, title: String) -> Stateful<Div> {
+pub(crate) fn frame(id: ElementId, title: String) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Group)
@@ -479,7 +495,7 @@ fn frame(id: ElementId, title: String) -> Stateful<Div> {
 
 /// A button of a card. A key pressed as the card came up was meant for
 /// something else.
-fn press(
+pub(crate) fn press(
     id: &str,
     label: &str,
     look: Look,
@@ -547,7 +563,7 @@ fn card(at: &Place, step: &SessionStep, ask: Ask) -> AnyElement {
         }
         SessionCall::Rename { .. } => format!("{agent} wants to rename a session"),
         SessionCall::Archive => format!("{agent} wants to archive \u{201c}{title}\u{201d}"),
-        SessionCall::Suggest(_) => String::new(),
+        SessionCall::Suggest(_) | SessionCall::Split(_) => String::new(),
     };
     let answer = |id: &'static str, label: &str, look: Look, answer: Answer| {
         let (from, request) = (ask.from.clone(), ask.request);
@@ -660,7 +676,7 @@ fn card(at: &Place, step: &SessionStep, ask: Ask) -> AnyElement {
             );
             buttons.push(deny.track_focus(&ask.focus));
         }
-        SessionCall::Suggest(_) => {}
+        SessionCall::Suggest(_) | SessionCall::Split(_) => {}
     }
     frame
         .child(
@@ -884,11 +900,6 @@ pub(crate) fn received(
         (None, None) => None,
     };
     let (sender, step) = (from.peer.id.clone(), from.step);
-    let failed = match state {
-        SendState::Failed { reason } => Some(reason.clone()),
-        _ => None,
-    };
-    let retry = at.sid.clone();
     div()
         .id(eid("entry", ix))
         .flex()
@@ -967,26 +978,35 @@ pub(crate) fn received(
                 .test_support(),
         )
         .children(tools)
-        .children(failed.map(|reason| {
-            div()
-                .flex()
-                .gap(size(theme::SPACE_12))
-                .text_size(theme::text(theme::TEXT_SM))
-                .child(
-                    div()
-                        .id(eid("not-sent", ix))
-                        .text_color(color(theme::DANGER))
-                        .child(format!("Not read yet \u{b7} {reason}"))
-                        .test_support(),
-                )
-                .child(
-                    link(eid("retry-send", ix), "Retry")
-                        .on_click(act(shell, move |this, _, cx| {
-                            this.agents.update(cx, |a, cx| a.retry(&retry, ix, cx));
-                        }))
-                        .test_support(),
-                )
-        }))
+        .children(not_read(at, "Not read yet", state))
+}
+
+/// Under a message that could not go: why, and "Retry".
+pub(crate) fn not_read(at: &Place, what: &str, state: &SendState) -> Option<Div> {
+    let SendState::Failed { reason } = state else {
+        return None;
+    };
+    let (ix, retry) = (at.ix, at.sid.clone());
+    Some(
+        div()
+            .flex()
+            .gap(size(theme::SPACE_12))
+            .text_size(theme::text(theme::TEXT_SM))
+            .child(
+                div()
+                    .id(eid("not-sent", ix))
+                    .text_color(color(theme::DANGER))
+                    .child(format!("{what} \u{b7} {reason}"))
+                    .test_support(),
+            )
+            .child(
+                link(eid("retry-send", ix), "Retry")
+                    .on_click(act(at.shell, move |this, _, cx| {
+                        this.agents.update(cx, |a, cx| a.retry(&retry, ix, cx));
+                    }))
+                    .test_support(),
+            ),
+    )
 }
 
 /// Suggested tasks (card 9): one alone, several of a turn as one card, and
@@ -1273,6 +1293,7 @@ pub(crate) fn notes(
     let shell = cx.entity().downgrade();
     let agents = agents.read(cx);
     let mut out = Vec::new();
+    out.extend(crate::split_view::status(agents, id, &shell));
     for exchange in agents.exchanges_of(id) {
         // In the sender's chat the step itself is the card.
         for held in exchange.held.iter().filter(|h| h.from != *id) {
@@ -1350,7 +1371,6 @@ pub(crate) fn kept(
     id: &SessionId,
     ix: usize,
     row: &coris_agent::QueuedMessage,
-    from: &FromSession,
     why: &KeptWhy,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -1359,15 +1379,42 @@ pub(crate) fn kept(
         KeptWhy::Closed => "It came while this session was closed.".to_owned(),
         KeptWhy::NoStart(reason) => format!("Its agent did not start: {reason}"),
     };
-    let (start, remove, sender) = (id.clone(), id.clone(), from.clone());
+    let (start, remove) = (id.clone(), id.clone());
     let row_id = row.id;
+    let results = row.message.results.as_deref();
+    let results = results.map(crate::split_view::results_title);
+    let label = match (&row.message.from, &results) {
+        (Some(from), _) => format!("Message from \u{201c}{}\u{201d}", from.peer.title),
+        (None, title) => title.clone().unwrap_or_default(),
+    };
+    let from = row.message.from.clone().map(|from| {
+        let sender = from.clone();
+        small("Message from")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .gap_x(size(theme::SPACE_4))
+            .child(
+                link(
+                    eid("kept-from", ix),
+                    format!("\u{201c}{}\u{201d}", from.peer.title),
+                )
+                .on_click(act(&shell, move |this, window, cx| {
+                    this.show_step(&sender.peer.id, sender.step, window, cx)
+                }))
+                .test_support(),
+            )
+            .child(format!("\u{b7} {}", from.peer.agent))
+    });
+    let icon = match from {
+        Some(_) => Codicon::Mail,
+        None => Codicon::ListTree,
+    };
     div()
         .id(eid("kept", ix))
         .role(Role::Group)
-        .aria_label(format!(
-            "Message from \u{201c}{}\u{201d}. {why}",
-            from.peer.title
-        ))
+        .aria_label(format!("{label}. {why}"))
         .mb(size(theme::SPACE_6))
         .flex()
         .flex_col()
@@ -1383,28 +1430,11 @@ pub(crate) fn kept(
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_7))
-                .child(codicon(Codicon::Mail, theme::ICON_SIZE_SMALL, theme::MUTED))
-                .child(
-                    small("Message from")
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_wrap()
-                        .gap_x(size(theme::SPACE_4))
-                        .child(
-                            link(
-                                eid("kept-from", ix),
-                                format!("\u{201c}{}\u{201d}", from.peer.title),
-                            )
-                            .on_click(act(&shell, move |this, window, cx| {
-                                this.show_step(&sender.peer.id, sender.step, window, cx)
-                            }))
-                            .test_support(),
-                        )
-                        .child(format!("\u{b7} {}", from.peer.agent)),
-                ),
+                .child(codicon(icon, theme::ICON_SIZE_SMALL, theme::MUTED))
+                .children(from)
+                .children(results.clone()),
         )
-        .child(
+        .children(results.is_none().then(|| {
             div()
                 .id(eid("kept-text", ix))
                 .max_h(gpui_kit::px(
@@ -1413,8 +1443,8 @@ pub(crate) fn kept(
                 ))
                 .overflow_y_scroll()
                 .child(row.message.text.clone())
-                .test_support(),
-        )
+                .test_support()
+        }))
         .child(
             div()
                 .flex()
@@ -1518,6 +1548,10 @@ impl Shell {
             (_, SessionCall::Read { .. }) => format!("{agent} wants to read a session"),
             (_, SessionCall::Rename { .. }) => format!("{agent} wants to rename a session"),
             (_, SessionCall::Archive) => format!("{agent} wants to archive a session"),
+            (_, SessionCall::Split(proposal)) => format!(
+                "{agent} wants to split its work into {}",
+                coris_agent::split::sessions(proposal.parts.len())
+            ),
             _ => format!("{agent} wants to send a message to a session"),
         };
         let (shell, open) = (cx.entity().downgrade(), id.clone());

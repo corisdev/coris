@@ -63,6 +63,14 @@
 //! session, `=tasks` and `=task` suggestions, `=draft` the draft of one, and
 //! `=narrow` a card in a narrow window.
 //!
+//! `split` shows an agent that splits its work, as `SplitWork.dc.html` draws it
+//! (`090`): `split` the card, `=edit` with a changed prompt, another agent and
+//! a removed part, `=agents` the menu, `=problem` an agent that is missing,
+//! `=running` and `=list` the parts at work, `=stopped` all of them stopped,
+//! `=part` one of them, `=results`, `=early` and `=queue` what comes back,
+//! `=denied` the step, `=archive` "Archive Parts…", `=lead` the question
+//! before the session is archived, and `=narrow` the card in a narrow window.
+//!
 //! `pull` shows a session whose branch has a pull request, as
 //! `PullRequest.dc.html` draws it (`074`): `pull` the chip, `=popover` and
 //! `=passed` what it opens, `=comments` the list to pick from, `=message` a
@@ -698,6 +706,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         "browser" => Some(browser_folder()),
         "sessions" => Some(sessions_folder()),
         "pull" => Some(sessions_folder()),
+        "split" => Some(split_folder()),
         _ => None,
     };
     let folder = sample.as_deref().unwrap_or(folder);
@@ -722,6 +731,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             | "findings"
             | "browser"
             | "sessions"
+            | "split"
             | "pull"
             | "diagrams"
             | "tasks-running"
@@ -747,6 +757,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             }
             // Written once the other session has its id.
             "sessions" => sessions_file(&user_dir, "claude"),
+            "split" => split_scripts(query, &user_dir),
             _ => "demo".to_owned(),
         };
         let servers = match (view, query) {
@@ -764,13 +775,28 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         let mut agents = serde_json::json!({ "fake": agent("Fake", script.clone()) });
         if view == "sessions" {
             agents = serde_json::json!({
-                "fake": agent("Claude Code", script),
+                "fake": agent("Claude Code", script.clone()),
                 "other": agent("Codex", sessions_file(&user_dir, "codex")),
             });
         }
+        let mut sessions = serde_json::json!({});
+        if view == "split" {
+            agents = serde_json::json!({
+                "fake": agent("Claude Code", script),
+                "other": agent("Codex", sessions_file(&user_dir, "codex")),
+                "local": { "name": "Local agent", "acp": { "program": "/no-such-agent" } },
+            });
+            let trees = folder.parent().expect("it has one").join("trees");
+            sessions = serde_json::json!({ "worktree_location": trees });
+        }
         std::fs::write(
             &settings,
-            serde_json::json!({ "agents": agents, "mcp": { "servers": servers } }).to_string(),
+            serde_json::json!({
+                "agents": agents,
+                "mcp": { "servers": servers },
+                "sessions": sessions,
+            })
+            .to_string(),
         )
         .expect("the shot's settings");
     } else if matches!(
@@ -802,7 +828,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .open_offscreen_window(
             size(
                 px(match (view, query) {
-                    ("findings" | "browser" | "sessions" | "pull", "narrow")
+                    ("findings" | "browser" | "sessions" | "pull" | "split", "narrow")
                     | ("pull", "narrow-ask") => NARROW_WINDOW,
                     _ => theme::WINDOW_WIDTH,
                 }),
@@ -1579,6 +1605,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                         attempt: None,
                         choices: Vec::new(),
                         folders: started_with,
+                        part: None,
                     };
                     shell
                         .agents
@@ -1960,6 +1987,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     if view == "sessions" {
         sample_sessions(&mut cx, window.into(), &shell, query, folder);
     }
+    if view == "split" {
+        sample_split(&mut cx, window.into(), &shell, query, folder);
+    }
     if view == "pull" {
         sample_pull(&mut cx, window.into(), &shell, query, folder);
     }
@@ -2146,6 +2176,7 @@ fn sample_plan(
         attempt: None,
         choices: Vec::new(),
         folders: Vec::new(),
+        part: None,
     };
     let agents = shell.agents.clone();
     let id = agents
@@ -2402,6 +2433,7 @@ fn sample_findings(
                     attempt: None,
                     choices: Vec::new(),
                     folders: Vec::new(),
+                    part: None,
                 };
                 shell
                     .agents
@@ -2638,6 +2670,7 @@ fn sample_browser(
                     attempt: None,
                     choices: Vec::new(),
                     folders: Vec::new(),
+                    part: None,
                 };
                 shell.agents.update(cx, |a, cx| {
                     if query != "stopped" {
@@ -2727,6 +2760,7 @@ fn sample_pull(
                     attempt: None,
                     choices: Vec::new(),
                     folders: Vec::new(),
+                    part: None,
                 };
                 shell
                     .agents
@@ -2878,6 +2912,7 @@ fn sample_sessions(
                     attempt: None,
                     choices: Vec::new(),
                     folders: Vec::new(),
+                    part: None,
                 };
                 shell
                     .agents
@@ -2981,6 +3016,307 @@ fn sample_sessions(
     .expect("the window is open");
 }
 
+/// A repository with files that are not committed, made again for each shot,
+/// and beside it the place of the worktrees.
+fn split_folder() -> std::path::PathBuf {
+    let top = std::env::temp_dir().join("coris-shot").join("split");
+    let _ = std::fs::remove_dir_all(&top);
+    let folder = top.join("shop-platform");
+    std::fs::create_dir_all(&folder).expect("the sample's folder");
+    let write = |name: &str| {
+        std::fs::write(folder.join(name), "export {};\n").expect("a file of the sample");
+    };
+    write("order.ts");
+    write("OrderPage.tsx");
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "-A"],
+        &["commit", "-qm", "The shop"],
+    ] {
+        split_git(&folder, args);
+    }
+    for name in ["a.ts", "b.ts", "c.ts", "d.ts"] {
+        write(name);
+    }
+    folder.canonicalize().expect("the folder exists")
+}
+
+fn split_git(dir: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=Shot", "-c", "user.email=shot@example.com"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .status();
+    assert!(done.is_ok_and(|s| s.success()), "git {args:?}");
+}
+
+const SPLIT_API: &str = "Add POST /orders/:id/refund with partial refunds, and tests. The field is called refunded. Commit when the tests pass.";
+const SPLIT_PAGE: &str = "Add a refund button to the order page. The API answers 422 for a wrong amount; show its text. Commit your work.";
+const SPLIT_DOCS: &str =
+    "Describe refunds in docs/orders.md: the call, its errors, one example. Commit your work.";
+
+/// Writes what both agents do and gives the file of "Claude Code".
+fn split_scripts(query: &str, user_dir: &Path) -> String {
+    use coris_agent::testing::{Script, Step};
+    use serde_json::json;
+    let write = |agent: &str, script: Script| {
+        let file = sessions_file(user_dir, agent);
+        script
+            .to_file(file.as_ref())
+            .expect("the script is written");
+        file
+    };
+    let say = |text: &str| vec![Step::say("", &[text])];
+    let all = matches!(query, "results" | "queue");
+    // What a part changes, for the card with the results.
+    let edit = |branch: &str, file: &str, lines: usize| Step::EditBehindBack {
+        tool_call: format!("edit-{file}"),
+        path: user_dir
+            .join("split/trees")
+            .join(format!("shop-platform-agent-{branch}"))
+            .join(file),
+        text: "one line\n".repeat(lines),
+    };
+    let page = match query {
+        _ if all => say(
+            "The button is on the order page. I also added the new field to the shared order type.",
+        ),
+        "early" => say("The button is on the order page."),
+        "stopped" => vec![Step::WaitCancel],
+        _ => vec![Step::ask_command("t1", "pnpm add zod"), Step::WaitCancel],
+    };
+    let docs = match all {
+        true => say("Added a section with one example."),
+        false => vec![Step::WaitCancel],
+    };
+    let (mut api, mut page, mut docs) = (say("Partial refunds work, 12 tests pass."), page, docs);
+    if query == "results" {
+        api.splice(
+            0..0,
+            [
+                edit("refund-endpoint", "refund.ts", 50),
+                edit("refund-endpoint", "order.ts", 2),
+            ],
+        );
+        page.splice(
+            0..0,
+            [
+                edit("refund-button", "OrderPage.tsx", 44),
+                edit("refund-button", "order.ts", 2),
+            ],
+        );
+        docs.insert(0, edit("refund-docs", "orders.md", 29));
+    }
+    write(
+        "codex",
+        Script::new()
+            .on_prompt(SPLIT_PAGE, page)
+            .on_prompt(SPLIT_DOCS, docs),
+    );
+    // By id: the user's own Claude Code and Codex have these names too, and a
+    // sample must never start them.
+    let last = match query {
+        "problem" => "local",
+        _ => "other",
+    };
+    let part = |title: &str, prompt: &str, agent: &str| json!({ "title": title, "prompt": prompt, "agent": agent });
+    let proposal = json!({
+        "reason": "The API, the page and the docs do not touch the same files.",
+        "parts": [
+            part("Refund endpoint", SPLIT_API, "fake"),
+            part("Refund button", SPLIT_PAGE, match query {
+                "edit" | "agents" => "fake",
+                _ => "other",
+            }),
+            part("Refund docs", SPLIT_DOCS, last),
+        ],
+    });
+    let mut steps = say("The task has three parts that do not need each other.");
+    steps.extend(Step::own_tool("t1", "split_work", proposal, None));
+    steps.extend(say("I wait for the results."));
+    if query == "queue" {
+        steps.push(Step::WaitCancel);
+    }
+    let mut script = Script::new()
+        .on_prompt("Refunds for shop-platform", steps)
+        .on_prompt(SPLIT_API, api)
+        .on_prompt("*", say("I read agent/refund-endpoint first."));
+    script.mcp_acp = true;
+    write("claude", script)
+}
+
+/// The cards of `SplitWork.dc.html`, by sessions of the fake agent.
+fn sample_split(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    query: &str,
+    folder: &Path,
+) {
+    use crate::agent_sessions::split::SplitMenu;
+    use coris_agent::SessionState;
+    use coris_agent::between::Answer;
+    use coris_agent::split::PartState;
+    let id = cx
+        .update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let root = shell.workspace.projects[0].root.clone();
+                shell.state.set_trusted(&root, true).expect("it is trusted");
+                shell.refresh_policies(cx);
+                let composer = shell.new_composer("Claude Code", window, cx);
+                let start = crate::agent_sessions::StartSession {
+                    agent_id: "fake".into(),
+                    folder: folder.into(),
+                    workdir: coris_agent::SessionWorkdir::Project(folder.into()),
+                    run_mode: coris_agent::RunMode::Chat,
+                    task: "Refunds for shop-platform".into(),
+                    attachments: Vec::new(),
+                    setup: None,
+                    attempt: None,
+                    choices: Vec::new(),
+                    folders: Vec::new(),
+                    part: None,
+                };
+                shell
+                    .agents
+                    .update(cx, |a, cx| a.start(start, composer, cx))
+            })
+        })
+        .expect("the window is open")
+        .expect("the fake agent starts");
+    let agents = cx.update(|cx| shell.read(cx).agents.clone());
+    let wait = |cx: &mut VisualTestAppContext,
+                done: &dyn Fn(&crate::agent_sessions::AgentSessions) -> bool| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(50));
+            if cx.update(|cx| done(agents.read(cx))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the sample of {query:?} did not get there");
+    };
+    wait(cx, &|a| a.waiting_call(&id).is_some());
+    let request = cx.update(|cx| agents.read(cx).waiting_call(&id).map(|c| c.step.id));
+    let request = request.expect("the card is up");
+    let act =
+        |cx: &mut VisualTestAppContext,
+         f: &dyn Fn(&mut Shell, &mut gpui_kit::Window, &mut gpui_kit::Context<Shell>)| {
+            cx.update_window(window, |_, window, cx| {
+                shell.update(cx, |shell, cx| f(shell, window, cx))
+            })
+            .expect("the window is open");
+            cx.run_until_parked();
+        };
+    match query {
+        "" | "narrow" | "problem" => return,
+        "denied" => {
+            cx.update(|cx| {
+                agents.update(cx, |a, cx| a.answer_call(&id, request, Answer::Deny, cx))
+            });
+            return wait(cx, &|a| {
+                a.session(&id)
+                    .is_some_and(|s| s.info.state == SessionState::Idle)
+            });
+        }
+        "agents" | "edit" => {
+            act(cx, &|shell, _, cx| {
+                shell.agents.update(cx, |a, cx| {
+                    let codex = crate::agent_sessions::split::part_agents(a, cx);
+                    let codex = codex.into_iter().find(|a| a.id == "other");
+                    a.edit_split(&id, request, cx, |call, draft| {
+                        if query == "agents" {
+                            call.menu = Some(SplitMenu::Agent(1));
+                            return;
+                        }
+                        draft.parts[0].prompt =
+                            SPLIT_API.replace("The field", "Amounts are in cents. The field");
+                        draft.parts[1].agent = codex.expect("Codex");
+                        draft.parts[2].removed = true;
+                    })
+                })
+            });
+            if query == "edit" {
+                act(cx, &|shell, window, cx| {
+                    shell.edit_part(&id, request, 0, window, cx)
+                });
+            }
+            return;
+        }
+        _ => {}
+    }
+    let fakes = cx.update(|cx| {
+        let call = agents.read(cx).waiting_call(&id).expect("the card is up");
+        let draft = call.split.draft.as_ref().expect("git was read");
+        let mut parts = draft.parts.iter();
+        parts.all(|p| ["fake", "other"].contains(&p.agent.id.as_str()))
+    });
+    assert!(fakes, "a sample starts the fake agent only");
+    act(cx, &|shell, window, cx| {
+        shell.start_parts(&id, request, window, cx)
+    });
+    wait(cx, &|a| {
+        let states = a.parts_of(&id);
+        states.len() == 3 && states[0] == PartState::Done && !states.contains(&PartState::Starting)
+            || a.session(&id).is_some_and(|s| !s.info.queue.is_empty())
+    });
+    let dirs: Vec<std::path::PathBuf> = cx.update(|cx| {
+        let a = agents.read(cx);
+        let parts = a.parts_there(&id).into_iter();
+        parts
+            .filter_map(|p| Some(a.session(&p)?.info.workdir.dir().to_path_buf()))
+            .collect()
+    });
+    let lines = |dir: &Path, name: &str, n: usize| {
+        std::fs::write(dir.join(name), "one line\n".repeat(n)).expect("a file of a part");
+    };
+    // The dialog of the part that asks hides what is behind it.
+    act(cx, &|_, window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.close_all_dialogs(cx)
+    });
+    match query {
+        "stopped" => cx.update(|cx| agents.update(cx, |a, cx| a.stop_parts(&id, cx))),
+        "list" => cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.session_mut(&id).expect("the lead").split_open = true;
+                cx.notify();
+            })
+        }),
+        "early" => cx.update(|cx| agents.update(cx, |a, cx| a.send_results(&id, cx))),
+        "part" => act(cx, &|shell, window, cx| {
+            let part = shell.agents.read(cx).parts_there(&id).remove(1);
+            shell.select_session(&part, window, cx)
+        }),
+        "archive" => {
+            lines(&dirs[0], "refund.ts", 51);
+            split_git(&dirs[0], &["add", "-A"]);
+            split_git(&dirs[0], &["commit", "-qm", "Refunds"]);
+            split_git(folder, &["merge", "-q", "agent/refund-endpoint"]);
+            lines(&dirs[2], "orders.md", 29);
+            act(cx, &|shell, window, cx| {
+                shell.archive_parts(&id, window, cx)
+            });
+        }
+        "lead" => act(cx, &|shell, window, cx| {
+            shell.mark_session_done(&id, window, cx)
+        }),
+        _ => {}
+    }
+    for _ in 0..80 {
+        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// The messages of `Diagrams.dc.html` in a session of the fake agent.
 fn sample_diagrams(
     shell: &mut Shell,
@@ -3021,6 +3357,7 @@ fn sample_diagrams(
         attempt: None,
         choices: Vec::new(),
         folders: Vec::new(),
+        part: None,
     };
     let agents = shell.agents.clone();
     let id = agents

@@ -23,6 +23,8 @@ pub struct OpenCall {
     /// The text of a message, which scrolls.
     pub scroll: ScrollHandle,
     pub archive: ArchiveCall,
+    /// A split and what the user makes of it (`090`).
+    pub split: super::split::SplitCall,
 }
 
 /// What the card about archiving a session knows.
@@ -39,6 +41,11 @@ pub struct ArchiveCall {
 }
 
 impl OpenCall {
+    /// Its card can be shown: git was read for a split.
+    fn ready(&self) -> bool {
+        !matches!(self.asked.call, SessionCall::Split(_)) || self.split.draft.is_some()
+    }
+
     /// The session it is about.
     pub fn to(&self) -> Option<&SessionId> {
         self.asked.session.as_ref()
@@ -51,7 +58,9 @@ pub struct Exchanges {
     between: Between,
     calls: Vec<OpenCall>,
     /// What came of messages whose step the driver has not shown yet.
-    later: Vec<(SessionId, u64, Result<How, Why>)>,
+    pub(super) later: Vec<(SessionId, u64, Result<How, Why>)>,
+    /// The leads whose results are being measured (`090`).
+    pub(super) collecting: BTreeSet<SessionId>,
 }
 
 impl AgentSessions {
@@ -81,6 +90,7 @@ impl AgentSessions {
         self.exchanges
             .calls
             .iter()
+            .filter(|c| c.ready())
             .find(|c| c.from == *id || (c.step.state == StepState::Held && c.to() == Some(id)))
     }
 
@@ -100,10 +110,11 @@ impl AgentSessions {
             return Verdict::No(Why::NotTrusted);
         };
         let policy = self.policies.get(&session.folder).cloned();
+        let values = policy.clone().unwrap_or_default().values;
         let world = World {
             sessions: &sessions,
             trusted: policy.as_ref().is_some_and(|p| p.workdir_trusted),
-            values: &policy.unwrap_or_default().values,
+            values: &values.at_most(session.mode),
         };
         rule(
             &mut self.exchanges.between,
@@ -148,12 +159,19 @@ impl AgentSessions {
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             archive: ArchiveCall::default(),
+            split: Default::default(),
         };
         self.settle(call, verdict, cx);
     }
 
-    fn settle(&mut self, mut call: OpenCall, verdict: Verdict, cx: &mut Context<Self>) {
+    pub(super) fn settle(&mut self, mut call: OpenCall, verdict: Verdict, cx: &mut Context<Self>) {
         match verdict {
+            // The card needs what git says first.
+            Verdict::Ask if matches!(call.asked.call, SessionCall::Split(_)) => {
+                let (from, request) = (call.from.clone(), call.step.id);
+                self.exchanges.calls.push(call);
+                cx.emit(AgentSessionsEvent::SplitProposed(from, request));
+            }
             Verdict::Ask | Verdict::Hold => {
                 call.step.state = match verdict {
                     Verdict::Hold => StepState::Held,
@@ -178,7 +196,7 @@ impl AgentSessions {
         cx.notify();
     }
 
-    fn take_call(&mut self, from: &SessionId, request: RequestId) -> Option<OpenCall> {
+    pub(super) fn take_call(&mut self, from: &SessionId, request: RequestId) -> Option<OpenCall> {
         let calls = &mut self.exchanges.calls;
         let at = calls
             .iter()
@@ -201,7 +219,7 @@ impl AgentSessions {
         }
     }
 
-    fn answered(&mut self, call: &OpenCall, answer: Answer) -> Verdict {
+    pub(super) fn answered(&mut self, call: &OpenCall, answer: Answer) -> Verdict {
         self.rule(&call.from, call.turn, |b, sender, world| {
             b.answer(sender, &call.asked, call.step.id, answer, world)
         })
@@ -254,7 +272,8 @@ impl AgentSessions {
                 self.finish(call, done(how), None, cx);
             }
             (SessionCall::Suggest(_), _) => self.finish(call, done(How::Suggested), None, cx),
-            // Archiving is done by the window, once the user pressed.
+            // Archiving and splitting are done by the window, once the user
+            // pressed.
             _ => self.finish(call, StepState::NotDone(Why::NotHere), None, cx),
         }
     }
@@ -305,7 +324,7 @@ impl AgentSessions {
     }
 
     /// The call is over: its step says so and the agent gets its answer.
-    fn finish(
+    pub(super) fn finish(
         &mut self,
         mut call: OpenCall,
         state: StepState,
@@ -434,11 +453,17 @@ impl AgentSessions {
     /// A step that is over reads otherwise from now on.
     fn change_step(&mut self, sender: &SessionId, at: u64, to: Result<How, Why>) {
         self.edit_step(sender, at, |step| match to {
-            Ok(new) => {
-                if let StepState::Done { how, .. } = &mut step.state {
-                    *how = new;
+            Ok(new) => match &mut step.state {
+                StepState::Done { how, .. } => *how = new,
+                // The agent gave up while the parts were started (`090`).
+                state if matches!(new, How::Split { .. }) => {
+                    *state = StepState::Done {
+                        by: By::Once,
+                        how: new,
+                    }
                 }
-            }
+                _ => {}
+            },
             Err(why) => step.state = StepState::NotDone(why),
         });
     }
@@ -689,6 +714,8 @@ impl Heard {
                     remote,
                     ..
                 } => match (&message.from, state) {
+                    // Coris sent the results of a split (`090`).
+                    (None, _) if message.results.is_some() => None,
                     (Some(from), SendState::Sent) => Some(Heard::Went(from.clone())),
                     (Some(from), SendState::Failed { reason }) => {
                         Some(Heard::Failed(from.clone(), reason.clone()))

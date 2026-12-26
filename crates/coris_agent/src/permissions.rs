@@ -101,10 +101,11 @@ pub enum Action {
     SessionMessage,
     SessionRename,
     SessionArchive,
+    SessionSplit,
 }
 
 impl Action {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
 
     pub const ALL: [Action; Action::COUNT] = [
         Action::Read,
@@ -117,6 +118,7 @@ impl Action {
         Action::SessionMessage,
         Action::SessionRename,
         Action::SessionArchive,
+        Action::SessionSplit,
     ];
 
     /// About other sessions, not about files and commands.
@@ -127,13 +129,17 @@ impl Action {
                 | Action::SessionMessage
                 | Action::SessionRename
                 | Action::SessionArchive
+                | Action::SessionSplit
         )
     }
 
     /// Asks each time: Allow cannot be set, and no mode turns it on (`089`
-    /// FR-007).
+    /// FR-007, `090` FR-003).
     pub fn never_allow(self) -> bool {
-        matches!(self, Action::SessionMessage | Action::SessionArchive)
+        matches!(
+            self,
+            Action::SessionMessage | Action::SessionArchive | Action::SessionSplit
+        )
     }
 
     pub fn key(self) -> &'static str {
@@ -148,6 +154,7 @@ impl Action {
             Action::SessionMessage => "session_message",
             Action::SessionRename => "session_rename",
             Action::SessionArchive => "session_archive",
+            Action::SessionSplit => "session_split",
         }
     }
 
@@ -163,6 +170,7 @@ impl Action {
             Action::SessionMessage => "Send messages to sessions",
             Action::SessionRename => "Rename sessions",
             Action::SessionArchive => "Archive sessions",
+            Action::SessionSplit => "Split work into sessions",
         }
     }
 
@@ -344,6 +352,17 @@ impl PermissionValues {
 
     pub fn level(&self, action: Action) -> Level {
         self.actions[action.index()]
+    }
+
+    /// The same values with a mode that is at most as loose: a part of a
+    /// split keeps the mode the user saw on its card (`090` FR-008).
+    pub fn at_most(mut self, mode: Option<Mode>) -> Self {
+        if let Some(mode) = mode
+            && self.mode.looser_than(mode)
+        {
+            self.mode = mode;
+        }
+        self
     }
 
     /// What Coris does with a call of its own tools (`089`): the level once
@@ -1235,13 +1254,15 @@ mod tests {
         assert_eq!(resolve_path(dir.path(), Path::new(".")), canonical);
     }
 
-    /// `089` FR-007, SC-003: what reaches another session's agent always
-    /// asks, the rest follows its setting, the folder and the mode.
+    /// `089` FR-007, SC-003, `090` FR-003: what reaches another session's
+    /// agent or starts one always asks, the rest follows its setting, the
+    /// folder and the mode.
     #[test]
-    fn between_sessions_two_actions_cannot_be_allowed() {
+    fn between_sessions_three_actions_cannot_be_allowed() {
         let sessions = json!({
             "session_read": "allow", "session_message": "allow",
             "session_rename": "deny", "session_archive": "allow",
+            "session_split": "allow",
         });
         let (l, problems) = PermissionLayer::parse(&sessions);
         assert_eq!(
@@ -1249,6 +1270,7 @@ mod tests {
             [
                 "permissions.session_message: cannot be allowed",
                 "permissions.session_archive: cannot be allowed",
+                "permissions.session_split: cannot be allowed",
             ]
         );
         assert_eq!(l.actions[Action::SessionMessage.index()], Some(Level::Ask));
@@ -1262,7 +1284,11 @@ mod tests {
                 };
                 assert_eq!(v.for_sessions(action), level, "{mode:?} {action:?}");
             }
-            for action in [Action::SessionMessage, Action::SessionArchive] {
+            for action in [
+                Action::SessionMessage,
+                Action::SessionArchive,
+                Action::SessionSplit,
+            ] {
                 assert!(action.never_allow());
                 assert_eq!(v.for_sessions(action), Level::Ask, "{mode:?} {action:?}");
             }
@@ -1272,6 +1298,17 @@ mod tests {
             assert_eq!(v.for_sessions(Action::SessionRead), Level::Allow);
             assert_eq!(v.for_sessions(Action::SessionArchive), Level::Deny);
         }
+        for settings in Mode::ALL {
+            for part in Mode::ALL {
+                let v = values(json!({ "mode": settings.key() })).at_most(Some(part));
+                assert!(!v.mode.looser_than(settings) && !v.mode.looser_than(part));
+                assert!(v.mode == settings || v.mode == part);
+            }
+        }
+        assert_eq!(
+            values(json!({ "mode": "auto" })).at_most(None).mode,
+            Mode::Auto
+        );
         // A folder only tightens, as with the other actions.
         let layers = [
             (LayerSource::User, layer(json!({ "session_rename": "ask" }))),

@@ -49,6 +49,9 @@ mod options_tests;
 #[cfg(test)]
 mod saving_tests;
 mod side_chat;
+pub(crate) mod split;
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod suggestion_tests;
 pub use checkpoints::{ForkFrom, InlineEdit};
@@ -74,6 +77,8 @@ pub enum AgentSessionsEvent {
     Reviewed(SessionId),
     /// A file an agent changed: a clean open tab reloads.
     FileChanged(PathBuf),
+    /// An agent proposes a split (`090`): git is read before its card comes.
+    SplitProposed(SessionId, RequestId),
     /// A permission request arrived for a session no pane shows (US3.6).
     PermissionElsewhere(SessionId),
     /// A question arrived: the window makes the card's field (`040` US4).
@@ -165,6 +170,9 @@ pub struct StartSession {
     pub choices: Vec<coris_agent::Choice>,
     /// The folders it works in beside `folder` (`085` US4): real paths.
     pub folders: Vec<PathBuf>,
+    /// The part of a split it does (`090`): it starts beside the session
+    /// that is shown.
+    pub part: Option<split::PartStart>,
 }
 
 /// One session as the window shows it.
@@ -344,6 +352,8 @@ pub struct SessionView {
     /// Text of another session was put into the message box (`089`): its row
     /// says "Draft" until it is sent or the box is empty.
     pub handed: bool,
+    /// The list of the split's parts over the message box is open (`090`).
+    pub split_open: bool,
     /// "Fix failing checks", while it is on (`074`). Not saved: it is off
     /// after a start.
     pub fixing: Option<crate::github::fixing::On>,
@@ -436,6 +446,7 @@ impl SessionView {
             setup: None,
             check: Default::default(),
             handed: false,
+            split_open: false,
             fixing: None,
             pull_waits: false,
             save: SaveState::default(),
@@ -1250,6 +1261,7 @@ impl AgentSessions {
             return;
         };
         let mut policy = self.policies.get(&info.folder).cloned().unwrap_or_default();
+        policy.values = policy.values.at_most(info.mode);
         let dir = info.workdir.dir();
         policy.workdir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         self.add_to_policy(&info.id, &mut policy);
@@ -1503,7 +1515,11 @@ impl AgentSessions {
             .ok_or_else(|| format!("unknown agent: {}", start.agent_id))?
             .clone();
         let id = SessionId::new();
-        let title = title_of(&start.task);
+        let part = start.part;
+        let title = match &part {
+            Some(part) => part.title.clone(),
+            None => title_of(&start.task),
+        };
         let info = SessionInfo {
             id: id.clone(),
             agent_id: entry.definition.id.clone(),
@@ -1523,7 +1539,7 @@ impl AgentSessions {
             in_terminal: false,
             remote_control: None,
             changes: Default::default(),
-            title_set_by_user: false,
+            title_set_by_user: part.is_some(),
             read_only: false,
             done: false,
             queue: Default::default(),
@@ -1533,6 +1549,9 @@ impl AgentSessions {
             parent: None,
             attempt: start.attempt.clone(),
             pull_request: None,
+            split: None,
+            mode: part.as_ref().map(|p| p.mode),
+            part: part.as_ref().map(|p| p.of.clone()),
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -1548,7 +1567,9 @@ impl AgentSessions {
         view.setup = start.setup;
         let holds = view.setup.as_ref().is_some_and(|s| !s.setup.is_done());
         self.sessions.push(view);
-        self.selected = Some(id.clone());
+        if part.is_none() {
+            self.selected = Some(id.clone());
+        }
         if start.run_mode == RunMode::Chat {
             self.send_mcp(&id);
             let left_out = self.send_folders(&id);
@@ -1570,6 +1591,7 @@ impl AgentSessions {
                 }
                 let message = OutgoingMessage {
                     attachments,
+                    proposed_by: part.map(|p| Box::new(p.of.lead)),
                     ..OutgoingMessage::text(task)
                 };
                 if holds {
@@ -2072,6 +2094,7 @@ impl AgentSessions {
                 }
                 let next = session.info.queue.after_turn(outcome);
                 self.dirty.insert(id.clone());
+                self.part_ended(id, outcome);
                 if let Some(row) = next {
                     self.send_queued(id, row.message, cx);
                 }
@@ -2211,6 +2234,7 @@ impl AgentSessions {
         if turn_over {
             self.mcp_idle(id, cx);
         }
+        self.part_moved(id, cx);
     }
 
     /// Sends the user's text; see [`AgentSessions::send_message`].
@@ -2252,6 +2276,8 @@ impl AgentSessions {
         }
         session.check = Default::default();
         session.pull_waits &= message.fixing.is_some();
+        self.part_works(id);
+        let session = self.session_mut(id).expect("looked up above");
         // While the worktree is set up, messages wait (`065` FR-003).
         if let Some(setup) = session.setup.as_mut().filter(|s| !s.setup.is_done()) {
             setup.held.push(message);
@@ -2478,6 +2504,7 @@ impl AgentSessions {
         if self.reconnect(id, false, cx).is_err() {
             return;
         }
+        self.part_works(id);
         let session = self.session_mut(id).expect("checked by reconnect");
         session.set_user_state(entry, SendState::Sending);
         let agent = session.info.agent_id.clone();
@@ -2494,6 +2521,7 @@ impl AgentSessions {
             let gone = rows.find(|r| r.id == row).cloned();
             session.info.queue.remove(row);
             self.dirty.insert(id.clone());
+            self.results_removed(id, gone.as_slice());
             self.not_read(&title, gone.into_iter().collect(), &Why::Removed);
             cx.notify();
         }
@@ -2558,6 +2586,7 @@ impl AgentSessions {
     /// A queue row goes out as a prompt: the driver's own entry is its
     /// first sign in the chat.
     fn send_queued(&mut self, id: &SessionId, message: OutgoingMessage, cx: &mut Context<Self>) {
+        self.part_works(id);
         if let Some(s) = self.session_mut(id) {
             s.suggestion.spend();
         }
@@ -2613,6 +2642,9 @@ impl AgentSessions {
             self.send_mcp(id);
             let left_out = self.send_folders(id);
             let process = &self.processes[&agent].0;
+            if let Some(first) = self.session(id).and_then(|s| s.prompt_of_part()) {
+                process.hide_prompt(first);
+            }
             process.open_after(id.clone(), dir, resume, turn, replay, choices);
             if let Some(text) = left_out {
                 process.tell_folders(id, text);
@@ -2683,6 +2715,8 @@ impl AgentSessions {
         if let Some(session) = self.session(id) {
             self.send_policy(&session.info);
         }
+        // Results may have waited for it (`090`).
+        self.results_due(id, cx);
         cx.notify();
     }
 
@@ -2792,6 +2826,9 @@ impl AgentSessions {
             parent: None,
             attempt: None,
             pull_request: None,
+            split: None,
+            part: None,
+            mode: None,
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -3339,9 +3376,12 @@ impl AgentSessions {
         self.leaves(id, &Why::Archived, cx);
         if let Some(session) = self.session_mut(id) {
             session.info.done = true;
+            // The parts go on as sessions of their own (`090`).
+            session.info.split = None;
             self.dirty.insert(id.clone());
             cx.notify();
         }
+        self.part_moved(id, cx);
     }
 
     /// A terminal session's program ended.
@@ -3433,6 +3473,7 @@ impl AgentSessions {
         if connected {
             session.info.state = SessionState::Starting;
         }
+        self.results_removed(id, &gone);
         self.not_read(&title, gone, &Why::Removed);
         self.dirty.insert(id.clone());
         cx.notify();
@@ -3466,6 +3507,7 @@ impl AgentSessions {
             self.selected = self.last_open();
         }
         self.dirty.insert(id.clone());
+        self.part_moved(id, cx);
         cx.notify();
     }
 
@@ -3483,12 +3525,16 @@ impl AgentSessions {
                 .detach();
         }
         self.leaves(id, &Why::Removed, cx);
+        let lead = self.lead_of(id);
         self.sessions.retain(|s| s.info.id != *id);
         if self.selected.as_ref() == Some(id) {
             self.selected = self.last_open();
         }
         self.dirty.remove(id);
         self.removed.push(id.clone());
+        if let Some(lead) = lead {
+            self.results_due(&lead, cx);
+        }
         cx.notify();
     }
 
@@ -4243,6 +4289,8 @@ impl crate::Shell {
                 .unwrap_or_default(),
             from: None,
             fixing: None,
+            proposed_by: None,
+            results: None,
         };
         let result = self.agents.update(cx, |agents, cx| {
             agents.ask_for_changes(&id, message, steer, cx)
@@ -4329,6 +4377,9 @@ impl crate::Shell {
                 {
                     self.editors.update(cx, |e, cx| e.reload(id, window, cx));
                 }
+            }
+            AgentSessionsEvent::SplitProposed(id, request) => {
+                self.look_at_split(id.clone(), *request, window, cx)
             }
             AgentSessionsEvent::PermissionElsewhere(id) => {
                 self.show_permission_elsewhere(id.clone(), window, cx)
@@ -4728,6 +4779,7 @@ impl crate::Shell {
                 }
             }
             MenuAction::RemoveWorktree => self.confirm_remove_worktree(id, window, cx),
+            MenuAction::Parts(item) => self.run_session_item(id, item, window, cx),
             MenuAction::Close => self.close_session(id, window, cx),
             MenuAction::Delete => self.remove_session(id, true, cx),
         }
@@ -4857,6 +4909,21 @@ impl crate::Shell {
     /// background tasks (`073`), asks first, since marking it ends the
     /// session.
     pub(crate) fn mark_session_done(
+        &mut self,
+        id: &SessionId,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lead = id.clone();
+        self.ask_about_parts(
+            id,
+            Rc::new(move |this, window, cx| this.mark_done_now(&lead, window, cx)),
+            window,
+            cx,
+        );
+    }
+
+    fn mark_done_now(
         &mut self,
         id: &SessionId,
         window: &mut gpui_kit::Window,
@@ -5403,6 +5470,7 @@ impl crate::Shell {
             attempt: request.attempt.clone(),
             choices: request.choices.clone(),
             folders: request.folders.clone(),
+            part: None,
         };
         self.refresh_added_folders(&request.folders, cx);
         let result = self
@@ -5411,7 +5479,7 @@ impl crate::Shell {
         match result {
             Ok(id) => {
                 self.draft = None;
-                self.begin_setup(&id, window, cx);
+                self.begin_setup(std::slice::from_ref(&id), window, cx);
                 // The session has its own now; the agent process stays.
                 self.agents.update(cx, |a, _| a.cool_down());
                 self.select_center(crate::CenterTab::Chat, cx);

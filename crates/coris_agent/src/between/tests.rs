@@ -709,3 +709,173 @@ fn a_branch_and_a_state_read_as_words() {
     s.done = true;
     assert_eq!(state_word(&s), "archived");
 }
+
+fn split(parts: usize) -> Asked {
+    let part = |n| crate::split::Proposed {
+        title: format!("Part {n}"),
+        prompt: "do it".into(),
+        agent: None,
+    };
+    Asked {
+        call: SessionCall::Split(Proposal {
+            reason: "apart".into(),
+            parts: (1..=parts).map(part).collect(),
+        }),
+        session: None,
+    }
+}
+
+/// `090` FR-003, SC-002: no mode and no setting starts a session unasked.
+#[test]
+fn a_split_asks_in_every_mode_and_with_every_setting() {
+    for mode in Mode::ALL {
+        for level in Level::ALL {
+            let mut s = Setup::new();
+            s.values = values(mode, Action::SessionSplit, level);
+            let expected = match level {
+                Level::Deny => Verdict::No(Why::Settings),
+                _ => Verdict::Ask,
+            };
+            assert_eq!(s.decide("a", &split(2)), expected, "{mode:?} {level:?}");
+            // Also after the user allowed other things.
+            let read = on(SessionCall::Read { last: 1 }, "b");
+            s.answer("a", &read, Answer::Session);
+            assert_eq!(s.decide("a", &split(2)), expected);
+        }
+    }
+    let mut s = Setup::new();
+    s.trusted = false;
+    assert_eq!(s.decide("a", &split(2)), Verdict::No(Why::NotTrusted));
+}
+
+/// `090` FR-005, FR-006.
+#[test]
+fn a_split_that_cannot_be_is_refused_before_and_after_the_question() {
+    let refused = |s: &mut Setup, parts: usize, words: &str| {
+        let asked = split(parts);
+        for verdict in [s.decide("a", &asked), s.answer("a", &asked, Answer::Once)] {
+            match verdict {
+                Verdict::No(Why::NotPossible(why)) => assert_eq!(why, words),
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let mut s = Setup::new();
+    for parts in [0, 1, 5] {
+        refused(&mut s, parts, "2 to 4 parts.");
+    }
+    for parts in [2, 4] {
+        assert_eq!(s.decide("a", &split(parts)), Verdict::Ask);
+        let allowed = s.answer("a", &split(parts), Answer::Once);
+        assert_eq!(allowed, Verdict::Go(By::Once));
+    }
+
+    let lead = Peer::from(&*s.get("b"));
+    s.get("a").part = Some(crate::split::PartOf {
+        lead,
+        at: 1,
+        number: 1,
+        of: 2,
+    });
+    refused(
+        &mut s,
+        2,
+        "this session is a part of a split. A part cannot split again.",
+    );
+    s.get("a").part = None;
+    s.get("a").attempt = Some(crate::attempts::AttemptOf {
+        group: "g".into(),
+        letter: 'A',
+        base: "c".into(),
+    });
+    refused(&mut s, 2, "this session is one of several attempts.");
+    s.get("a").attempt = None;
+
+    let part = |title: &str, session: &str| crate::split::Part {
+        title: title.into(),
+        prompt: "do it".into(),
+        agent_id: "x".into(),
+        agent: "X".into(),
+        branch: title.into(),
+        session: Some(id(session)),
+        not_started: None,
+        ended: None,
+        sent: false,
+    };
+    s.get("a").split = Some(crate::split::Split {
+        at: 1,
+        commit: "c".into(),
+        base: "main".into(),
+        mode: Mode::Ask,
+        parts: vec![part("One", "b"), part("Two", "c")],
+        phase: crate::split::Phase::Running,
+    });
+    s.get("c").state = SessionState::Running;
+    refused(&mut s, 2, "“Two” still works.");
+    for name in ["b", "c"] {
+        s.get(name).done = true;
+    }
+    assert_eq!(s.decide("a", &split(2)), Verdict::Ask);
+}
+
+/// `090` US1.6: a denied split does not come up again in the turn.
+#[test]
+fn a_denied_split_is_not_asked_again_in_its_turn() {
+    let mut s = Setup::new();
+    let denied = s.answer("a", &split(2), Answer::Deny);
+    assert_eq!(denied, Verdict::No(Why::Denied));
+    assert_eq!(s.decide("a", &split(3)), Verdict::No(Why::DeniedBefore));
+    assert_eq!(s.decide("b", &split(3)), Verdict::Ask, "another session");
+    let next = s.run("a", 2, |b, f, r, w| b.decide(f, &split(3), r, w));
+    assert_eq!(next, Verdict::Ask, "the next turn");
+}
+
+#[test]
+fn a_split_step_says_what_came_of_it() {
+    let words = |state: StepState| {
+        let step = SessionStep {
+            id: RequestId(1),
+            at: 1,
+            tool_call: None,
+            call: split(3).call,
+            with: None,
+            state,
+        };
+        let words = step.words();
+        (words.before, words.note.unwrap_or_default(), step.answer())
+    };
+    let done = |started, changed: Option<&str>| StepState::Done {
+        by: By::Once,
+        how: How::Split {
+            started,
+            changed: changed.map(Into::into),
+        },
+    };
+    let (title, note, _) = words(done(2, Some("You removed “C”.")));
+    assert_eq!(title, "Started 2 sessions");
+    assert_eq!(note, "You removed “C”. The agent was told.");
+    let no = |why| {
+        let (title, note, (answer, error)) = words(StepState::NotDone(why));
+        assert_eq!(title, "Wanted to split the work into 3 sessions");
+        assert!(error && answer.starts_with("Not started: "), "{answer}");
+        note
+    };
+    assert_eq!(
+        no(Why::Denied),
+        "You denied it. The agent was told and goes on alone."
+    );
+    for why in [Why::TurnEnded, Why::TimeOut] {
+        assert_eq!(
+            no(why),
+            "The agent stopped waiting before you answered. Nothing was started."
+        );
+    }
+    assert_eq!(
+        no(Why::Closed),
+        "Coris was closed before you answered. Nothing was started."
+    );
+    assert_eq!(
+        no(Why::NotPossible("2 to 4 parts.".into())),
+        "Not possible: 2 to 4 parts."
+    );
+}

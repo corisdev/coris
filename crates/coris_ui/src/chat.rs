@@ -750,6 +750,8 @@ struct Item {
     task: Option<crate::background_tasks::Shown>,
     /// For a user message: what its toolbar offers (`064` FR-004).
     actions: MessageActions,
+    /// The part of a split its session does (`090`).
+    part: Option<coris_agent::split::PartOf>,
     /// The message is being edited in place (`064` US2).
     editing: Option<crate::agent_sessions::InlineEdit>,
     /// For an earlier attempt: the lines its turns added and removed.
@@ -1118,7 +1120,7 @@ fn chat_view(
     if side_offered {
         chips = chips.child(side_chat_button(&info.id, side_open, cx));
     }
-    let (renaming, can_clear, forkable) = {
+    let (renaming, can_clear, forkable, parts) = {
         let a = agents.read(cx);
         (
             a.session(&info.id)
@@ -1127,6 +1129,7 @@ fn chat_view(
             a.session(&info.id)
                 .and_then(crate::session_menu::latest_checkpoint)
                 .is_some(),
+            crate::session_menu::parts_items(a, &info.id),
         )
     };
     chips = chips.child(crate::session_menu::button(
@@ -1135,6 +1138,7 @@ fn chat_view(
         renaming.as_ref(),
         can_clear,
         forkable,
+        &parts,
         cx,
     ));
 
@@ -1478,6 +1482,7 @@ fn chat_view(
                 plan_menu: asked.is_some() && s.plans.menu == asked,
                 review: crate::review_card::CardState::of(s, ix, window, cx),
                 session,
+                part: s.info.part.clone(),
                 column,
                 actions,
                 task,
@@ -2789,6 +2794,36 @@ fn entry_element(
                 )
                 .test_support()
                 .into_any_element();
+            }
+            if message.proposed_by.is_some() || message.results.is_some() {
+                let place = crate::session_messages::Place { ix, sid, shell };
+                let tools = (state == SendState::Sent).then(|| {
+                    let none = MessageActions::default();
+                    toolbar(ix, at, none, None, &item, shell, sid, group.clone())
+                });
+                let tools = tools.map(IntoElement::into_any_element);
+                let drawn = match &message.results {
+                    Some(results) => {
+                        crate::split_view::results(&place, results, at, &state, mono, font, tools)
+                    }
+                    None => {
+                        let part = item.part.as_ref();
+                        crate::split_view::prompt(&place, &message, part, at, &state, font, tools)
+                    }
+                };
+                return drawn
+                    .group(group)
+                    .on_mouse_down(gpui_kit::MouseButton::Left, selection_press(sid, shell))
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Right,
+                        selection_menu_on(sid, false, line_height, shell),
+                    )
+                    .on_mouse_up(
+                        gpui_kit::MouseButton::Left,
+                        selection_menu_on_release(sid, false, line_height, shell),
+                    )
+                    .test_support()
+                    .into_any_element();
             }
             // A failed message keeps Copy, so its text is not lost.
             let tools = (state != SendState::Sending).then(|| {

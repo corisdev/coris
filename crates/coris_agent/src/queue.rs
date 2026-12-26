@@ -147,9 +147,11 @@ impl MessageQueue {
 
     pub fn set_kind(&mut self, id: u32, kind: QueueKind) {
         let mut rows = self.rows.iter_mut();
-        // A message of a session never goes into a running turn (`089`).
+        // A message of a session never goes into a running turn (`089`), nor
+        // do the results of a split (`090`).
         if let Some(row) = rows.find(|r| r.id == id && !r.sending)
-            && (kind == QueueKind::AfterTurn || row.message.from.is_none())
+            && (kind == QueueKind::AfterTurn
+                || (row.message.from.is_none() && row.message.results.is_none()))
         {
             row.kind = kind;
         }

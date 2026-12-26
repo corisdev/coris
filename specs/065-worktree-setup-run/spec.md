@@ -108,6 +108,7 @@ When the session's branch has been merged, the user cleans up in one step: the w
 - **FR-008**: Archive MUST NOT delete the transcript, MUST NOT delete an unmerged branch, and MUST NOT remove uncommitted changes unless the user ticked it.
 - **FR-009**: Reopen of an archived session MUST recreate its worktree from its branch when the branch exists.
 - **FR-011**: When an agent asks to archive a session (`089` User Story 5), its card takes the place of the archive dialog: it says what would end or be lost, offers to remove the worktree, unticked, and never deletes the branch. The user MUST press for each one; Reopen MUST work as in FR-009.
+- **FR-012**: "Archive Parts…" of a split (`090`) MUST ask once for all parts, with one tick for each part's worktree and, when merged, its branch. FR-008 holds for each: a part with uncommitted files starts unticked and says how many would be lost, an unmerged branch stays. The parts are archived one after another. The setup commands of a split's parts MUST be approved once for all of them (FR-002).
 - **FR-010**: The file's format (`[setup].copy`, `[setup].run`, `[run].<name>`) and the trust rule MUST be described in the user documentation.
 
 ### Key Entities

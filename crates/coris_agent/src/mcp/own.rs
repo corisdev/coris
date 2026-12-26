@@ -87,7 +87,7 @@ mod tests {
         let names: Vec<&str> = (listed["tools"].as_array().unwrap().iter())
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 6);
+        assert_eq!(names.len(), 7);
         assert!(names.iter().all(|n| crate::between::is_tool(n)));
         assert!(
             (listed["tools"].as_array().unwrap().iter())

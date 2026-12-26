@@ -36,6 +36,7 @@ pub mod queue;
 mod registry;
 mod review;
 mod saved;
+pub mod split;
 pub mod suggestion;
 pub mod tasks;
 #[cfg(any(test, feature = "test-support"))]
@@ -876,6 +877,16 @@ pub struct SessionInfo {
     /// (`074`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<pull_request::SavedPullRequest>,
+    /// The work it split between sessions (`090`), the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<split::Split>,
+    /// The part of another session's split it does: it splits nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<split::PartOf>,
+    /// The loosest mode it may have, whatever the settings allow (`090`
+    /// FR-008).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<permissions::Mode>,
 }
 
 impl SessionInfo {
@@ -1618,6 +1629,9 @@ mod tests {
             parent: None,
             attempt: None,
             pull_request: None,
+            split: None,
+            part: None,
+            mode: None,
         }
     }
 
@@ -1815,6 +1829,9 @@ mod tests {
             parent: None,
             attempt: None,
             pull_request: None,
+            split: None,
+            part: None,
+            mode: None,
         };
         let gone = dir.path().join("gone");
         let sessions = [

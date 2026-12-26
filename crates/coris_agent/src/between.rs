@@ -18,6 +18,7 @@ pub use tools::{
 
 use crate::compose::prompt_text;
 use crate::permissions::{Action, Level, Mode, PermissionValues};
+use crate::split::{MAX_PARTS, MIN_PARTS, Proposal, sessions};
 use crate::{Entry, RequestId, RunMode, SessionId, SessionInfo, SessionState};
 
 /// The name of Coris's own server. A server of the user with this name is
@@ -62,11 +63,19 @@ pub struct FromSession {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionCall {
     List,
-    Read { last: usize },
-    Message { text: String },
-    Rename { name: String },
+    Read {
+        last: usize,
+    },
+    Message {
+        text: String,
+    },
+    Rename {
+        name: String,
+    },
     Archive,
     Suggest(Task),
+    /// Sessions of its own for the parts of its work (`090`).
+    Split(Proposal),
 }
 
 impl SessionCall {
@@ -76,6 +85,7 @@ impl SessionCall {
             SessionCall::Message { .. } => Action::SessionMessage,
             SessionCall::Rename { .. } => Action::SessionRename,
             SessionCall::Archive => Action::SessionArchive,
+            SessionCall::Split(_) => Action::SessionSplit,
             SessionCall::Suggest(_) => return None,
         })
     }
@@ -149,6 +159,12 @@ pub enum How {
         worktree: bool,
     },
     Suggested,
+    /// So many parts of a split run, and what the user made different.
+    Split {
+        started: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed: Option<String>,
+    },
 }
 
 /// Why nothing happened.
@@ -173,6 +189,10 @@ pub enum Why {
     TurnEnded,
     /// The agent did not wait any longer.
     TimeOut,
+    /// Coris was closed while the user was asked (`090`).
+    Closed,
+    /// A split that cannot be, before the user is asked.
+    NotPossible(String),
     Failed(String),
 }
 
@@ -222,6 +242,23 @@ impl SessionStep {
     }
 
     pub fn words(&self) -> Words {
+        if let SessionCall::Split(proposal) = &self.call {
+            return Words {
+                before: match &self.state {
+                    StepState::Done {
+                        how: How::Split { started, .. },
+                        ..
+                    } => format!("Started {}", sessions(*started)),
+                    _ => format!(
+                        "{} to split the work into {}",
+                        if self.waits() { "Wants" } else { "Wanted" },
+                        sessions(proposal.parts.len())
+                    ),
+                },
+                note: self.note(),
+                ..Words::default()
+            };
+        }
         let name = self.with.as_ref().map(|p| p.title.clone());
         let done = matches!(self.state, StepState::Done { .. });
         let waits = self.waits();
@@ -252,6 +289,7 @@ impl SessionStep {
             SessionCall::Archive if waits => ("Archiving", String::new()),
             SessionCall::Archive => ("Could not archive", String::new()),
             SessionCall::Suggest(task) => ("Suggested", format!("\u{201c}{}\u{201d}", task.title)),
+            SessionCall::Split(_) => unreachable!("above"),
         };
         let name = match (&self.state, name) {
             // The name it had: the new one follows.
@@ -282,6 +320,11 @@ impl SessionStep {
 
     /// What came of it, for the user.
     fn note(&self) -> Option<String> {
+        if let SessionCall::Split(_) = self.call
+            && let Some(note) = self.split_note()
+        {
+            return Some(note);
+        }
         Some(match &self.state {
             StepState::Waiting => "waits for you".into(),
             StepState::Held => "Messages are paused".into(),
@@ -310,9 +353,11 @@ impl SessionStep {
                     }
                     How::Renamed { undone: true, .. } => Some("You undid it".into()),
                     How::Archived { worktree: true } => Some("with its worktree".into()),
-                    How::Started | How::Renamed { .. } | How::Archived { .. } | How::Suggested => {
-                        None
-                    }
+                    How::Started
+                    | How::Renamed { .. }
+                    | How::Archived { .. }
+                    | How::Suggested
+                    | How::Split { .. } => None,
                 };
                 let parts: Vec<String> =
                     what.into_iter().chain(allowed.map(str::to_owned)).collect();
@@ -341,8 +386,33 @@ impl SessionStep {
                 Why::Removed => "You removed it from the queue. The agent is told.".into(),
                 Why::TurnEnded => "The turn ended before you answered.".into(),
                 Why::TimeOut => "The agent did not wait any longer. It may ask again.".into(),
+                Why::Closed => "Coris was closed before you answered. Nothing was started.".into(),
+                Why::NotPossible(reason) => format!("Not possible: {reason}"),
                 Why::Failed(reason) => reason.clone(),
             },
+        })
+    }
+
+    /// Where a split says more than another call does.
+    fn split_note(&self) -> Option<String> {
+        Some(match &self.state {
+            StepState::Done {
+                how: How::Split { changed, .. },
+                ..
+            } => match changed {
+                Some(changed) => format!("{changed} The agent was told."),
+                None => "You allowed it once".into(),
+            },
+            StepState::NotDone(Why::Denied) => {
+                "You denied it. The agent was told and goes on alone.".into()
+            }
+            StepState::NotDone(Why::DeniedBefore) => {
+                "You denied a split in this turn. It is not asked for again.".into()
+            }
+            StepState::NotDone(Why::TurnEnded | Why::TimeOut) => {
+                "The agent stopped waiting before you answered. Nothing was started.".into()
+            }
+            _ => return None,
         })
     }
 
@@ -383,6 +453,7 @@ impl SessionStep {
                         }
                     ),
                     How::Suggested => "Shown to the user. Go on with your work.".into(),
+                    How::Split { started, .. } => format!("Started {}.", sessions(*started)),
                 };
                 (text, false)
             }
@@ -392,12 +463,19 @@ impl SessionStep {
                     SessionCall::Archive => "Not archived: ",
                     SessionCall::Rename { .. } => "Not renamed: ",
                     SessionCall::Suggest(_) => "Not shown: ",
+                    SessionCall::Split(_) => "Not started: ",
                     SessionCall::List | SessionCall::Read { .. } => "Not allowed: ",
                 };
                 let reason = match why {
+                    Why::Denied if matches!(self.call, SessionCall::Split(_)) => {
+                        "the user denied it. Do the work yourself and do not propose a split again in this turn.".into()
+                    }
                     Why::Denied => {
                         "the user denied it. Go on without it and do not ask for the same again."
                             .into()
+                    }
+                    Why::DeniedBefore if matches!(self.call, SessionCall::Split(_)) => {
+                        "the user already denied a split in this turn. Do the work yourself.".into()
                     }
                     Why::DeniedBefore => "the user already denied this text in this turn.".into(),
                     Why::Settings => {
@@ -420,7 +498,8 @@ impl SessionStep {
                     Why::Removed => "the user removed it from the queue before it was read.".into(),
                     Why::TurnEnded => "the turn ended before the user answered.".into(),
                     Why::TimeOut => "the user did not answer in time.".into(),
-                    Why::Failed(reason) => reason.clone(),
+                    Why::Closed => "Coris was closed before the user answered.".into(),
+                    Why::NotPossible(reason) | Why::Failed(reason) => reason.clone(),
                 };
                 (format!("{what}{reason}"), true)
             }
@@ -518,6 +597,8 @@ pub struct Between {
     readers: BTreeSet<SessionId>,
     denied: Vec<Denied>,
     suggested: BTreeMap<SessionId, (u32, usize)>,
+    /// The turn in which the user last denied a split of a session.
+    no_split: BTreeMap<SessionId, u32>,
     notes: BTreeMap<SessionId, Vec<String>>,
     /// The time last given to a step.
     at: u64,
@@ -537,6 +618,21 @@ fn visible<'a>(from: &SessionInfo, world: &World<'a>) -> Vec<&'a SessionInfo> {
         .collect()
 }
 
+/// Why a session cannot split its work now (`090` FR-005, FR-006).
+fn cannot_split(me: &SessionInfo, proposal: &Proposal, world: &World) -> Option<String> {
+    if me.part.is_some() {
+        return Some("this session is a part of a split. A part cannot split again.".into());
+    }
+    if me.attempt.is_some() {
+        return Some("this session is one of several attempts.".into());
+    }
+    if !(MIN_PARTS..=MAX_PARTS).contains(&proposal.parts.len()) {
+        return Some(format!("{MIN_PARTS} to {MAX_PARTS} parts."));
+    }
+    let open = me.split.as_ref().filter(|s| s.is_open(world.sessions));
+    open.map(|s| s.in_the_way(world.sessions))
+}
+
 impl Between {
     /// The rules that hold before the user is asked and after (data-model.md
     /// "How a call is decided", 2 to 5).
@@ -547,6 +643,12 @@ impl Between {
         let action = asked.call.action()?;
         if world.values.level(action) == Level::Deny {
             return Some(Why::Settings);
+        }
+        if let SessionCall::Split(proposal) = &asked.call {
+            if self.no_split.get(&from.session.id) == Some(&from.turn) {
+                return Some(Why::DeniedBefore);
+            }
+            return cannot_split(from.session, proposal, world).map(Why::NotPossible);
         }
         let to = asked.session.as_ref()?;
         if *to == from.session.id {
@@ -663,6 +765,9 @@ impl Between {
                     text: text.clone(),
                 });
             }
+            if let SessionCall::Split(_) = asked.call {
+                self.no_split.insert(me.clone(), from.turn);
+            }
             return Verdict::No(Why::Denied);
         }
         if let Some(why) = self.refuse(from, asked, world) {
@@ -754,6 +859,7 @@ impl Between {
         self.denied
             .retain(|d| d.from != *session && d.to != *session);
         self.suggested.remove(session);
+        self.no_split.remove(session);
         self.notes.remove(session);
         let mut held = self.take_held(|h| h.from == *session || h.to == *session);
         held.retain(|h| h.from != *session);
@@ -899,9 +1005,10 @@ pub fn read(of: &Peer, entries: &[Entry], last: usize) -> (String, usize) {
     let mut cut = false;
     let messages = entries.iter().rev().filter_map(|e| match e {
         Entry::User { message, .. } => Some((
-            match &message.from {
-                Some(from) => format!("the session \u{201c}{}\u{201d}", from.peer.title),
-                None => "the user".to_owned(),
+            match (&message.from, message.of_coris()) {
+                (Some(from), _) => format!("the session \u{201c}{}\u{201d}", from.peer.title),
+                (None, Some(coris)) => coris,
+                (None, None) => "the user".to_owned(),
             },
             // Without the line that names a source: it stands before it.
             match &message.from {

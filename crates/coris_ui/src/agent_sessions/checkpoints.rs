@@ -880,7 +880,7 @@ impl Shell {
                                         view.setup = setup;
                                     }
                                 });
-                                this.begin_setup(&id, window, cx);
+                                this.begin_setup(std::slice::from_ref(&id), window, cx);
                             }
                         }
                         Err(reason) => {
@@ -1020,6 +1020,9 @@ impl AgentSessions {
         info.usage = Default::default();
         info.last_turn_ended_at = None;
         info.parent = Some(source.clone());
+        // Neither the lead nor a part of the split (`090`).
+        info.split = None;
+        info.part = None;
         self.ensure_process(&agent, workdir.dir(), cx)?;
         let continued = same && bring && (cursor.is_some() || agent_session.is_some());
         let shown = if continued {

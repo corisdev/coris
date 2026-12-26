@@ -686,17 +686,19 @@ pub fn queue(
             let (text, composer) = (row.message.text.clone(), input.clone());
             let findings = row.message.findings.clone();
             let shown = shown_row == Some(row_id);
-            // A message of another session is not the user's to edit or to
-            // steer with (`089`).
+            // A message of another session and the results of a split are not
+            // the user's to edit or to steer with (`089`, `090`).
             let from = row.message.from.as_ref();
-            if let Some((from, why)) = from.zip(row.kept.as_ref()).filter(|_| !sending) {
-                return crate::session_messages::kept(&info.id, ix, row, from, why, cx);
+            let results = row.message.results.as_ref();
+            let theirs = from.is_some() || results.is_some();
+            if let Some(why) = row.kept.as_ref().filter(|_| theirs && !sending) {
+                return crate::session_messages::kept(&info.id, ix, row, why, cx);
             }
-            let text_shown = match from {
-                Some(from) => format!("{}: {}", from.peer.title, row.message.text),
-                None => row.message.text.clone(),
+            let text_shown = match (from, results) {
+                (Some(from), _) => format!("{}: {}", from.peer.title, row.message.text),
+                (_, Some(results)) => crate::split_view::results_title(results),
+                _ => row.message.text.clone(),
             };
-            let from = from.is_some();
             div()
                 .id(eid("queue-row", ix))
                 .flex()
@@ -706,8 +708,12 @@ pub fn queue(
                 .when(sending, |b| b.opacity(theme::OPACITY_SENDING))
                 .when(shown, |b| b.bg(color(theme::SELECTED)))
                 .test_support()
-                .when(from, |b| {
-                    b.child(codicon(Codicon::Mail, theme::ICON_SIZE_SMALL, theme::MUTED))
+                .when(theirs, |b| {
+                    let icon = match row.message.results {
+                        Some(_) => Codicon::ListTree,
+                        None => Codicon::Mail,
+                    };
+                    b.child(codicon(icon, theme::ICON_SIZE_SMALL, theme::MUTED))
                 })
                 .child(
                     div()
@@ -716,7 +722,7 @@ pub fn queue(
                         .min_w_0()
                         .truncate()
                         .text_size(theme::text(theme::TEXT_SM))
-                        .when(!sending && !from, |b| {
+                        .when(!sending && !theirs, |b| {
                             // Editing takes the row back into the composer.
                             b.cursor_pointer().on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
@@ -738,7 +744,7 @@ pub fn queue(
                 .child(
                     crate::widgets::chip()
                         .id(eid("queue-kind", ix))
-                        .when(steering && !sending && !from, |b| {
+                        .when(steering && !sending && !theirs, |b| {
                             b.cursor_pointer().on_click(cx.listener(
                                 move |this, _: &ClickEvent, _, cx| {
                                     let to = match kind {

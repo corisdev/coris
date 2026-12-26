@@ -30,6 +30,29 @@ the attempts side by side.
 - The other branches stay.
 - A worktree with uncommitted changes stays too.
 
+## Let an agent split the work
+
+In a trusted folder that is a git repository, an agent can propose to split a task into 2 to 4 parts. Ask for
+it: "Split this into parts that do not touch the same files."
+
+A card shows every part: its title, agent, branch and the whole prompt. Change a prompt, choose another agent or
+remove a part, then press **Start**. Before that no branch, worktree or session exists. Each part gets its own
+worktree from the commit the card names, so files you have not committed are not in it.
+
+- **The parts stand under the first session** in the sidebar. The line over its message box counts them; click it
+  for the list.
+- **A part asks you**, not the first session, for its permissions.
+- **When all parts are done**, their last answers and the size of their changes go to the first session as one
+  message, which starts a turn there. If that session is working, the message waits in its queue.
+- **Send Results Now** does not wait for the parts that still work. **Stop All Parts** stops them; after it, and
+  after Coris was closed, results go only when you send them.
+- **Coris merges and commits nothing.** The message says which files are not committed and which were changed by
+  more than one part.
+- **Archive Parts…** in the first session's **⋯** menu cleans up all of them at once.
+
+Each part uses the plan of its agent. The first session must be of an agent that takes tools from Coris; a part
+can be of any agent.
+
 ## Sessions that talk to each other
 
 In a trusted folder an agent can work with the other sessions of the workspace: list and read them, send one

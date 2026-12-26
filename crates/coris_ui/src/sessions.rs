@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use coris_agent::split::{Part, PartState};
 use coris_agent::{RunMode, SessionId, SessionInfo, SessionState, SessionWorkdir};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -138,6 +139,25 @@ struct Row {
     /// An idle attempt's state in the design's words: "Done · 4m", or its
     /// failed tests in red (`066` US1.5).
     attempt_note: Option<(String, bool)>,
+    /// For the session that proposed a split (`090`): how its parts stand.
+    parts: Vec<PartState>,
+    /// For a part: whose, how it stands and how long it worked.
+    part: Option<(SessionId, PartState, String)>,
+}
+
+/// A split is folded as a folder is, under its session's own key.
+fn split_key(lead: &SessionId) -> String {
+    format!("split:{}", lead.0)
+}
+
+/// The time the turns of `entries` took: "4m".
+fn working_time(entries: &[coris_agent::Entry]) -> String {
+    let secs = coris_agent::attempts::working_secs(entries);
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 /// An idle attempt's state: its last test run when tests failed, else
@@ -146,7 +166,6 @@ fn attempt_note(
     shell: &Shell,
     session: &crate::agent_sessions::SessionView,
 ) -> Option<(String, bool)> {
-    use coris_agent::attempts;
     session.info.attempt.as_ref()?;
     if session.info.state != SessionState::Idle {
         return None;
@@ -169,12 +188,7 @@ fn attempt_note(
         .iter()
         .any(|e| matches!(e, coris_agent::Entry::TurnEnd { .. }))
         .then(|| {
-            let secs = attempts::working_secs(entries);
-            let time = match secs {
-                0..60 => format!("{secs}s"),
-                60..3600 => format!("{}m", secs / 60),
-                _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
-            };
+            let time = working_time(entries);
             (format!("Done \u{b7} {time}"), false)
         })
 }
@@ -214,6 +228,13 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                         })
                     }),
                     attempt_note: attempt_note(shell, s),
+                    parts: agents.parts_of(&s.info.id),
+                    part: agents.lead_of(&s.info.id).and_then(|lead| {
+                        let split = agents.session(&lead)?.info.split.as_ref()?;
+                        let state = agents.parts_of(&lead).remove(split.part_of(&s.info.id)?);
+                        let time = working_time(s.conversation.entries());
+                        Some((lead, state, time))
+                    }),
                     subagents: s.conversation.subagents().len(),
                     tasks: s.tasks.running_count(),
                     live: s
@@ -337,11 +358,51 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                     .into_any_element(),
             );
         }
-        for session in sessions {
+        let shown = |session: &Row| {
             let selected = selected_id.as_ref() == Some(&session.info.id);
             // A folded group still shows the selected session and those
             // waiting for an answer.
-            if folded && !selected && session.pending == 0 && !session.pull_waits {
+            let hidden = folded && !selected && session.pending == 0 && !session.pull_waits;
+            (!hidden, selected)
+        };
+        // A part stands under the session that proposed it (`090`).
+        let under = |session: &&&Row| {
+            let lead = session.part.as_ref().map(|(lead, ..)| lead);
+            lead.is_some_and(|lead| sessions.iter().any(|s| s.info.id == *lead))
+        };
+        for session in sessions.iter().filter(|s| !under(s)) {
+            let (show, selected) = shown(session);
+            let parts = part_rows(session, sessions);
+            if !parts.is_empty() {
+                let split_folded =
+                    (shell.collapsed_sessions).contains(&split_key(&session.info.id));
+                if show {
+                    rows.push(session_row(
+                        session,
+                        selected,
+                        Some(split_folded),
+                        &mono,
+                        cx,
+                    ));
+                }
+                for part in parts {
+                    match part {
+                        PartRow::Session(part) => {
+                            let (show, selected) = shown(part);
+                            if show && (selected || !split_folded) {
+                                rows.push(session_row(part, selected, None, &mono, cx));
+                            }
+                        }
+                        PartRow::NotStarted(ix, part, reason) if !folded && !split_folded => {
+                            let lead = &session.info.id;
+                            rows.push(not_started_row(lead, ix, part, reason, cx));
+                        }
+                        PartRow::NotStarted(..) => {}
+                    }
+                }
+                continue;
+            }
+            if !show {
                 continue;
             }
             if let Some(attempt) = &session.info.attempt
@@ -349,7 +410,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             {
                 rows.push(attempt_group_row(attempt, sessions, cx));
             }
-            rows.push(session_row(session, selected, &mono, cx));
+            rows.push(session_row(session, selected, None, &mono, cx));
             // After a group's last attempt, those that did not start.
             if let Some(attempt) = &session.info.attempt {
                 let next_same = sessions
@@ -596,13 +657,107 @@ impl FirstGroup for Div {
     }
 }
 
+impl Row {
+    fn indented(&self) -> bool {
+        self.fork || self.info.attempt.is_some() || self.part.is_some()
+    }
+}
+
 fn row_id(prefix: &str, id: &SessionId) -> ElementId {
     ElementId::Name(format!("{prefix}-{}", id.0).into())
 }
 
+/// What stands under a split's session: its parts that have a session here,
+/// and those that did not start.
+enum PartRow<'a> {
+    Session(&'a Row),
+    NotStarted(usize, &'a Part, &'a str),
+}
+
+fn part_rows<'a>(lead: &'a Row, sessions: &[&'a Row]) -> Vec<PartRow<'a>> {
+    let parts = lead.info.split.iter().flat_map(|s| s.parts.iter());
+    parts
+        .enumerate()
+        .filter_map(|(ix, part)| match (&part.session, &part.not_started) {
+            (Some(id), _) => {
+                let row = sessions.iter().find(|s| s.info.id == *id);
+                row.map(|row| PartRow::Session(row))
+            }
+            (None, Some(reason)) => Some(PartRow::NotStarted(ix, part, reason)),
+            (None, None) => None,
+        })
+        .collect()
+}
+
+/// "Refund button", "Not started: <reason>", "Try Again" (`090` US1.9).
+fn not_started_row(
+    lead: &SessionId,
+    ix: usize,
+    part: &Part,
+    reason: &str,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let text = format!("Not started: {reason}");
+    let lead = lead.clone();
+    div()
+        .ml(size(theme::SPACE_16))
+        .py(size(theme::SPACE_8))
+        .pl(size(theme::SPACE_12))
+        .pr(size(theme::SPACE_10))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_8))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_4))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color(theme::FOREGROUND_BRIGHT))
+                        .child(part.title.clone()),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("split-reason-{}", ix + 1).into()))
+                        .aria_label(text.clone())
+                        .truncate()
+                        .text_size(theme::text(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .tooltip({
+                            let text = text.clone();
+                            move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                        })
+                        .child(text)
+                        .test_support(),
+                ),
+        )
+        .child(
+            crate::chat::link(
+                ElementId::Name(format!("split-try-{}", ix + 1).into()),
+                "Try Again",
+            )
+            .role(gpui_kit::Role::Button)
+            .aria_label(format!("Try Again: {}", part.title))
+            .flex_shrink_0()
+            .text_size(theme::text(theme::TEXT_SM))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.try_part_again(&lead, ix, window, cx)
+            }))
+            .test_support(),
+        )
+        .into_any_element()
+}
+
+/// `split_folded` when its parts stand under it (`090`).
 fn session_row(
     session: &Row,
     selected: bool,
+    split_folded: Option<bool>,
     mono: &gpui_kit::SharedString,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -620,9 +775,7 @@ fn session_row(
         .gap(size(theme::SPACE_4))
         .pt(size(theme::SPACE_8))
         .pb(size(theme::SPACE_8))
-        .when(session.fork || session.info.attempt.is_some(), |card| {
-            card.ml(size(theme::SPACE_16))
-        })
+        .when(session.indented(), |card| card.ml(size(theme::SPACE_16)))
         .pl(size(theme::SPACE_12))
         .pr(size(theme::SPACE_10))
         .rounded(size(theme::RADIUS_BUTTON))
@@ -659,6 +812,29 @@ fn session_row(
                         )
                     },
                 )
+                .children(split_folded.map(|folded| {
+                    let key = split_key(&session.info.id);
+                    div()
+                        .id(row_id("split-fold", &session.info.id))
+                        .role(gpui_kit::Role::Button)
+                        .aria_label(if folded {
+                            "Show the parts"
+                        } else {
+                            "Hide the parts"
+                        })
+                        .flex_shrink_0()
+                        .text_color(color(theme::MUTED))
+                        .child(if folded { "\u{25b8}" } else { "\u{25be}" })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            if !this.collapsed_sessions.remove(&key) {
+                                this.collapsed_sessions.insert(key.clone());
+                            }
+                            this.save_layout(cx);
+                            cx.notify();
+                        }))
+                        .test_support()
+                }))
                 .when(session.fork, |row| {
                     row.child(codicon(
                         Codicon::RepoForked,
@@ -689,14 +865,17 @@ fn session_row(
                         .child("Draft")
                         .test_support()
                 }))
-                .child(state(session)),
+                .child(match split_folded {
+                    Some(_) => lead_state(session),
+                    None => state(session),
+                }),
         )
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(size(theme::SPACE_8))
-                .child(detail(session, mono).flex_1().min_w_0())
+                .child(detail(session, split_folded, mono).flex_1().min_w_0())
                 .children(crate::github::chip::in_row(&session.info, cx)),
         )
         // The selected session lists its running sub-agents; a click scrolls
@@ -988,6 +1167,26 @@ fn tasks(session: &Row) -> Option<AnyElement> {
     )
 }
 
+/// The state of a split's session: "1 needs you" when a part does and it
+/// does not itself.
+fn lead_state(session: &Row) -> AnyElement {
+    let needs = session.parts.iter().filter(|s| **s == PartState::NeedsUser);
+    let needs = needs.count();
+    if needs == 0 || session.pending > 0 {
+        return state(session);
+    }
+    let text = format!("{needs} need{} you", if needs == 1 { "s" } else { "" });
+    div()
+        .id(row_id("split-needs", &session.info.id))
+        .aria_label(text.clone())
+        .flex_shrink_0()
+        .text_size(theme::text(theme::TEXT_SM))
+        .text_color(color(theme::WARNING))
+        .child(text)
+        .test_support()
+        .into_any_element()
+}
+
 fn state(session: &Row) -> AnyElement {
     let text = |label: String, token: u32| {
         div()
@@ -997,6 +1196,33 @@ fn state(session: &Row) -> AnyElement {
             .child(label)
             .into_any_element()
     };
+    if let Some((_, part, time)) = &session.part {
+        let (label, token) = match part {
+            PartState::Done => (format!("Done \u{b7} {time}"), theme::SUCCESS),
+            PartState::NeedsUser => ("needs you".into(), theme::WARNING),
+            PartState::Stopped => ("Stopped".into(), theme::MUTED),
+            PartState::Failed(_) | PartState::NotStarted(_) => ("Failed".into(), theme::DANGER),
+            _ => {
+                let time = session.running_since.map(elapsed).unwrap_or_default();
+                return div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(size(theme::SPACE_5))
+                    .text_size(theme::text(theme::TEXT_SM))
+                    .text_color(color(theme::MUTED))
+                    .child(crate::split_view::state_icon(part))
+                    .child(time)
+                    .into_any_element();
+            }
+        };
+        return div()
+            .id(row_id("split-state", &session.info.id))
+            .aria_label(label.clone())
+            .child(text(label, token))
+            .test_support()
+            .into_any_element();
+    }
     if session.pending > 0 {
         let (prefix, label, token) = if session.asks {
             ("session-answer", "Answer", theme::PRIMARY)
@@ -1223,8 +1449,16 @@ fn done_row(
 }
 
 /// "Agent · branch · +added −removed", the branch after a worktree icon, or
-/// "Agent · in your working copy".
-fn detail(session: &Row, mono: &gpui_kit::SharedString) -> Div {
+/// "Agent · in your working copy". "Agent · 3 parts" for the session of a
+/// split (`090`), "Setting up the worktree · step 2 of 3" for its part.
+fn detail(session: &Row, split_folded: Option<bool>, mono: &gpui_kit::SharedString) -> Div {
+    if let Some((_, state @ PartState::SettingUp { .. }, _)) = &session.part {
+        return div()
+            .truncate()
+            .text_size(theme::text(theme::TEXT_SM))
+            .text_color(color(theme::MUTED))
+            .child(state.word());
+    }
     let mut row = div()
         .flex()
         .items_center()
@@ -1248,11 +1482,23 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> Div {
                     .text_size(theme::code(theme::TEXT_SM))
                     .child(branch.clone()),
             ),
+        SessionWorkdir::Project(_) if split_folded.is_some() => row,
         SessionWorkdir::Project(_) if session.info.run_mode == RunMode::Terminal => {
             row.child("in a terminal")
         }
         SessionWorkdir::Project(_) => row.child("in your working copy"),
     };
+    if let Some(folded) = split_folded {
+        if session.info.workdir.branch().is_some() {
+            row = row.child("\u{b7}");
+        }
+        row = row.child(format!("{} parts", session.parts.len()));
+        let done = session.parts.iter().filter(|s| **s == PartState::Done);
+        let done = done.count();
+        if folded && done > 0 {
+            row = row.child(format!("\u{b7} {done} done"));
+        }
+    }
     if session.subagents > 0 {
         row = row
             .child("\u{b7}")
@@ -1292,6 +1538,7 @@ fn detail(session: &Row, mono: &gpui_kit::SharedString) -> Div {
 /// it stay in place (`037`): what applies to the session's state.
 pub(crate) fn row_menu(
     session: &SessionInfo,
+    parts: &[crate::session_menu::Item],
     at: gpui_kit::Point<gpui_kit::Pixels>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -1322,6 +1569,9 @@ pub(crate) fn row_menu(
             "Remove worktree",
             MenuAction::RemoveWorktree,
         ));
+    }
+    for item in parts {
+        items.push((item.id(), item.label(), MenuAction::Parts(*item)));
     }
     if !state.is_live_turn() {
         items.push(("menu-close", "Close session", MenuAction::Close));
@@ -1393,6 +1643,8 @@ pub enum MenuAction {
     End,
     Reconnect,
     RemoveWorktree,
+    /// Of the parts of its split (`090`).
+    Parts(crate::session_menu::Item),
     Close,
     Delete,
 }

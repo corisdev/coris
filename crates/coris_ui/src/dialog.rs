@@ -2778,6 +2778,102 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
     );
 }
 
+/// A part in the dialog of "Archive Parts…" (`090`).
+pub struct ArchivePart {
+    /// "Refund endpoint: worktree and branch".
+    pub label: SharedString,
+    pub note: SharedString,
+    /// There is something to remove.
+    pub can: bool,
+    /// Ticked at first: nothing would be lost.
+    pub ticked: bool,
+}
+
+pub type ArchivePartsAction = Rc<dyn Fn(Vec<bool>, &mut Window, &mut App)>;
+
+/// "Archive the 3 parts?": one tick for what goes with each.
+pub fn archive_parts(
+    parts: Vec<ArchivePart>,
+    on_archive: ArchivePartsAction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let ticks: Vec<Rc<Cell<bool>>> = (parts.iter())
+        .map(|p| Rc::new(Cell::new(p.can && p.ticked)))
+        .collect();
+    let [cancel_focus, confirm_focus] = handles(cx);
+    let (title, confirm) = match parts.len() {
+        1 => ("Archive the part?".to_owned(), "Archive 1 Part".to_owned()),
+        n => (
+            format!("Archive the {n} parts?"),
+            format!("Archive {n} Parts"),
+        ),
+    };
+    open(
+        &confirm_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, _| {
+            let choice: Vec<bool> = ticks.iter().map(|t| t.get()).collect();
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_10))
+                .child("Their transcripts stay under Done. Tick what to remove as well.");
+            for (i, (part, flag)) in parts.iter().zip(&ticks).enumerate() {
+                let id = ElementId::Name(format!("dialog-part-{}", i + 1).into());
+                let note = div()
+                    .id(ElementId::Name(
+                        format!("dialog-part-note-{}", i + 1).into(),
+                    ))
+                    .aria_label(part.note.clone())
+                    .child(part.note.clone())
+                    .test_support()
+                    .into_any_element();
+                body = body.child(match part.can {
+                    true => tick(id, part.label.clone(), note, flag),
+                    false => div()
+                        .id(id)
+                        .child(part.label.clone())
+                        .child(note)
+                        .into_any_element(),
+                });
+            }
+            let (click, enter) = (on_archive.clone(), on_archive.clone());
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", confirm.clone().into(), theme::PRIMARY).on_click({
+                        let choice = choice.clone();
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            click(choice.clone(), window, cx);
+                        }
+                    }),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH_WIDE,
+                    level: Level::Confirm,
+                    title: title.clone().into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            .on_ok(move |_, window, cx| {
+                close(window, cx);
+                enter(choice.clone(), window, cx);
+                false
+            })
+        },
+    );
+}
+
 /// "payments.rs +38 · orders.rs +13 · refund.rs new".
 fn file_list(files: &[RestoreFile], tint: u32, mono: &SharedString) -> AnyElement {
     div()

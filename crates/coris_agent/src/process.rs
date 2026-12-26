@@ -71,6 +71,8 @@ pub struct TrafficLog {
     tasks: Arc<Mutex<HashSet<String>>>,
     /// The requests to Coris's own server not answered yet.
     own: Arc<Mutex<HashSet<String>>>,
+    /// The prompts of parts of a split (`090` FR-018).
+    prompts: Arc<Mutex<HashSet<String>>>,
 }
 
 impl TrafficLog {
@@ -81,7 +83,14 @@ impl TrafficLog {
             secrets: Arc::new(secrets),
             tasks: Arc::default(),
             own: Arc::default(),
+            prompts: Arc::default(),
         }
+    }
+
+    /// Logs this text by its length wherever it stands by itself.
+    pub fn hide_prompt(&self, text: &str) {
+        let mut prompts = self.prompts.lock().expect("traffic log lock");
+        prompts.insert(text.to_owned());
     }
 
     pub fn push(&self, direction: &str, line: &str) {
@@ -94,6 +103,7 @@ impl TrafficLog {
             let mut own = self.own.lock().expect("traffic log lock");
             without_sessions(direction, line, &mut own)
         };
+        let line = without_prompts(line, &self.prompts.lock().expect("traffic log lock"));
         let line = format!("{direction} {}", redact(&line, &self.secrets));
         let mut lines = self.lines.lock().expect("traffic log lock");
         // A task is listed only after its call was logged.
@@ -311,6 +321,27 @@ fn hide_sessions(json: &mut Value) {
                 }
             }
         }
+        _ => {}
+    }
+}
+
+/// `line` without the prompts an agent wrote for other sessions (`090`).
+fn without_prompts<'a>(line: Cow<'a, str>, prompts: &HashSet<String>) -> Cow<'a, str> {
+    if prompts.is_empty() {
+        return line;
+    }
+    let Ok(mut json) = serde_json::from_str::<Value>(&line) else {
+        return line;
+    };
+    hide_prompts(&mut json, prompts);
+    Cow::Owned(json.to_string())
+}
+
+fn hide_prompts(json: &mut Value, prompts: &HashSet<String>) {
+    match json {
+        Value::String(text) if prompts.contains(text) => hide(json),
+        Value::Array(list) => list.iter_mut().for_each(|v| hide_prompts(v, prompts)),
+        Value::Object(map) => map.values_mut().for_each(|v| hide_prompts(v, prompts)),
         _ => {}
     }
 }
@@ -800,6 +831,28 @@ mod tests {
         // The next answer with that id is another request's.
         let other = push("→", json!({ "id": 1, "result": { "text": "stays" } }));
         assert!(other.contains("stays"));
+    }
+
+    /// `090` FR-018: the prompt of a part, as it goes out and comes back.
+    #[test]
+    fn the_prompt_of_a_part_is_logged_by_its_length() {
+        let log = TrafficLog::new(vec![]);
+        let prompt = "deploy\n\"hunter2\"";
+        log.hide_prompt(prompt);
+        let text = json!({ "type": "text", "text": prompt });
+        let update = json!({ "sessionUpdate": "user_message_chunk", "content": text });
+        for line in [
+            json!({ "id": 2, "method": "session/prompt", "params": { "prompt": [text] } }),
+            json!({ "method": "session/update", "params": { "update": update } }),
+        ] {
+            log.push("→", &line.to_string());
+        }
+        for line in log.lines() {
+            assert!(
+                line.contains(" bytes›") && !line.contains("hunter2"),
+                "{line}"
+            );
+        }
     }
 
     #[test]

@@ -35,7 +35,7 @@ coris ──► coris_ui ──► (core crates, as panels are built)
 | `coris_lsp` | Language server processes, keyed by `(project root, server)`: the plan of each folder from its settings and trust, the stdio JSON-RPC client, documents synced in UTF-16, diagnostics and beside them the problems tasks reported (`076`), the rows of PROBLEMS (`problem_list`), requests (hover, definition, references, completion, symbols, rename, formatting, parameter hints), a server's quick fixes (`actions`), its changes to files in Coris's own terms (`change`), the text and places of a completion (`snippet`) and a call's signatures (`signature`, `075`), the tree of a function's callers (`calls`, `078`), the server catalogue and its packages (`defs`), finding, installing and updating them (`install` with `github`, `npm`, `node` and `go`), the shared installer (`installer`), the install offer rules (`offer`, `053`), and the fake server its tests run (`testing`, `019`). | no |
 | `coris_git` | Status, diff, stage, commit, branches, commit-graph layout, the merge editor's model (`merge`), cloning a repository (`clone`), one file's history following renames and its text at a commit (`history`, `034`), session checkpoints of the working copy (`checkpoint`, `064`), worktrees attached to an existing branch, removed with their changes, and their changed files counted, and when a branch was merged (`065`); the rows of a text changed since a commit (`changed_rows`, `068`). | no |
 | `coris_terminal` | PTY and terminal emulation; the links in the output (`links`), searching the screen and history (`find`), which terminals are shown together (`groups`) and typing a command at a shell's prompt (`071`); a screen without a program, for the output of background tasks (`Terminal::output`, `073`); a copy of a program's output for whoever reads it beside the screen (`tap`, `076`). | no |
-| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), background tasks with their output and what a question names of them (`tasks`, `073`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`), the agent's plans: which choice is the most careful, their parts, what changed between two and the comments on them (`plan`, `069`). | no |
+| `coris_agent` | Agent registry, one ACP process per agent, transcripts, permission decisions (`permissions`), the review store (and one file's edits per turn, for the Timeline), following the agent (`follow`, `030`), line comments on diffs (`comments`, `030`), saved sessions and which of their parts a save holds (`saved`, `070`), background tasks with their output and what a question names of them (`tasks`, `073`), worktree naming, when a session deserves a system notification and which worktrees the merged-worktree sweep checks, the built-in agents' install guides (`guides/*.md`), the versions of the built-in agents' adapters: installed, offered and deleted (`adapters`, `061`), the attempts of one task and what Compare shows of each (`attempts`, `066`), the parts of a split: who may propose one, its limits, the state of each part and when its results go (`split`, `090`), commit message and pull request drafts: the prompts, the reply cleanup and the state of a draft (`drafts`, `031`), the agent's plans: which choice is the most careful, their parts, what changed between two and the comments on them (`plan`, `069`). | no |
 
 ## Dependencies
 
@@ -336,8 +336,8 @@ which the Git Graph reads from the folder that holds the repository.
 `git.pull_request.*` (provider, source, destination, destination branch;
 `031`) is written only at a repository folder's scope, and
 `chat.draft_agent` (the agent for drafts) is user only.
-Settings › Permissions (`015`) writes `permissions` (mode, six actions, four
-between sessions (`089`), command rules) at the same scopes, but it does not merge like other keys:
+Settings › Permissions (`015`) writes `permissions` (mode, six actions, five
+between sessions (`089`, `090`), command rules) at the same scopes, but it does not merge like other keys:
 `coris_settings::SettingsStore::layer_value` hands each layer's raw value to
 `coris_agent::permissions`, where rules from every layer add up, and the
 workspace layer and an untrusted folder's layer can only make values stricter.
@@ -803,6 +803,21 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   own messages between sessions would go around all this and are switched off
   in every session request. "Send to Session…" (`send_to_session`) needs none
   of it: it puts a quote with its source into another message box.
+- **Splitting work** (`090`). `split_work` is one more tool of that server: an
+  agent proposes 2 to 4 parts and starts nothing. `between::tools` checks what
+  the agent wrote; `split::Draft` is the card with the user's edits, made once
+  git was read (`agent_sessions::split`); its button gives the
+  `split::Split`, which is saved in the lead's head, and one new session for
+  each part (`SessionInfo.part`), in its own worktree from the commit the card
+  named. The setup of `065` is approved once for all. The state of a part is
+  never stored: `Split::state` works it out from its session, so a restart
+  finds what is true. When no part works, waits or has yet to start,
+  `Split::due` says once that the results go: the last answer of each part and
+  its changes since that commit, measured off the UI thread, as one
+  `Entry::User` whose `results` mark it as Coris's, in the lead's chat or its
+  queue. "Stop All Parts" and a restart end that; then only the user sends
+  them. `split_view` draws the card, the line over the message box and both
+  messages; `sessions` puts the parts under their lead.
 - **Questions and forms** (`040`). Coris announces ACP form and url
   elicitation, so the Claude adapter sends AskUserQuestion as a form. The
   `acp/question.rs` module turns `elicitation/create` into a

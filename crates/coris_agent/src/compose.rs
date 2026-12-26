@@ -159,12 +159,34 @@ pub struct OutgoingMessage {
     /// "Fix failing checks" sent it, not the user (`074`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixing: Option<crate::pull_request::FixOf>,
+    /// The session whose agent wrote this prompt of a part, which the user
+    /// started as it stands (`090`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_by: Option<Box<crate::between::Peer>>,
+    /// What the parts of a split did, from Coris (`090`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<Box<crate::split::Results>>,
 }
 
 impl OutgoingMessage {
     /// The user wrote it or sent it.
     pub fn is_users(&self) -> bool {
-        self.from.is_none() && self.fixing.is_none()
+        self.from.is_none() && self.fixing.is_none() && self.results.is_none()
+    }
+
+    /// How a message of Coris itself is named, that no session wrote.
+    pub fn of_coris(&self) -> Option<String> {
+        let results = self.results.as_ref().map(|r| r.title());
+        results.or_else(|| self.fixing.as_ref().map(|f| f.text()))
+    }
+
+    /// The results of a split, for the session that proposed it.
+    pub fn of_results(results: crate::split::Results) -> Self {
+        OutgoingMessage {
+            text: results.text(),
+            results: Some(Box::new(results)),
+            ..Default::default()
+        }
     }
 }
 
@@ -606,6 +628,8 @@ pub fn freeze(draft: &Draft) -> OutgoingMessage {
     OutgoingMessage {
         from: None,
         fixing: None,
+        proposed_by: None,
+        results: None,
         text: draft.text.clone(),
         quotes: draft.quotes.clone(),
         attachments: draft.attachments.clone(),
@@ -672,6 +696,10 @@ fn block_quote(text: &str) -> String {
 pub fn prompt_text(msg: &OutgoingMessage) -> String {
     if let Some(from) = &msg.from {
         return format!("{}\n\n{}", crate::between::source_line(from), msg.text);
+    }
+    // Word for word what the user approved, and what Coris measured (`090`).
+    if msg.proposed_by.is_some() || msg.results.is_some() {
+        return msg.text.clone();
     }
     let mut blocks: Vec<String> = msg.quotes.iter().map(|q| block_quote(&q.text)).collect();
     if !msg.text.trim().is_empty() {

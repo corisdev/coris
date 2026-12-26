@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::between::{SessionStep, StepState, Why};
+use crate::between::{SessionCall, SessionStep, StepState, Why};
 use crate::compose::{OutgoingMessage, prompt_text};
 use crate::findings::{CodeReview, Report, ReviewEnd, review_command};
 use crate::mcp::McpCall;
@@ -332,6 +332,13 @@ impl Entry {
     pub(crate) fn to_saved(&self) -> Entry {
         let mut entry = self.clone();
         entry.cancel();
+        // The agent waited for the user, and then there was no Coris (`090`).
+        if let (Entry::Session(step), Entry::Session(was)) = (&mut entry, self)
+            && was.waits()
+            && matches!(step.call, SessionCall::Split(_))
+        {
+            step.state = StepState::NotDone(Why::Closed);
+        }
         // A message not yet taken by the agent did not go out.
         if let Entry::User { state, .. } = &mut entry
             && *state == SendState::Sending

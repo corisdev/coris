@@ -21,7 +21,7 @@ use crate::git_panel::tests::{click, label, present, with};
 use crate::menus::tests::dispatch;
 
 /// The sender's agent and the other session's: each has its own script.
-const TWO: &str = r#""agents": {
+pub(super) const TWO: &str = r#""agents": {
     "fake": { "name": "Fake", "acp": { "program": "/bin/sh" }, "cli": { "program": "/bin/sh" } },
     "other": { "name": "Other", "acp": { "program": "/bin/sh" }, "cli": { "program": "/bin/sh" } } }"#;
 
@@ -37,7 +37,7 @@ struct Two {
     other: Script,
 }
 
-fn start_as(
+pub(super) fn start_as(
     cx: &mut TestAppContext,
     o: &Opened,
     agent: &str,
@@ -117,7 +117,7 @@ fn message(id: &str, to: &str, text: &str) -> Vec<Step> {
     Step::own_tool(id, "send_message", arguments, None)
 }
 
-fn told(script: &Script) -> Vec<String> {
+pub(super) fn told(script: &Script) -> Vec<String> {
     let calls = script.calls();
     calls
         .iter()
@@ -144,11 +144,11 @@ fn text(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> String {
     })
 }
 
-fn step_ix(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> usize {
+pub(super) fn step_ix(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> usize {
     index_of(cx, o, id, |e| matches!(e, Entry::Session(_)))
 }
 
-fn step_state(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> StepState {
+pub(super) fn step_state(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> StepState {
     let all = entries(cx, o, id);
     let step = all.iter().rev().find_map(|e| match e {
         Entry::Session(step) => Some(step.state.clone()),
@@ -157,27 +157,27 @@ fn step_state(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> StepState 
     step.expect("a step")
 }
 
-fn waits(cx: &mut TestAppContext, o: &Opened, what: &str) {
+pub(super) fn waits(cx: &mut TestAppContext, o: &Opened, what: &str) {
     wait_until(cx, what, |cx| present(cx, o.window, what));
 }
 
 /// After this Enter counts on a card that came up.
-fn a_moment(cx: &mut TestAppContext) {
+pub(super) fn a_moment(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(600));
     cx.run_until_parked();
 }
 
-fn press(cx: &mut TestAppContext, o: &Opened, key: &str) {
+pub(super) fn press(cx: &mut TestAppContext, o: &Opened, key: &str) {
     let key = key.to_owned();
     with(cx, o.window, |w, cx| w.press(&key, cx));
     cx.run_until_parked();
 }
 
-fn show(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
+pub(super) fn show(cx: &mut TestAppContext, o: &Opened, id: &SessionId) {
     click(cx, o.window, &format!("session-{}", id.0));
 }
 
-fn turns(script: &Script) -> usize {
+pub(super) fn turns(script: &Script) -> usize {
     let calls = script.calls();
     calls
         .iter()

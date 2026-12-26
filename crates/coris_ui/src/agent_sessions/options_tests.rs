@@ -248,6 +248,7 @@ fn a_first_message_comes_back_with_its_attachments(cx: &mut TestAppContext) {
         setup: None,
         attempt: None,
         folders: Vec::new(),
+        part: None,
         choices: vec![coris_agent::Choice {
             option: "effort".into(),
             value: "high".into(),

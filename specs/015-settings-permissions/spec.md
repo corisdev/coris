@@ -137,12 +137,12 @@ The saved mode, actions, rules and trust decide what each agent session may do, 
 - **FR-014**: Workspace and folder layers MUST only tighten the mode, actions and rules, except the layer of a trusted folder; looser values from other layers MUST be ignored, and the page MUST disable them at those scopes with a tooltip.
 
 - **FR-015**: A folder the user added to a session (`085` User Story 4) MUST count as the workspace for that session's actions, not as outside of it; the settings of that folder MUST only tighten the session's.
-- **FR-016**: Four actions about other sessions (`089`: list and read, send messages, rename, archive) MUST stand in a section of their own, each at Ask by default. Sending messages and archiving MUST NOT be allowed by any layer or mode; their row has no Allow, and `allow` in a file reads as Ask and is listed as a problem. Listing, reading and renaming follow Allow and mode Auto as the other actions do.
+- **FR-016**: Five actions about other sessions (`089`: list and read, send messages, rename, archive; `090`: split work into sessions) MUST stand in a section of their own, each at Ask by default. Sending messages, archiving and splitting work MUST NOT be allowed by any layer or mode; their row has no Allow, and `allow` in a file reads as Ask and is listed as a problem. Listing, reading and renaming follow Allow and mode Auto as the other actions do.
 
 ### Key Entities
 
 - **Permission mode**: Ask, Accept edits or Auto; the default for new sessions, per scope.
-- **Action setting**: one of six actions (read, edit, run command, network, outside workspace, git push) or of the four about other sessions (`089`), each Allow, Ask or Deny, per scope.
+- **Action setting**: one of six actions (read, edit, run command, network, outside workspace, git push) or of the five about other sessions (`089`, `090`), each Allow, Ask or Deny, per scope.
 - **Command rule**: kind (Allow or Deny), pattern, scope (User or a folder).
 - **Folder trust**: Trusted or Restricted, per folder, held outside the folder.
 
