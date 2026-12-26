@@ -531,6 +531,12 @@ mod tests {
     fn redaction_hides_long_base64() {
         let token = "QWxhZGRpbjpvcGVuIHNlc2FtZQ9aZXJvU2VjcmV0VG9rZW5Gb3JUZXN0cw==";
         assert!(redact(&format!("t={token}"), &[]).starts_with("t=‹redacted›"));
+        // The pictures of a tool too (`088` FR-009).
+        let png = crate::testing::png(30, 20);
+        assert_eq!(
+            redact(&format!(r#"{{"data":"{png}"}}"#), &[]).trim_end_matches('='),
+            r#"{"data":"‹redacted›"}"#
+        );
     }
 
     #[test]

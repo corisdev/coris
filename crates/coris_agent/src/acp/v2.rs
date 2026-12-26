@@ -395,6 +395,7 @@ impl Conn {
             list_sessions: true,
             // A prompt during a turn joins it.
             steering: true,
+            mcp_stdio: (session.mcp.as_ref()).is_some_and(|m| m.stdio.is_some()),
             mcp_http: session.mcp.is_some_and(|m| m.http.is_some()),
             // This version has no such transport (`051`).
             mcp_sse: false,
@@ -1468,6 +1469,7 @@ fn tool_fields(t: ToolCallUpdate) -> (ToolCallFields, Option<String>) {
     let mut fields = v1s::ToolCallUpdateFields::new()
         .title(t.title.take())
         .raw_input(t.raw_input.take())
+        .raw_output(t.raw_output.take())
         .name(t.name.take());
     if let Some(kind) = t.kind.take() {
         fields = fields.kind(same(&kind).unwrap_or(v1s::ToolKind::Other));
@@ -1491,21 +1493,25 @@ fn tool_fields(t: ToolCallUpdate) -> (ToolCallFields, Option<String>) {
     });
     let mut terminal = None;
     if let Some(content) = cleared(t.content, Vec::new) {
-        let (mut output, mut diffs) = (Vec::new(), Vec::new());
+        let (mut returned, mut diffs) = (v1::Returned::default(), Vec::new());
         for part in content {
             match part {
-                ToolCallContent::Content(c) => output.push(text_or_placeholder(&c.content)),
+                ToolCallContent::Content(c) => match same(&c.content) {
+                    Some(block) => returned.add(block),
+                    None => returned.output.push("[content]".into()),
+                },
                 ToolCallContent::Diff(d) => diffs.extend(proposed(*d)),
                 ToolCallContent::Terminal(t) => terminal = Some(t.terminal_id.0.to_string()),
                 _ => {}
             }
         }
         // This version ends each text but the last with a blank line.
-        let last = output.len().saturating_sub(1);
-        for text in &mut output[..last] {
+        let last = returned.output.len().saturating_sub(1);
+        for text in &mut returned.output[..last] {
             text.truncate(text.trim_end_matches('\n').len());
         }
-        fields.output = Some(output);
+        fields.output = Some(returned.output);
+        fields.pictures = Some(returned.pictures);
         fields.diffs = Some(diffs);
     }
     (fields, terminal)
@@ -1598,4 +1604,4 @@ fn permission(r: RequestPermissionRequest) -> (ToolCallFields, PermissionKind, O
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

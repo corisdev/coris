@@ -79,6 +79,14 @@ pub(crate) struct McpRow {
     pub status: Status,
 }
 
+/// A browser there is already (`088` US2.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    pub key: String,
+    /// "Installed as “browser” · User".
+    pub line: String,
+}
+
 /// A place Add server can save to (US3.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpPlace {
@@ -203,10 +211,49 @@ impl Shell {
         ])
     }
 
-    fn mcp_trusted(&self, server: &Server) -> bool {
+    pub(crate) fn mcp_trusted(&self, server: &Server) -> bool {
         self.state
             .is_mcp_trusted(&trust_key(server))
             .unwrap_or(false)
+    }
+
+    /// Whether the user has `server` as the browser of agents (`088` FR-004).
+    pub(crate) fn is_browser(&self, server: &Server) -> bool {
+        self.state.is_browser(&trust_key(server)).unwrap_or(false)
+    }
+
+    /// The server Add server's Browser entry shows in place of adding a
+    /// second one (`088` US2.3).
+    fn installed_browser(&self, servers: impl IntoIterator<Item = Server>) -> Option<Installed> {
+        let server = servers.into_iter().find(|s| self.is_browser(s))?;
+        Some(Installed {
+            key: trust_key(&server),
+            line: format!(
+                "Installed as \u{201c}{}\u{201d} \u{b7} {}",
+                server.entry.name,
+                server.level.label()
+            ),
+        })
+    }
+
+    /// The browser of any level, for Settings.
+    pub(crate) fn browser_anywhere(&self) -> Option<Installed> {
+        self.installed_browser(self.mcp_rows().into_iter().map(|r| r.server))
+    }
+
+    /// The browser of the sessions in `folder`.
+    pub(crate) fn browser_in(&self, folder: &Path) -> Option<Installed> {
+        self.installed_browser(self.mcp_servers_for(folder))
+    }
+
+    /// Settings › MCP servers with the server `key` selected.
+    pub(crate) fn show_mcp_server(&mut self, key: String, cx: &mut Context<Self>) {
+        self.settings_tab = true;
+        self.settings_section = SettingsSection::McpServers;
+        self.mcp_page.selected = Some(key);
+        self.mcp_page.output = false;
+        self.probe_unlisted_mcp(cx);
+        self.select_center(crate::CenterTab::Settings, cx);
     }
 
     /// The page's rows: the User and Workspace servers, then each folder's
@@ -275,11 +322,17 @@ impl Shell {
                 (p.root.clone(), known)
             })
             .collect();
+        let browsers = known
+            .keys()
+            .filter_map(|root| Some((root.clone(), self.browser_in(root)?)))
+            .collect();
         let places = self.mcp_places();
         self.agents.update(cx, |agents, _| {
+            agents.mcp_browsers = browsers;
             agents.set_mcp_launches(launches);
             agents.set_mcp_known(known, places);
         });
+        self.look_again_for_browsers(cx);
         // A changed entry is a new server to list (FR-006).
         if self.settings_tab && self.settings_section == SettingsSection::McpServers {
             self.probe_unlisted_mcp(cx);
@@ -434,16 +487,23 @@ impl Shell {
     }
 
     /// Trust… on a row: the dialog, then trust and start (US4).
-    fn trust_mcp_row(&mut self, row: &McpRow, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn review_mcp(
+        &mut self,
+        server: &Server,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let shell = cx.entity().downgrade();
         let config = shell.clone();
-        let (server, file) = (row.server.clone(), row.server.file.clone());
+        let (server, file) = (server.clone(), server.file.clone());
+        let browser = self.is_browser(&server);
         crate::dialog::trust_mcp(
             crate::dialog::TrustMcp {
                 name: server.entry.name.clone().into(),
                 target: server.entry.target().into(),
                 remote: server.entry.url.is_some(),
                 saved_to: self.mcp_file_label(&server.level, file.as_deref()).into(),
+                caution: mcp::browser::caution(&server.entry, browser),
                 on_trust: std::rc::Rc::new(move |_, cx| {
                     shell
                         .update(cx, |this, cx| this.trust_and_start(server.clone(), cx))
@@ -460,6 +520,13 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// The user said that `server` gives agents a browser (`088` FR-004).
+    pub(crate) fn keep_as_browser(&mut self, server: &Server, cx: &mut Context<Self>) {
+        if let Err(e) = self.state.mark_browser(&trust_key(server)) {
+            self.error_toast(format!("Could not save the browser: {e}"), cx);
+        }
     }
 
     fn trust_and_start(&mut self, server: Server, cx: &mut Context<Self>) {
@@ -571,6 +638,7 @@ impl Shell {
         &mut self,
         entry: ServerEntry,
         place: McpPlace,
+        browser: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -585,6 +653,7 @@ impl Shell {
                 target: entry.target().into(),
                 remote: entry.url.is_some(),
                 saved_to: saved_to.clone().into(),
+                caution: mcp::browser::caution(&entry, browser),
                 on_trust: std::rc::Rc::new(move |window, cx| {
                     let (server, saved_to) = (server.clone(), saved_to.clone());
                     shell
@@ -595,7 +664,7 @@ impl Shell {
                             this.settings_tab = true;
                             this.settings_section = SettingsSection::McpServers;
                             this.select_center(crate::CenterTab::Settings, cx);
-                            this.save_trusted_mcp(server, window, cx);
+                            this.save_trusted_mcp(server, browser, window, cx);
                         })
                         .ok();
                 }),
@@ -613,10 +682,12 @@ impl Shell {
     }
 
     /// Writes a new server to the file of its level and trusts it, on the
-    /// user's consent (`051` US3.6, `052` US1b).
+    /// user's consent (`051` US3.6, `052` US1b); one added as a browser is
+    /// kept as one (`088` FR-004).
     pub(crate) fn save_trusted_mcp(
         &mut self,
         server: Server,
+        browser: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -630,7 +701,11 @@ impl Shell {
             .mcp_rows()
             .into_iter()
             .find(|r| r.server.level == level && r.server.entry.name == server.entry.name);
-        self.trust_and_start(written.map_or(server, |r| r.server), cx);
+        let server = written.map_or(server, |r| r.server);
+        if browser {
+            self.keep_as_browser(&server, cx);
+        }
+        self.trust_and_start(server, cx);
     }
 
     /// The page (US1, US2, US6).
@@ -900,7 +975,7 @@ impl Shell {
                             this.mcp_page.output = true;
                             cx.notify();
                         } else {
-                            this.trust_mcp_row(&r1, window, cx);
+                            this.review_mcp(&r1.server, window, cx);
                         }
                     }))
                     .test_support()
@@ -991,7 +1066,7 @@ impl Shell {
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, window, cx| match main {
                             "Stop" => this.set_mcp_enabled(&r_main, false, window, cx),
-                            "Trust\u{2026}" => this.trust_mcp_row(&r_main, window, cx),
+                            "Trust\u{2026}" => this.review_mcp(&r_main.server, window, cx),
                             _ if r_main.status == Status::Off => {
                                 this.set_mcp_enabled(&r_main, true, window, cx)
                             }
@@ -1745,10 +1820,11 @@ pub(crate) mod tests {
             "Choose the type of MCP server to add"
         );
         assert_eq!(label(cx, o.window, "mcp-add-step"), "Step 1 of 4");
-        assert_eq!(label(cx, o.window, "mcp-add-choice-0"), "Command (stdio)");
+        assert_eq!(label(cx, o.window, "mcp-add-choice-0"), "Browser");
+        assert_eq!(label(cx, o.window, "mcp-add-choice-1"), "Command (stdio)");
         type_add(cx, &o, "npm");
-        assert!(!present(cx, o.window, "mcp-add-choice-0"));
-        assert_eq!(label(cx, o.window, "mcp-add-choice-2"), "npm package");
+        assert!(!present(cx, o.window, "mcp-add-choice-1"));
+        assert_eq!(label(cx, o.window, "mcp-add-choice-3"), "npm package");
         press(cx, &o, "enter");
 
         assert_eq!(
@@ -1805,6 +1881,57 @@ pub(crate) mod tests {
         assert!(label(cx, o.window, "mcp-saved").starts_with("Saved to "));
         assert_eq!(label(cx, o.window, "mcp-detail-status"), "Running");
         assert_eq!(probed.lock().unwrap().as_slice(), ["files-mcp"]);
+    }
+
+    /// `088` US2.2 to 2.5, in Settings.
+    #[gpui_kit::test]
+    fn the_browser_entry_is_filled_in_trusted_with_care_and_added_once(cx: &mut TestAppContext) {
+        let o = open_two(cx, "{}", json!({}), "");
+        fake(&o, cx, false);
+        open_page(cx, &o);
+        let steps = |cx: &mut TestAppContext, command: &str| {
+            click(cx, o.window, "mcp-add");
+            assert_eq!(label(cx, o.window, "mcp-add-choice-0"), "Browser");
+            click(cx, o.window, "mcp-add-choice-0");
+            let palette = cx.update(|cx| o.shell.read(cx).palette.clone().unwrap());
+            let typed = |cx: &mut TestAppContext| {
+                cx.update(|cx| palette.read(cx).query.read(cx).value().to_string())
+            };
+            assert_eq!(typed(cx), mcp::browser::COMMAND);
+            assert!(label(cx, o.window, "mcp-add-hint").starts_with("Opens its own window"));
+            type_add(cx, &o, command);
+            press(cx, &o, "enter");
+            assert_eq!(typed(cx), mcp::browser::NAME);
+            press(cx, &o, "enter");
+            click(cx, o.window, "mcp-add-choice-1");
+        };
+        steps(cx, "/bin/sh --extension");
+        assert!(label(cx, o.window, "dialog-mcp-caution").contains("the browser you use yourself"));
+        press(cx, &o, "escape");
+        assert!(!present(cx, o.window, "dialog-mcp-target"));
+        assert_eq!(read(&user_file(&o)), "{}");
+        assert!(o.shell.update(cx, |s, _| s.browser_anywhere().is_none()));
+
+        steps(cx, "/bin/sh --isolated");
+        assert_eq!(
+            label(cx, o.window, "dialog-mcp-caution"),
+            "The browser should not be signed in to your real accounts."
+        );
+        click(cx, o.window, "dialog-confirm");
+        cx.run_until_parked();
+        assert!(read(&user_file(&o)).contains("--isolated"));
+
+        // One is enough: the entry shows it.
+        click(cx, o.window, "mcp-add");
+        assert_eq!(
+            label(cx, o.window, "mcp-add-choice-0"),
+            "Browser, Installed as \u{201c}browser\u{201d} \u{b7} User"
+        );
+        click(cx, o.window, "mcp-add-choice-0");
+        assert!(cx.update(|cx| o.shell.read(cx).palette.is_none()));
+        assert!(present(cx, o.window, "mcp-page"));
+        let one = o.shell.update(cx, |s, _| s.mcp_rows().len());
+        assert_eq!(one, 1);
     }
 
     #[gpui_kit::test]

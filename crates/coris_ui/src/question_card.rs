@@ -70,7 +70,7 @@ fn dismiss(shell: &WeakEntity<Shell>, sid: &SessionId, window: &mut Window, cx: 
 }
 
 /// "hh:mm" of a Unix-millisecond time, in the local zone.
-fn clock(ms: u64) -> String {
+pub(crate) fn clock(ms: u64) -> String {
     jiff::Timestamp::from_millisecond(ms as i64)
         .map(|t| {
             t.to_zoned_datetime(jiff::tz::TimeZone::system())

@@ -35,7 +35,8 @@ use crate::conversation::{
     CompactionStatus, CursorAnchor, EntityRef, PermissionOptionKind, PlanItem, PlanStatus,
     ProposedDiff, Subagent, SubagentState, ToolKind, ToolStatus,
 };
-use crate::mcp::Launch;
+use crate::mcp::{Launch, McpCall};
+use crate::pictures::{self, ToolPicture};
 use crate::{
     Account, ConfigKind, ConfigValue, ModeChoice, QuotaMeter, SWITCH_OFF, SWITCH_ON, short_line,
 };
@@ -390,6 +391,7 @@ impl Conn {
             close: caps.session_capabilities.close.is_some(),
             delete: caps.session_capabilities.delete.is_some(),
             steering,
+            mcp_stdio: true,
             mcp_http: caps.mcp_capabilities.http,
             mcp_sse: caps.mcp_capabilities.sse,
             load_session: caps.load_session,
@@ -984,6 +986,61 @@ pub(super) fn content_block(part: PromptPart) -> ContentBlock {
     }
 }
 
+/// What a tool returned, in its order: the text of each block and the
+/// pictures (`088` contracts/wire.md).
+#[derive(Default)]
+pub(super) struct Returned {
+    pub output: Vec<String>,
+    pub pictures: Vec<ToolPicture>,
+}
+
+impl Returned {
+    pub fn add(&mut self, block: ContentBlock) {
+        match block {
+            ContentBlock::Image(image) if !image.data.is_empty() => {
+                self.picture(&image.mime_type, &image.data)
+            }
+            ContentBlock::Image(image) => self.output.push(match image.uri {
+                Some(uri) => format!("[image: {uri}]"),
+                None => "[image]".into(),
+            }),
+            block => {
+                let fallback = placeholder(&block);
+                self.output.push(text_of(block).unwrap_or(fallback));
+            }
+        }
+    }
+
+    fn picture(&mut self, mime: &str, data: &str) {
+        let at = crate::now_millis();
+        self.pictures
+            .push(if self.pictures.len() < pictures::MAX_IN_CALL {
+                ToolPicture::read(mime, data, at)
+            } else {
+                ToolPicture::passed_over(mime, data, at)
+            });
+    }
+
+    /// From the `rawOutput` of an MCP call of Codex, which sends no content
+    /// (`088` R1): `{result: {content}, error}`.
+    fn from_raw(raw: &serde_json::Value) -> Option<Self> {
+        let mut out = Returned::default();
+        if let Some(error) = raw.get("error").and_then(|e| e.get("message")?.as_str()) {
+            out.output.push(error.to_owned());
+            return Some(out);
+        }
+        for block in raw.get("result")?.get("content")?.as_array()? {
+            let text = |key: &str| block.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+            match text("type") {
+                "text" => out.output.push(text("text").to_owned()),
+                "image" => out.picture(text("mimeType"), text("data")),
+                _ => {}
+            }
+        }
+        Some(out)
+    }
+}
+
 fn text_of(block: ContentBlock) -> Option<String> {
     match block {
         ContentBlock::Text(t) => Some(t.text),
@@ -1053,6 +1110,7 @@ pub(super) fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
                     .content(t.content)
                     .locations(t.locations)
                     .raw_input(t.raw_input)
+                    .raw_output(t.raw_output)
                     .name(t.name),
                 t.meta.as_ref(),
             );
@@ -1304,16 +1362,13 @@ pub(super) fn tool_fields(
             ..Subagent::default()
         }
     });
-    let (output, diffs) = match f.content {
+    let (returned, diffs) = match f.content {
         Some(content) => {
-            let mut output = Vec::new();
+            let mut returned = Returned::default();
             let mut diffs = Vec::new();
             for c in content {
                 match c {
-                    ToolCallContent::Content(c) => {
-                        let fallback = placeholder(&c.content);
-                        output.push(text_of(c.content).unwrap_or(fallback));
-                    }
+                    ToolCallContent::Content(c) => returned.add(c.content),
                     ToolCallContent::Diff(d) => diffs.push(ProposedDiff {
                         path: d.path,
                         old_text: d.old_text,
@@ -1322,10 +1377,16 @@ pub(super) fn tool_fields(
                     _ => {}
                 }
             }
-            (Some(output), Some(diffs))
+            (Some(returned), Some(diffs))
         }
-        None => (None, None),
+        None => (f.raw_output.as_ref().and_then(Returned::from_raw), None),
     };
+    let (output, pictures) = returned.map(|r| (r.output, r.pictures)).unzip();
+    let mcp = [f.name.as_deref(), tool_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(|name| McpCall::read(Some(name), None))
+        .or_else(|| McpCall::read(None, f.raw_input.as_ref()));
     let command = f
         .raw_input
         .as_ref()
@@ -1342,7 +1403,9 @@ pub(super) fn tool_fields(
         });
     ToolCallFields {
         id,
+        // Codex calls a server's tool a command.
         kind: f.kind.map(|k| match k {
+            AcpToolKind::Execute if mcp.is_some() => ToolKind::Other,
             AcpToolKind::Read => ToolKind::Read,
             AcpToolKind::Edit => ToolKind::Edit,
             AcpToolKind::Delete => ToolKind::Delete,
@@ -1368,7 +1431,10 @@ pub(super) fn tool_fields(
         locations: f.locations.map(|l| l.into_iter().map(|l| l.path).collect()),
         command,
         output,
+        pictures,
         diffs,
+        detail: f.raw_input.as_ref().and_then(McpCall::detail_of),
+        mcp,
         subagent,
         parent,
         findings_call: [f.name.as_deref(), tool_name.as_deref()].contains(&Some(FINDINGS_TOOL)),
@@ -1503,6 +1569,90 @@ mod tests {
             "title": "Other", "rawInput": input,
         }));
         assert!(!other.findings_call);
+    }
+
+    /// The rows of `088`'s contracts/wire.md, as each version reads them.
+    #[test]
+    fn a_servers_call_and_its_pictures_are_read() {
+        use super::super::v2::tests::tool_update as tool_update_v2;
+        let png = crate::testing::png(3, 2);
+        let image = serde_json::json!({ "type": "image", "mimeType": "image/png", "data": png });
+        let text = serde_json::json!({ "type": "text", "text": "ok" });
+        let update = |json: serde_json::Value| {
+            let mut whole =
+                serde_json::json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t" });
+            let fields = json.as_object().unwrap().clone();
+            whole.as_object_mut().unwrap().extend(fields);
+            [tool_update(whole.clone()), tool_update_v2(whole)]
+        };
+        let part =
+            |block: &serde_json::Value| serde_json::json!({ "type": "content", "content": block });
+        let sizes = |f: &ToolCallFields| -> Vec<_> {
+            (f.pictures.iter().flatten())
+                .map(|p| p.size.unwrap())
+                .collect()
+        };
+
+        // Claude Code: the name, then the input, then the content.
+        for f in update(
+            serde_json::json!({ "name": "mcp__browser__browser_navigate",
+            "title": "browser: browser_navigate", "kind": "other", "rawInput": {} }),
+        ) {
+            let mcp = f.mcp.unwrap();
+            assert_eq!((&*mcp.server, &*mcp.tool), ("browser", "browser_navigate"));
+            assert_eq!((f.detail, f.kind), (None, Some(ToolKind::Other)));
+        }
+        for f in update(serde_json::json!({ "rawInput": { "url": "http://localhost:5173/" } })) {
+            assert_eq!((f.mcp, f.detail.as_deref()), (None, Some("localhost:5173")));
+            assert_eq!((f.output, f.pictures), (None, None));
+        }
+        for f in update(serde_json::json!({ "content": [part(&text), part(&image)] })) {
+            assert_eq!(sizes(&f), [(3, 2)]);
+            assert_eq!(f.output.unwrap(), ["ok"]);
+        }
+        let linked = serde_json::json!({ "type": "image", "mimeType": "image/png", "data": "",
+            "uri": "https://a.b/c.png" });
+        for f in update(serde_json::json!({ "content": [part(&linked)] })) {
+            assert_eq!(f.output.unwrap(), ["[image: https://a.b/c.png]"]);
+            assert_eq!(f.pictures.unwrap(), []);
+        }
+
+        // Codex: all in the raw input and output.
+        for f in update(
+            serde_json::json!({ "kind": "execute", "rawInput": { "server": "browser",
+            "tool": "browser_click", "arguments": { "element": "Save button", "ref": "e4" } } }),
+        ) {
+            let mcp = f.mcp.unwrap();
+            assert_eq!((&*mcp.server, &*mcp.tool), ("browser", "browser_click"));
+            assert_eq!(f.detail.as_deref(), Some("Save button"));
+            assert_eq!(f.kind, Some(ToolKind::Other));
+        }
+        for f in update(
+            serde_json::json!({ "rawOutput": { "result": { "content": [text, image] }, "error": null } }),
+        ) {
+            assert_eq!(sizes(&f), [(3, 2)]);
+            assert_eq!(f.output.unwrap(), ["ok"]);
+        }
+        for f in update(
+            serde_json::json!({ "rawOutput": { "result": null, "error": { "message": "no" } } }),
+        ) {
+            assert_eq!(f.output.unwrap(), ["no"]);
+        }
+        for f in update(serde_json::json!({ "kind": "execute", "rawOutput": { "exit_code": 0 } })) {
+            assert_eq!((f.output, f.mcp), (None, None));
+            assert_eq!(f.kind, Some(ToolKind::Run));
+        }
+
+        // The ninth picture of a call is not looked at.
+        let many = vec![part(&image); 9];
+        for f in update(serde_json::json!({ "content": many })) {
+            let pictures = f.pictures.unwrap();
+            assert_eq!(pictures.iter().filter(|p| p.data.is_some()).count(), 8);
+            assert_eq!(
+                pictures[8].left_out,
+                Some(crate::pictures::LeftOut::TooMany)
+            );
+        }
     }
 
     /// The line of the first location is kept for following (`030` R1).

@@ -14,7 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, ScrollHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     WeakEntity, Window, canvas, deferred, div, list, px,
 };
@@ -760,6 +760,8 @@ struct Item {
     plan_menu: bool,
     /// For a code review: what its card shows (`087`).
     review: Option<crate::review_card::CardState>,
+    /// The room for an entry, across (`088`).
+    column: Pixels,
 }
 
 /// The buttons a user message's toolbar shows besides Copy (`064`).
@@ -1077,22 +1079,24 @@ fn chat_view(
     }
     // Run, and Archive once the branch is merged (`065`).
     if !side {
-        let (config, runs, menu_open, merged) = {
+        let (run, merged) = {
             let a = agents.read(cx);
-            (
-                a.worktree_configs.get(&info.folder).ok().flatten(),
-                a.runs.clone(),
-                a.run_menu.as_ref() == Some(&info.id),
-                a.merged.contains(&info.id),
-            )
+            let config = a.worktree_configs.get(&info.folder).ok().flatten();
+            let run = config.map(|config| crate::worktree_run::RunView {
+                config,
+                runs: a.runs.clone(),
+                menu: (a.run_menu.as_ref())
+                    .filter(|(id, _)| *id == info.id)
+                    .map(|(_, focus)| focus.clone()),
+                narrow: a.session(&info.id).is_some_and(|s| s.run_narrow),
+            });
+            (run, a.merged.contains(&info.id))
         };
-        if let Some(config) = config.filter(|c| !c.run.is_empty())
+        if let Some(run) = run.filter(|r| !r.config.run.is_empty())
             && info.run_mode == coris_agent::RunMode::Chat
             && !info.read_only
         {
-            chips = chips.child(crate::worktree_run::run_control(
-                &info, &config, &runs, menu_open, cx,
-            ));
+            chips = chips.child(crate::worktree_run::run_control(&info, &run, cx));
         }
         if merged && !info.done && info.workdir.branch().is_some() {
             chips = chips.child(crate::worktree_run::archive_button(&info.id, cx));
@@ -1209,6 +1213,13 @@ fn chat_view(
         Vec::new()
     };
     let footer_shell = shell.clone();
+    // As wide as the list was last drawn, which cannot be asked while it is.
+    let column = {
+        let view = f32::from(list_state.viewport_bounds().size.width);
+        let widest = theme::chat_width_px();
+        let room = if view > 0. { view.min(widest) } else { widest };
+        px(room - f32::from(size(2. * theme::SPACE_24 + theme::TIMELINE_INSET)))
+    };
     let body = list(list_state.clone(), move |ix, window, cx| {
         // The row after the entries is the status line, right under them.
         let footer = weak_agents.upgrade().and_then(|agents| {
@@ -1453,6 +1464,7 @@ fn chat_view(
                 plan: crate::plan_card::CardState::of(s, ix, font),
                 plan_menu: asked.is_some() && s.plans.menu == asked,
                 review: crate::review_card::CardState::of(s, ix, window, cx),
+                column,
                 actions,
                 task,
                 editing: s.editing.as_ref().filter(|e| e.ix == ix).cloned(),
@@ -1692,15 +1704,22 @@ fn chat_view(
                     .gap(size(theme::SPACE_8))
                     .child(
                         div()
-                            .id("chat-title")
+                            .relative()
+                            .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(theme::text(theme::TEXT_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(info.title.clone())
-                            .test_support(),
+                            .flex()
+                            .child(crate::worktree_run::measure_header(&info.id, &shell))
+                            .child(
+                                div()
+                                    .id("chat-title")
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(theme::text(theme::TEXT_TITLE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(info.title.clone())
+                                    .test_support(),
+                            ),
                     )
-                    .child(div().flex_1())
                     .child(chips),
             )
         })
@@ -1795,6 +1814,7 @@ fn chat_view(
                 .children(composer::context_notice(&info, cx))
                 .children(servers_notice(&agents, &info.id, cx))
                 .children(crate::mcp_popover::mcp_notice_card(&agents, &info.id, cx))
+                .children(crate::browser_check::notes(&agents, &info.id, cx))
                 .children(
                     refused
                         .filter(|_| !side)
@@ -4005,7 +4025,14 @@ fn tool_element(
                     .as_ref()
                     .map(|all| crate::subagents::group_header(ix, all, shell, sid)),
             )
-            .child(crate::subagents::block(ix, agent, shell, sid, mono))
+            .child(crate::subagents::block(
+                ix,
+                agent,
+                item.column,
+                shell,
+                sid,
+                mono,
+            ))
             .test_support()
             .into_any_element();
     }
@@ -4016,6 +4043,16 @@ fn tool_element(
             .test_support()
             .into_any_element();
     }
+    // The pictures stay in view when the group closes (`088` US3.3).
+    let pictures = |calls: &[ToolCall]| {
+        let at = crate::tool_pictures::Place {
+            row: ix.to_string(),
+            column: item.column,
+            shell,
+            sid,
+        };
+        crate::tool_pictures::under(calls, &at)
+    };
     match &item.group {
         Some(GroupPlace::First { group, calls, open }) => {
             let mut frame = div()
@@ -4030,11 +4067,18 @@ fn tool_element(
                         .child(tool_row(ix, call, item, shell, sid, mono)),
                 );
             }
+            let shown = if *open {
+                std::slice::from_ref(call)
+            } else {
+                calls
+            };
+            frame = frame.children(pictures(shown));
             frame.test_support().into_any_element()
         }
         _ => div()
             .id(eid("entry", ix))
             .child(tool_row(ix, call, item, shell, sid, mono))
+            .children(pictures(std::slice::from_ref(call)))
             .test_support()
             .into_any_element(),
     }
@@ -4054,13 +4098,24 @@ fn shown(path: &Path, workdir: &Path, folders: &[PathBuf]) -> String {
         .to_string()
 }
 
-/// What a tool call names: its command, else its path inside the
-/// session's folders, else its title.
+/// The caret's place after the last character of `text`.
+pub(crate) fn end_of(text: &str) -> input::Position {
+    let last = text.rsplit('\n').next().unwrap_or_default();
+    input::Position::new(
+        text.matches('\n').count() as u32,
+        last.encode_utf16().count() as u32,
+    )
+}
+
+/// What a tool call names: its command, else its server's tool and what that
+/// was given (`088`), else its path inside the session's folders, else its
+/// title.
 fn tool_target(call: &ToolCall, workdir: &Path, folders: &[PathBuf]) -> String {
-    let text = match (&call.command, call.targets().first()) {
-        (Some(command), _) => command.clone(),
-        (None, Some(path)) => shown(path, workdir, folders),
-        (None, None) => call.title.clone(),
+    let text = match (&call.command, &call.mcp, call.targets().first()) {
+        (Some(command), ..) => command.clone(),
+        (None, Some(mcp), _) => format!("{} {}", mcp.label(), mcp.detail),
+        (None, None, Some(path)) => shown(path, workdir, folders),
+        (None, None, None) => call.title.clone(),
     };
     // One line, so a script or a heredoc does not break the row: its first
     // line with text, and "…" when more follows.
@@ -4271,6 +4326,27 @@ fn group_line(
     line.child(chevron(open)).test_support().into_any_element()
 }
 
+/// What a server's tool was given, at the end of its row: an address loses its
+/// start, which the tooltip has (`088`).
+fn server_detail(ix: usize, detail: &str, mono: &SharedString) -> impl IntoElement + use<> {
+    let whole = SharedString::from(detail.to_owned());
+    div()
+        .id(eid("tool-detail", ix))
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .text_right()
+        .text_ellipsis_start()
+        .font_family(mono.clone())
+        .text_size(theme::code(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .child(whole.clone())
+        .when(!whole.is_empty(), |d| {
+            d.tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+        })
+        .test_support()
+}
+
 /// One call of an open group; a click opens its output or diff in place.
 fn tool_row(
     ix: usize,
@@ -4345,17 +4421,36 @@ fn tool_row(
                 .child(glyph)
                 .test_support(),
         )
-        .child(call.kind.verb())
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(mono.clone())
-                .text_size(theme::code(theme::TEXT_BASE))
-                .text_color(color(theme::MUTED))
-                .child(tool_target(call, &item.workdir, &item.folders)),
-        )
-        .child(div().flex_1())
+        .map(|row| match &call.mcp {
+            Some(mcp) => row
+                .aria_label(tool_target(call, &item.workdir, &item.folders))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_BASE))
+                        .child(mcp.label()),
+                )
+                .child(match mcp.is_screenshot() {
+                    true => {
+                        let time = crate::question_card::clock(call.started_at);
+                        server_detail(ix, &time, mono)
+                    }
+                    false => server_detail(ix, &mcp.detail, mono),
+                }),
+            None => row
+                .child(call.kind.verb())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_size(theme::code(theme::TEXT_BASE))
+                        .text_color(color(theme::MUTED))
+                        .child(tool_target(call, &item.workdir, &item.folders)),
+                )
+                .child(div().flex_1()),
+        })
         .children(result)
         .when_some(target_path.filter(|p| p.is_file()), |row, path| {
             row.child(
@@ -4960,14 +5055,10 @@ impl Shell {
             }
         });
         // The caret goes to the end, ready to add to the text.
-        let line = text.matches('\n').count() as u32;
-        let column = text
-            .rsplit('\n')
-            .next()
-            .map_or(0, |l| l.encode_utf16().count()) as u32;
+        let end = end_of(&text);
         composer.update(cx, |c, cx| {
             c.set_value(text, window, cx);
-            c.set_cursor_position(input::Position::new(line, column), window, cx);
+            c.set_cursor_position(end, window, cx);
         });
         true
     }
@@ -4982,6 +5073,12 @@ impl Shell {
     ) -> bool {
         // An open popup takes Esc.
         if key == "escape" && self.close_composer_menu(id, cx) {
+            return true;
+        }
+        if key == "escape" && self.close_run_menu(id, window, cx) {
+            return true;
+        }
+        if key == "escape" && self.close_check(id, cx) {
             return true;
         }
         // Then a sub-agent's transcript (`049` US4).
@@ -5331,6 +5428,8 @@ mod tests {
             ended_at: None,
             subagent: None,
             parent: None,
+            mcp: None,
+            pictures: vec![],
         };
         let target = |command: &str| tool_target(&call(command), std::path::Path::new("/w"), &[]);
         assert_eq!(target("cargo test"), "cargo test");

@@ -150,6 +150,8 @@ mod tests {
             ended_at: None,
             subagent: None,
             parent: None,
+            mcp: None,
+            pictures: vec![],
         }
     }
 

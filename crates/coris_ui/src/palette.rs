@@ -37,7 +37,7 @@ use crate::diff_view::DiffId;
 use crate::git_panel::unique_names;
 use crate::icons::{Codicon, codicon};
 use crate::lsp::Show;
-use crate::mcp_view::McpPlace;
+use crate::mcp_view::{Installed, McpPlace};
 use crate::results_tab::ResultsTabId;
 use crate::theme::{self, color, size};
 use crate::theme_picker::CodeStyle;
@@ -536,6 +536,12 @@ fn is_link_command(key: &ItemKey) -> bool {
 /// Add server's step 1 (`051` US3.2): the type, its description and icon.
 const ADD_KINDS: &[(AddKind, &str, &str, Codicon)] = &[
     (
+        AddKind::Browser,
+        "Browser",
+        "A window the agent opens and controls",
+        Codicon::Globe,
+    ),
+    (
         AddKind::Command,
         "Command (stdio)",
         "Run a local command that speaks MCP",
@@ -576,6 +582,8 @@ struct AddMcp {
     input: String,
     name: String,
     places: Vec<McpPlace>,
+    /// The browser there is already.
+    browser: Option<Installed>,
     error: Option<String>,
 }
 
@@ -583,7 +591,9 @@ impl AddMcp {
     fn title(&self) -> String {
         match (self.step, self.kind) {
             (1, _) => "Choose the type of MCP server to add".into(),
-            (2, AddKind::Command) => "Enter the command to run, with its arguments".into(),
+            (2, AddKind::Command | AddKind::Browser) => {
+                "Enter the command to run, with its arguments".into()
+            }
             (2, AddKind::Http) => "Enter the server URL".into(),
             (2, AddKind::Npm) => "Enter the npm package".into(),
             (2, AddKind::Pip) => "Enter the pip package".into(),
@@ -597,6 +607,9 @@ impl AddMcp {
         match (self.step, self.kind) {
             (2, AddKind::Http) => {
                 Some("Servers that need sign-in ask in a session when it starts.".into())
+            }
+            (2, AddKind::Browser) => {
+                Some("Opens its own window, not signed in anywhere. Keep it that way.".into())
             }
             (2, _) => Some("Runs on your computer. You trust it before its first start.".into()),
             (3, _) => Some("Agents see its tools as mcp__<name>__<tool>.".into()),
@@ -793,7 +806,10 @@ pub enum PaletteEvent {
     /// × on a recent row: forget it.
     Remove(WorkspaceKey),
     /// Add server's last step: the entry and where to save it (`051`).
-    AddMcp(Box<(ServerEntry, McpPlace)>),
+    /// The entry, where it goes, and whether it is a browser (`088`).
+    AddMcp(Box<(ServerEntry, McpPlace, bool)>),
+    /// The installed server with this key, in Settings.
+    ShowMcp(String),
     /// Workspace symbols mode: ask the language servers for this query
     /// (`019` US10 s2); the answer comes back through
     /// [`Palette::set_workspace_symbols`].
@@ -1023,7 +1039,9 @@ impl Palette {
             self.placeholder_for = None;
             let text = match (add.step, add.kind) {
                 (1, _) => "Type to filter",
-                (2, AddKind::Command) => "npx -y @modelcontextprotocol/server-filesystem .",
+                (2, AddKind::Command | AddKind::Browser) => {
+                    "npx -y @modelcontextprotocol/server-filesystem ."
+                }
                 (2, AddKind::Http) => "https://",
                 (2, AddKind::Docker) => "image",
                 (2, _) => "package",
@@ -1127,6 +1145,7 @@ impl Palette {
     pub(crate) fn show_add_mcp(
         &mut self,
         places: Vec<McpPlace>,
+        browser: Option<Installed>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1139,6 +1158,7 @@ impl Palette {
             input: String::new(),
             name: String::new(),
             places,
+            browser,
             error: None,
         });
         self.write_input("", window, cx);
@@ -1182,10 +1202,21 @@ impl Palette {
         };
         match add.step {
             1 => {
-                add.kind = ADD_KINDS[i].0;
+                let kind = ADD_KINDS[i].0;
+                if kind == AddKind::Browser
+                    && let Some(browser) = &add.browser
+                {
+                    cx.emit(PaletteEvent::ShowMcp(browser.key.clone()));
+                    return;
+                }
+                add.kind = kind;
                 add.step = 2;
                 self.highlighted = None;
-                self.write_input("", window, cx);
+                let input = match kind {
+                    AddKind::Browser => coris_agent::mcp::browser::COMMAND,
+                    _ => "",
+                };
+                self.write_input(input, window, cx);
             }
             4 => {
                 let Some(place) = add.places.get(i).cloned() else {
@@ -1194,7 +1225,10 @@ impl Palette {
                 let entry = coris_agent::mcp::check_name(&add.name, &place.taken)
                     .and_then(|_| coris_agent::mcp::entry_from(add.kind, &add.input, &add.name));
                 match entry {
-                    Ok(entry) => cx.emit(PaletteEvent::AddMcp(Box::new((entry, place)))),
+                    Ok(entry) => {
+                        let browser = add.kind == AddKind::Browser;
+                        cx.emit(PaletteEvent::AddMcp(Box::new((entry, place, browser))))
+                    }
                     Err(error) => {
                         add.error = Some(error);
                         cx.notify();
@@ -1869,10 +1903,14 @@ impl Palette {
         let Some(add) = &self.add_mcp else {
             return div().into_any_element();
         };
+        let mut name = None;
         let (glyph, label, detail) = match add.step {
             1 => {
-                let (_, label, detail, glyph) = ADD_KINDS[i];
-                (glyph, label.to_owned(), detail.to_owned())
+                let (kind, label, detail, glyph) = ADD_KINDS[i];
+                let installed = (add.browser.as_ref()).filter(|_| kind == AddKind::Browser);
+                name = installed.map(|b| format!("{label}, {}", b.line));
+                let detail = installed.map_or(detail.to_owned(), |b| b.line.clone());
+                (glyph, label.to_owned(), detail)
             }
             _ => match add.places.get(i) {
                 Some(place) => (Codicon::Folder, place.label.clone(), place.detail.clone()),
@@ -1884,7 +1922,7 @@ impl Palette {
             highlighted,
         )
         .h(size(theme::MCP_ADD_CHOICE_HEIGHT))
-        .aria_label(label.clone())
+        .aria_label(name.unwrap_or_else(|| label.clone()))
         .child(codicon(glyph, theme::ICON_SIZE_SMALL, theme::MUTED))
         .child(
             div()
@@ -2443,9 +2481,9 @@ impl Shell {
         if self.palette.is_none() {
             self.open_palette("", window, cx);
         }
-        let places = self.mcp_places();
+        let (places, browser) = (self.mcp_places(), self.browser_anywhere());
         if let Some(palette) = self.palette.clone() {
-            palette.update(cx, |p, cx| p.show_add_mcp(places, window, cx));
+            palette.update(cx, |p, cx| p.show_add_mcp(places, browser, window, cx));
         }
     }
 
@@ -2756,9 +2794,13 @@ impl Shell {
                 }
                 PaletteEvent::Remove(key) => this.forget_recent_workspace(key, cx),
                 PaletteEvent::AddMcp(add) => {
-                    let (entry, place) = (**add).clone();
+                    let (entry, place, browser) = (**add).clone();
                     this.close_palette(window, cx);
-                    this.add_mcp(entry, place, window, cx);
+                    this.add_mcp(entry, place, browser, window, cx);
+                }
+                PaletteEvent::ShowMcp(key) => {
+                    this.close_palette(window, cx);
+                    this.show_mcp_server(key.clone(), cx);
                 }
                 PaletteEvent::WorkspaceSymbols(query) => {
                     this.ask_workspace_symbols(query.clone(), cx)

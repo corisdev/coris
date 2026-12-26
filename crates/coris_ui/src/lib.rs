@@ -18,6 +18,9 @@ mod background_tasks;
 mod banner;
 mod blame_view;
 mod branch_picker;
+mod browser_check;
+#[cfg(test)]
+mod browser_check_tests;
 mod changing;
 mod chat;
 mod code_actions;
@@ -128,6 +131,9 @@ mod timelining;
 mod title_bar;
 mod title_menu;
 mod toast;
+#[cfg(test)]
+mod tool_picture_tests;
+mod tool_pictures;
 mod update_model;
 #[cfg(all(feature = "visual-test", target_os = "macos"))]
 pub mod visual;
@@ -636,6 +642,8 @@ pub struct Shell {
     draft: Option<Entity<new_session::NewSession>>,
     /// The session history popover, while open (`027` US7).
     history: Option<history::History>,
+    /// The pictures of agents' tools (`088`).
+    pictures: tool_pictures::Pictures,
     /// The agent whose usage popover is open (`ec65498`).
     agent_usage: Option<String>,
     /// The ways to log in, listed in that popover (`085`).
@@ -1007,6 +1015,7 @@ impl Shell {
             completing: Default::default(),
             hinting: Default::default(),
             history: None,
+            pictures: tool_pictures::Pictures::default(),
             agent_usage: None,
             login_menu: None,
             login_wanted: None,
@@ -1399,6 +1408,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         self.renders.set(self.renders.get() + 1);
+        self.pictures.next_frame();
         self.reclaim_hidden_focus(window, cx);
         self.sync_menus(window, cx);
         self.sync_terminal_panes(cx);
@@ -1607,6 +1617,14 @@ impl Render for Shell {
                         }
                     },
                 ))
+            })
+            .when(self.pictures.large.is_some(), |this| {
+                this.capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_picture(cx);
+                        cx.stop_propagation();
+                    }
+                }))
             })
             .when(self.agent_usage.is_some(), |this| {
                 this.capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
@@ -1832,6 +1850,7 @@ impl Render for Shell {
             .children(self.task_prompt_overlay(cx))
             .children(self.palette_overlay(cx))
             .children(self.lsp_panel_overlay(window, cx))
+            .children(self.picture_overlay(window, cx))
             .child(self.toast_layer(window, cx))
     }
 }

@@ -26,6 +26,7 @@ pub mod follow;
 pub mod lists;
 pub mod mcp;
 pub mod permissions;
+pub mod pictures;
 pub mod plan;
 mod process;
 pub mod question;
@@ -69,6 +70,7 @@ pub use driver::{AgentEvent, AgentProcess, HiddenError, ProcessEvent, SessionEve
 pub use findings::{CodeReview, Finding, FindingRef, Findings};
 pub use folders::FolderChange;
 pub use follow::{FOLLOW_STEP, Follow, FollowTarget};
+pub use pictures::ToolPicture;
 pub use plan::{PlanComments, PlanReview, PlanState};
 pub use process::{Spawn, TrafficLog, redact};
 pub use question::{
@@ -893,6 +895,8 @@ pub struct AgentCaps {
     pub delete: bool,
     /// The steering extension.
     pub steering: bool,
+    /// MCP servers that are commands: always in version 1 (`088` R9).
+    pub mcp_stdio: bool,
     /// MCP servers over HTTP and over SSE (`051`).
     pub mcp_http: bool,
     pub mcp_sse: bool,

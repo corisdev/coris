@@ -419,3 +419,42 @@ fn servers_changed_since_start() {
     );
     assert_eq!(a.len(), 16);
 }
+
+#[test]
+fn a_calls_detail_is_what_it_acts_on() {
+    let detail = |json: Value| McpCall::detail_of(&json);
+    for (input, want) in [
+        (
+            serde_json::json!({ "url": "http://localhost:5173/" }),
+            Some("localhost:5173"),
+        ),
+        (serde_json::json!({ "url": "https://a.b/c" }), Some("a.b/c")),
+        (
+            serde_json::json!({ "element": "Name", "ref": "e2", "text": "Bob\nby" }),
+            Some("Name: Bob by"),
+        ),
+        (serde_json::json!({ "key": "Enter" }), Some("Enter")),
+        (serde_json::json!({ "n": 1, "team": "core" }), Some("core")),
+        (serde_json::json!({ "n": 1 }), None),
+        (serde_json::json!({}), None),
+    ] {
+        assert_eq!(detail(input.clone()).as_deref(), want, "{input}");
+    }
+    let long = detail(serde_json::json!({ "text": "x".repeat(900) })).unwrap();
+    assert_eq!(long.chars().count(), 500);
+}
+
+#[test]
+fn a_calls_label_leaves_the_servers_name_out_of_the_tool() {
+    let label = |name: &str| McpCall::read(Some(name), None).map(|m| m.label());
+    assert_eq!(
+        label("mcp__browser__browser_click").as_deref(),
+        Some("browser · click")
+    );
+    assert_eq!(
+        label("mcp__linear__list_issues").as_deref(),
+        Some("linear · list_issues")
+    );
+    assert_eq!(label("mcp__a__a").as_deref(), Some("a · a"));
+    assert_eq!(label("Bash"), None);
+}

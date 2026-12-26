@@ -507,15 +507,21 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
             }
             // The plan itself is there.
             Entry::Tool(call) if plan_calls.contains(&call.id.as_str()) => continue,
-            Entry::Tool(call) => format!(
-                "- {} {} · {}",
-                call.kind.verb(),
-                call.command
-                    .clone()
-                    .or_else(|| call.locations.first().map(|p| p.display().to_string()))
-                    .unwrap_or_else(|| call.title.clone()),
-                tool_outcome(call.status)
-            ),
+            Entry::Tool(call) => {
+                let mut line = format!(
+                    "- {} {} · {}",
+                    call.kind.verb(),
+                    call.command
+                        .clone()
+                        .or_else(|| call.locations.first().map(|p| p.display().to_string()))
+                        .unwrap_or_else(|| call.title.clone()),
+                    tool_outcome(call.status)
+                );
+                for picture in &call.pictures {
+                    line.push_str(&format!("\n  - {}", picture.name()));
+                }
+                line
+            }
             Entry::Permission(request) => match &request.state {
                 PermissionState::Decided { option, kind } => format!(
                     "- Permission for {}: {} ({})",
@@ -1026,6 +1032,8 @@ mod tests {
             ended_at: None,
             subagent: None,
             parent: None,
+            mcp: None,
+            pictures: vec![],
         };
         let entries = vec![
             user(OutgoingMessage {
@@ -1195,6 +1203,8 @@ mod tests {
             ended_at: None,
             subagent: None,
             parent: None,
+            mcp: None,
+            pictures: vec![],
         };
         let entries = vec![
             user(OutgoingMessage::text("Add a refund endpoint")),
@@ -1265,5 +1275,31 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("Approve Plan"));
+    }
+
+    /// `088` FR-009: a picture is named, and its data stays out.
+    #[test]
+    fn a_picture_is_named_in_the_markdown_without_its_data() {
+        let png = crate::testing::png(3, 2);
+        let mut c = crate::Conversation::default();
+        c.apply(crate::Update::ToolCall(crate::ToolCallFields {
+            id: "t".into(),
+            title: Some("browser: browser_take_screenshot".into()),
+            status: Some(ToolStatus::Completed),
+            pictures: Some(vec![
+                crate::ToolPicture::read("image/png", &png, 0),
+                crate::ToolPicture::read("image/tiff", "AAAA", 0),
+            ]),
+            ..Default::default()
+        }));
+        let text = to_markdown(&saved(vec![]).info, c.entries());
+        assert!(
+            text.contains(
+                "- Tool browser: browser_take_screenshot · done\n  - Picture, 3 × 2, 1 KB\n  \
+                 - Picture not shown: image/tiff, 1 KB. Coris cannot draw this kind."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains(&png[..20]));
     }
 }

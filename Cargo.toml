@@ -35,7 +35,7 @@ futures = "0.3"
 ignore = "0.4"
 # Local time and time zone of the system, for when a chat turn ended.
 jiff = "1.1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 notify = "9"
 nix = { version = "0.28", default-features = false, features = ["user", "signal"] }
 portable-pty = "0.9"

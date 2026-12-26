@@ -14,6 +14,19 @@ Coris offers to reload it.
 A server runs with your access, so Coris never starts one you have not trusted, even if a shared
 workspace adds it. If its command, URL, environment or headers change, Coris asks again.
 
+## A browser for the agent
+
+The type **Browser** in **Add server** gives agents a browser of their own: a separate window that the agent
+opens and controls while you watch. It is Playwright's MCP server, it needs Node.js, and it forgets its
+profile when it closes. Coris uses it for [**Check in Browser**](/docs/agents/worktrees#check-in-browser).
+
+If you have such a server already, press **Check in Browser**, then **Use one I have…**, and choose it once.
+
+<Callout type="warn" title="Keep your accounts out of it">
+  Do not sign in to your real accounts in that window. Coris warns you before you trust a server whose
+  command uses your own browser, a stored profile or saved sign-ins.
+</Callout>
+
 ## Tools
 
 Select a server to see its tools, and untick the ones agents should not use.

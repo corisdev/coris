@@ -7,16 +7,19 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use coris_agent::{OutgoingMessage, SessionId, SessionWorkdir};
-use coris_project::worktree_config::{CONFIG_PATH, ConfigError, WorktreeConfig, port_free};
+use coris_project::worktree_config::{
+    CONFIG_PATH, ConfigError, WorktreeConfig, port_answers, port_free,
+};
 use coris_project::worktree_setup::{CommandRun, Setup, StepKind, StepState, Stopper, copy_step};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, WeakEntity, Window, deferred, div,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, canvas,
+    deferred, div,
 };
 
 use crate::Shell;
@@ -83,12 +86,23 @@ pub struct RunningCommand {
     pub name: String,
     pub port: u16,
     pub terminal: u64,
+    /// Its port took a connection when last asked (`088` R8).
+    pub listening: bool,
 }
+
+/// How long until a command's port is asked again: until it listens, and
+/// after.
+const ASK_STARTING: Duration = Duration::from_millis(500);
+const ASK_LISTENING: Duration = Duration::from_secs(3);
 
 impl RunningCommand {
     /// "api :8081".
     pub fn label(&self) -> String {
         format!("{} :{}", self.name, self.port)
+    }
+
+    pub(crate) fn url(&self) -> String {
+        format!("http://localhost:{}", self.port)
     }
 }
 
@@ -441,7 +455,7 @@ impl Shell {
                 let only = only.clone();
                 self.run_command(id, &only, window, cx);
             }
-            _ => self.toggle_run_menu(id, cx),
+            _ => self.toggle_run_menu(id, window, cx),
         }
     }
 
@@ -459,14 +473,64 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    pub(crate) fn toggle_run_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+    /// Opens the menu, which takes the keys, or closes it.
+    pub(crate) fn toggle_run_menu(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_run_menu(id, window, cx) {
+            return;
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         self.agents.update(cx, |a, cx| {
-            a.run_menu = if a.run_menu.as_ref() == Some(id) {
-                None
-            } else {
-                Some(id.clone())
-            };
+            a.run_menu = Some((id.clone(), focus));
             cx.notify();
+        });
+    }
+
+    /// Closes the menu of this session, if it is open; its keys go back to
+    /// the message box.
+    pub(crate) fn close_run_menu(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let agents = self.agents.read(cx);
+        let Some((_, focus)) = agents.run_menu.as_ref().filter(|(of, _)| of == id) else {
+            return false;
+        };
+        let composer = agents.session(id).map(|s| s.composer.clone());
+        if focus.contains_focused(window, cx)
+            && let Some(composer) = composer
+        {
+            window.focus(&composer.read(cx).focus_handle(cx), cx);
+        }
+        self.agents.update(cx, |a, cx| {
+            a.run_menu = None;
+            cx.notify();
+        });
+        true
+    }
+
+    fn set_run_narrow(&mut self, id: &SessionId, room: gpui_kit::Pixels, cx: &mut Context<Self>) {
+        self.agents.update(cx, |a, cx| {
+            let Some(s) = a.session_mut(id) else {
+                return;
+            };
+            // The words need more than they leave behind, so the chip does not
+            // jump between its forms.
+            let narrow = match s.run_narrow {
+                true => room < size(theme::RUN_TITLE_ROOM + theme::RUN_WORDS),
+                false => room < size(theme::RUN_TITLE_ROOM),
+            };
+            if s.run_narrow != narrow {
+                s.run_narrow = narrow;
+                cx.notify();
+            }
         });
     }
 
@@ -599,17 +663,54 @@ impl Shell {
                 name,
                 port,
                 terminal,
+                listening: false,
             });
             cx.notify();
         });
+        self.watch_port(terminal, port, cx);
         // A command that ends by itself gives the chip back to Run; its
         // tab keeps the output and exit code (US2.8).
         cx.observe(&pane, move |this, pane, cx| {
-            if pane.read(cx).terminal.exit().is_some() {
+            if let Some(exit) = pane.read(cx).terminal.exit() {
                 this.agents.update(cx, |a, cx| {
-                    a.runs.retain(|r| r.terminal != terminal);
+                    if let Some(at) = a.runs.iter().position(|r| r.terminal == terminal) {
+                        let run = a.runs.remove(at);
+                        a.app_ended(&run, &exit);
+                    }
                     cx.notify();
                 });
+            }
+        })
+        .detach();
+    }
+
+    /// Asks a command's port, while it runs, whether something listens there
+    /// (`088` FR-003).
+    fn watch_port(&self, terminal: u64, port: u16, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let listening = (cx.background_executor())
+                    .spawn(async move { port_answers(port) })
+                    .await;
+                let runs = this.update(cx, |this, cx| {
+                    this.agents.update(cx, |a, cx| {
+                        let run = a.runs.iter_mut().find(|r| r.terminal == terminal)?;
+                        if run.listening != listening {
+                            run.listening = listening;
+                            cx.notify();
+                        }
+                        Some(())
+                    })
+                });
+                if !matches!(runs, Ok(Some(()))) {
+                    return;
+                }
+                let wait = if listening {
+                    ASK_LISTENING
+                } else {
+                    ASK_STARTING
+                };
+                cx.background_executor().timer(wait).await;
             }
         })
         .detach();
@@ -1176,176 +1277,399 @@ pub(crate) fn setup_card(
         .into_any_element()
 }
 
-/// Run in the session header, or what runs (`065` US2.1, 2.4), with its
-/// menu (US2.2, 2.5).
+/// Measures the room the header leaves the title, which decides the form of
+/// the chip (`088` US1.2).
+pub(crate) fn measure_header(
+    id: &SessionId,
+    shell: &WeakEntity<Shell>,
+) -> impl gpui_kit::IntoElement + use<> {
+    let (shell, id) = (shell.clone(), id.clone());
+    canvas(
+        move |bounds, _, cx| {
+            let room = bounds.size.width;
+            // A notify raised while painting is lost; apply it after the frame.
+            cx.defer(move |cx| {
+                shell
+                    .update(cx, |this, cx| this.set_run_narrow(&id, room, cx))
+                    .ok();
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// What the header's chip shows of a session.
+pub(crate) struct RunView {
+    pub config: WorktreeConfig,
+    pub runs: Vec<RunningCommand>,
+    /// The menu, while it is open.
+    pub menu: Option<FocusHandle>,
+    /// The words are in the menu, for want of room.
+    pub narrow: bool,
+}
+
+/// Run in the session header, or what runs in the session's working copy
+/// (`065` US2.1, 2.4; `088` US1), with its menu.
 pub(crate) fn run_control(
     info: &coris_agent::SessionInfo,
-    config: &WorktreeConfig,
-    runs: &[RunningCommand],
-    menu_open: bool,
+    view: &RunView,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let shell = cx.entity().downgrade();
-    let own = runs.iter().find(|r| r.session == info.id).cloned();
-    let sid = info.id.clone();
-    let button = div()
-        .h(theme::room(22., theme::TEXT_SM))
-        .px(size(theme::SPACE_8))
-        .flex()
-        .items_center()
-        .gap(size(theme::SPACE_6))
-        .rounded(size(5.))
-        .border_1()
-        .text_size(theme::text(theme::TEXT_SM));
-    let control = match own {
-        Some(run) => {
-            let url = format!("http://localhost:{}", run.port);
-            let stop = run.terminal;
-            button
-                .id("run-running")
-                .border_color(color(0x4d6b3c))
-                .text_color(color(theme::SUCCESS))
-                .child(crate::widgets::dot(theme::SUCCESS, 7.))
-                .child(
-                    div()
-                        .id("run-open")
-                        .aria_label(run.label())
-                        .cursor_pointer()
-                        .child(run.label())
-                        .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
-                        .test_support(),
-                )
-                .child("\u{b7}")
-                .child(
-                    div()
-                        .id("run-stop")
-                        .cursor_pointer()
-                        .child("Stop")
-                        .on_click(act(&shell, move |this, _, cx| {
-                            this.stop_run_command(stop, cx)
-                        }))
-                        .test_support(),
-                )
-                .test_support()
-                .into_any_element()
-        }
-        None => {
-            let (press, chevron) = (sid.clone(), sid.clone());
-            button
-                .id("run-button")
-                .border_color(color(theme::BORDER_STRONG))
-                .text_color(color(theme::FOREGROUND_BRIGHT))
-                .cursor_pointer()
-                .hover(|b| b.bg(color(theme::ELEVATED)))
-                .child(codicon(
-                    Codicon::RunAll,
-                    theme::ICON_SIZE_SMALL,
-                    theme::SUCCESS,
-                ))
-                .child("Run")
-                .when(config.run.len() == 1, |b| {
-                    b.child(
-                        div()
-                            .id("run-chevron")
-                            .child(codicon(
-                                Codicon::ChevronDown,
-                                theme::ICON_SIZE_SMALL,
-                                theme::MUTED,
-                            ))
-                            .on_click(act(&shell, move |this, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_run_menu(&chevron, cx)
-                            }))
-                            .test_support(),
-                    )
-                })
-                .on_click(act(&shell, move |this, window, cx| {
-                    this.press_run(&press, window, cx)
-                }))
-                .test_support()
-                .into_any_element()
-        }
+    let workdir = info.workdir.dir();
+    let (own, others): (Vec<&RunningCommand>, Vec<_>) =
+        view.runs.iter().partition(|r| r.workdir == workdir);
+    let control = match own.iter().find(|r| r.listening).or(own.first()) {
+        Some(run) => chip(info, run, own.len(), view, &shell),
+        None => run_button(info, &view.config, &shell),
     };
-    let menu = menu_open.then(|| {
-        let mut list = div()
-            .id("run-menu")
-            .absolute()
-            .right_0()
-            .top(size(26.))
-            .w(size(theme::MENU_WIDTH * 1.4))
-            .py(size(theme::SPACE_4))
-            .flex()
-            .flex_col()
-            .rounded(size(theme::RADIUS_POPOVER))
-            .border_1()
-            .border_color(color(theme::BORDER_STRONG))
-            .bg(color(theme::ELEVATED))
-            .shadow_lg()
-            .occlude()
-            .text_size(theme::text(theme::TEXT_SM))
-            .text_color(color(theme::FOREGROUND));
-        for (name, command) in &config.run {
-            let (sid, name2) = (sid.clone(), name.clone());
-            list = list.child(
-                crate::graph_view::menu_item(
-                    format!("run-menu-{name}"),
-                    format!("{name} \u{b7} {command}"),
-                    false,
-                )
-                .on_click(act(&shell, move |this, window, cx| {
-                    this.run_command(&sid, &name2, window, cx)
-                }))
-                .test_support(),
-            );
-        }
-        // What runs in the folder's other working copies (US2.5).
-        let others: Vec<&RunningCommand> = runs.iter().filter(|r| r.session != info.id).collect();
-        if !others.is_empty() {
-            list = list.child(
-                div()
-                    .px(size(theme::SPACE_10))
-                    .pt(size(theme::SPACE_6))
-                    .text_color(color(theme::SUBTLE))
-                    .child("Running"),
-            );
-            for (i, run) in others.into_iter().enumerate() {
-                list = list.child(
-                    div()
-                        .id(eid("run-menu-running", i))
-                        .px(size(theme::SPACE_10))
-                        .py(size(theme::SPACE_2))
-                        .flex()
-                        .gap(size(theme::SPACE_6))
-                        .child(
-                            div()
-                                .text_color(color(theme::MUTED))
-                                .child(run.place.clone()),
-                        )
-                        .child(format!("{} :{}", run.name, run.port))
-                        .test_support(),
-                );
-            }
-        }
-        let edit = sid.clone();
-        list = list.child(
-            crate::graph_view::menu_item(
-                "run-menu-edit".into(),
-                "Edit run commands\u{2026}".into(),
-                false,
-            )
-            .on_click(act(&shell, move |this, window, cx| {
-                this.edit_run_commands(&edit, window, cx)
-            }))
-            .test_support(),
-        );
-        deferred(list.test_support())
-    });
+    let menu = (view.menu.as_ref()).map(|focus| menu(info, view, &own, &others, focus, &shell));
     div()
         .relative()
         .flex()
+        .flex_shrink_0()
         .child(control)
         .children(menu)
         .into_any_element()
+}
+
+fn frame() -> Div {
+    div()
+        .h(theme::room(22., theme::TEXT_SM))
+        .flex()
+        .items_center()
+        .rounded(size(5.))
+        .border_1()
+        .whitespace_nowrap()
+        .text_size(theme::text(theme::TEXT_SM))
+}
+
+fn run_button(
+    info: &coris_agent::SessionInfo,
+    config: &WorktreeConfig,
+    shell: &WeakEntity<Shell>,
+) -> AnyElement {
+    let (press, chevron) = (info.id.clone(), info.id.clone());
+    frame()
+        .id("run-button")
+        .role(Role::Button)
+        .aria_label("Run")
+        .tab_index(0)
+        .px(size(theme::SPACE_8))
+        .gap(size(theme::SPACE_6))
+        .border_color(color(theme::BORDER_STRONG))
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .cursor_pointer()
+        .hover(|b| b.bg(color(theme::ELEVATED)))
+        .child(codicon(
+            Codicon::RunAll,
+            theme::ICON_SIZE_SMALL,
+            theme::SUCCESS,
+        ))
+        .child("Run")
+        .when(config.run.len() == 1, |b| {
+            b.child(
+                div()
+                    .id("run-chevron")
+                    .child(codicon(
+                        Codicon::ChevronDown,
+                        theme::ICON_SIZE_SMALL,
+                        theme::MUTED,
+                    ))
+                    .on_click(act(shell, move |this, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_run_menu(&chevron, window, cx)
+                    }))
+                    .test_support(),
+            )
+        })
+        .on_click(act(shell, move |this, window, cx| {
+            this.press_run(&press, window, cx)
+        }))
+        .test_support()
+        .into_any_element()
+}
+
+/// What runs: "web :5173", "Check in Browser", "Stop"; without the room for
+/// the words, or with more than one command, "\u{25be}" for the last two.
+fn chip(
+    info: &coris_agent::SessionInfo,
+    run: &RunningCommand,
+    count: usize,
+    view: &RunView,
+    shell: &WeakEntity<Shell>,
+) -> AnyElement {
+    // The first part has no line before it.
+    let part = |id: &'static str, name: String, first: bool| {
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(name)
+            .tab_index(0)
+            .h_full()
+            .px(size(theme::SPACE_8))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(size(theme::SPACE_5))
+            .border_color(color(theme::RUN_BORDER))
+            .when(!first, |p| p.border_l_1())
+            .cursor_pointer()
+            .hover(|p| p.bg(color(theme::ELEVATED)))
+            .focus_visible(|p| p.bg(color(theme::SELECTED)))
+    };
+    let name = div()
+        .max_w(size(theme::RUN_NAME_WIDTH))
+        .truncate()
+        .child(run.name.clone());
+    let port = match count {
+        1 => format!(":{}", run.port),
+        _ => format!(":{} +{}", run.port, count - 1),
+    };
+    let first = if run.listening {
+        let url = run.url();
+        part("run-open", format!("{} {port}", run.name), true)
+            .text_color(color(theme::SUCCESS))
+            .child(crate::widgets::dot(theme::SUCCESS, 7.))
+            .child(name)
+            .child(port)
+            .child(codicon(
+                Codicon::LinkExternal,
+                theme::TEXT_XS,
+                theme::SUCCESS,
+            ))
+            .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
+            .test_support()
+            .into_any_element()
+    } else {
+        div()
+            .id("run-starting")
+            .aria_label(format!("{} is starting", run.name))
+            .px(size(theme::SPACE_8))
+            .flex()
+            .items_center()
+            .gap(size(theme::SPACE_5))
+            .text_color(color(theme::MUTED))
+            .child(crate::widgets::spinning(
+                codicon(Codicon::Loading, theme::ICON_SIZE_SMALL, theme::MUTED),
+                "run-starting-spinner",
+            ))
+            .child(name)
+            .child("\u{b7} starting\u{2026}")
+            .test_support()
+            .into_any_element()
+    };
+    let words = count == 1 && !(view.narrow && run.listening);
+    let idle = view.config.run.iter().any(|(name, _)| {
+        let workdir = info.workdir.dir();
+        !(view.runs.iter()).any(|r| r.workdir == workdir && r.name == *name)
+    });
+    let (check, stop, more) = (info.id.clone(), run.terminal, info.id.clone());
+    let port = run.port;
+    frame()
+        .id("run-running")
+        .border_color(color(theme::RUN_BORDER))
+        .text_color(color(theme::FOREGROUND_BRIGHT))
+        .overflow_hidden()
+        .child(first)
+        .when(words && run.listening, |c| {
+            c.child(
+                part("run-check", CHECK.into(), false)
+                    .child(CHECK)
+                    .on_click(act(shell, move |this, window, cx| {
+                        this.check_in_browser(&check, port, window, cx)
+                    }))
+                    .test_support(),
+            )
+        })
+        .when(words, |c| {
+            c.child(
+                part("run-stop", format!("Stop {}", run.name), false)
+                    .child("Stop")
+                    .on_click(act(shell, move |this, _, cx| {
+                        this.stop_run_command(stop, cx)
+                    }))
+                    .test_support(),
+            )
+        })
+        .when(!words || idle, |c| {
+            c.child(
+                part("run-more", "More for this app".into(), false)
+                    .px(size(theme::SPACE_5))
+                    .when(view.menu.is_some(), |p| p.bg(color(theme::SELECTED)))
+                    .child(codicon(
+                        Codicon::ChevronDown,
+                        theme::ICON_SIZE_SMALL,
+                        theme::MUTED,
+                    ))
+                    .on_click(act(shell, move |this, window, cx| {
+                        this.toggle_run_menu(&more, window, cx)
+                    }))
+                    .test_support(),
+            )
+        })
+        .test_support()
+        .into_any_element()
+}
+
+/// The name of the check, in the chip, its menu and the Session menu.
+pub(crate) const CHECK: &str = "Check in Browser";
+
+/// The menu of the chip or of Run: what runs here and what can be done with
+/// it, what can be started, and what runs in the folder's other working
+/// copies (`065` US2.5).
+fn menu(
+    info: &coris_agent::SessionInfo,
+    view: &RunView,
+    own: &[&RunningCommand],
+    others: &[&RunningCommand],
+    focus: &FocusHandle,
+    shell: &WeakEntity<Shell>,
+) -> AnyElement {
+    let sid = &info.id;
+    let item = |id: String, icon: Codicon, label: String, hint: String| {
+        crate::graph_view::menu_item(id, String::new(), false)
+            .role(Role::MenuItem)
+            .aria_label(label.clone())
+            .tab_index(0)
+            .focus_visible(|i| i.bg(color(theme::SELECTED)))
+            .gap(size(theme::SPACE_10))
+            .whitespace_nowrap()
+            .child(codicon(icon, theme::ICON_SIZE_SMALL, theme::MUTED))
+            .child(div().min_w_0().truncate().child(label))
+            .child(div().flex_1())
+            .child(div().text_color(color(theme::MUTED)).child(hint))
+    };
+    let title = |text: String| {
+        div()
+            .px(size(theme::SPACE_10))
+            .pt(size(theme::SPACE_6))
+            .truncate()
+            .text_color(color(theme::SUBTLE))
+            .child(text)
+    };
+    let mut list = div()
+        .id("run-menu")
+        .role(Role::Menu)
+        .aria_label("Run")
+        .track_focus(focus)
+        .absolute()
+        .right_0()
+        .top(size(26.))
+        .w(size(theme::MENU_WIDTH * 1.4))
+        .py(size(theme::SPACE_4))
+        .flex()
+        .flex_col()
+        .rounded(size(theme::RADIUS_POPOVER))
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .bg(color(theme::ELEVATED))
+        .shadow_lg()
+        .occlude()
+        .text_size(theme::text(theme::TEXT_SM))
+        .text_color(color(theme::FOREGROUND));
+    for run in own {
+        let port = run.port;
+        if own.len() > 1 {
+            list = list.child(title(run.name.clone()));
+        }
+        if run.listening {
+            let (url, check, close) = (run.url(), sid.clone(), sid.clone());
+            list = list
+                .child(
+                    item(
+                        format!("run-menu-open-{port}"),
+                        Codicon::LinkExternal,
+                        "Open in Your Browser".into(),
+                        format!(":{port}"),
+                    )
+                    .on_click(act(shell, move |this, window, cx| {
+                        this.close_run_menu(&close, window, cx);
+                        cx.open_url(&url);
+                    }))
+                    .test_support(),
+                )
+                .child(
+                    item(
+                        format!("run-menu-check-{port}"),
+                        Codicon::Globe,
+                        CHECK.into(),
+                        "by the agent".into(),
+                    )
+                    .on_click(act(shell, move |this, window, cx| {
+                        this.close_run_menu(&check, window, cx);
+                        this.check_in_browser(&check, port, window, cx);
+                    }))
+                    .test_support(),
+                );
+        }
+        let (stop, close) = (run.terminal, sid.clone());
+        list = list.child(
+            item(
+                format!("run-menu-stop-{port}"),
+                Codicon::DebugStop,
+                "Stop".into(),
+                String::new(),
+            )
+            .on_click(act(shell, move |this, window, cx| {
+                this.close_run_menu(&close, window, cx);
+                this.stop_run_command(stop, cx);
+            }))
+            .test_support(),
+        );
+    }
+    let idle = (view.config.run.iter()).filter(|(name, _)| !own.iter().any(|r| r.name == *name));
+    for (name, command) in idle {
+        let (sid, name2) = (sid.clone(), name.clone());
+        list = list.child(
+            item(
+                format!("run-menu-{name}"),
+                Codicon::RunAll,
+                format!("{name} \u{b7} {command}"),
+                String::new(),
+            )
+            .on_click(act(shell, move |this, window, cx| {
+                this.run_command(&sid, &name2, window, cx)
+            }))
+            .test_support(),
+        );
+    }
+    if !others.is_empty() {
+        list = list.child(title("Running".into()));
+        for (i, run) in others.iter().enumerate() {
+            list = list.child(
+                div()
+                    .id(eid("run-menu-running", i))
+                    .px(size(theme::SPACE_10))
+                    .py(size(theme::SPACE_2))
+                    .flex()
+                    .gap(size(theme::SPACE_6))
+                    .child(
+                        div()
+                            .text_color(color(theme::MUTED))
+                            .child(run.place.clone()),
+                    )
+                    .child(format!("{} :{}", run.name, run.port))
+                    .test_support(),
+            );
+        }
+    }
+    let edit = sid.clone();
+    list = list.child(
+        item(
+            "run-menu-edit".into(),
+            Codicon::Edit,
+            "Edit run commands\u{2026}".into(),
+            String::new(),
+        )
+        .on_click(act(shell, move |this, window, cx| {
+            this.edit_run_commands(&edit, window, cx)
+        }))
+        .test_support(),
+    );
+    deferred(list.test_support()).into_any_element()
 }
 
 /// Archive in the header of a merged worktree session (US3.1).
@@ -1608,7 +1932,7 @@ mod tests {
         let runs = cx.update(|cx| agents_entity.read(cx).runs.clone());
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].port.to_string(), port);
-        assert_eq!(label(cx, o.window, "run-open"), format!("api :{port}"));
+        assert_eq!(label(cx, o.window, "run-starting"), "api is starting");
         let tab = cx.update(|cx| {
             shell
                 .read(cx)

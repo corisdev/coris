@@ -574,6 +574,40 @@ impl Step {
         }))
     }
 
+    /// The steps of a call of an MCP server's tool, as Claude Code sends
+    /// them (`088` R1): its name, its input, then what it returned: `text`
+    /// and a picture in base64 ([`png`]).
+    pub fn mcp_call(
+        id: &str,
+        name: &str,
+        input: serde_json::Value,
+        status: ToolStatus,
+        text: &str,
+        picture: Option<String>,
+    ) -> Vec<Step> {
+        let status = match status {
+            ToolStatus::Failed => "failed",
+            _ => "completed",
+        };
+        let mut content = vec![serde_json::json!({ "type": "content",
+            "content": { "type": "text", "text": text } })];
+        content.extend(picture.map(|data| {
+            serde_json::json!({ "type": "content",
+                "content": { "type": "image", "mimeType": "image/png", "data": data } })
+        }));
+        vec![
+            Step::Notify(
+                serde_json::json!({ "sessionUpdate": "tool_call", "toolCallId": id,
+                "name": name, "title": name, "kind": "other", "status": "pending",
+                "rawInput": {} }),
+            ),
+            Step::Notify(serde_json::json!({ "sessionUpdate": "tool_call_update",
+                "toolCallId": id, "status": "in_progress", "rawInput": input })),
+            Step::Notify(serde_json::json!({ "sessionUpdate": "tool_call_update",
+                "toolCallId": id, "status": status, "content": content })),
+        ]
+    }
+
     /// Adds the steps played after an answer of `kind` (`None`: cancelled).
     pub fn then_on(mut self, kind: Option<PermissionOptionKind>, steps: Vec<Step>) -> Step {
         if let Step::AskPermission { branches, .. } = &mut self {
@@ -581,6 +615,20 @@ impl Step {
         }
         self
     }
+}
+
+/// A PNG of one color, in base64.
+pub fn png(w: u32, h: u32) -> String {
+    use base64::Engine as _;
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        w,
+        h,
+        image::Rgb([240, 240, 235]),
+    ))
+    .write_to(&mut out, image::ImageFormat::Png)
+    .expect("a PNG");
+    base64::engine::general_purpose::STANDARD.encode(out.into_inner())
 }
 
 /// An option's id, label and kind.

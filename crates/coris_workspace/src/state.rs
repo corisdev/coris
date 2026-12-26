@@ -11,7 +11,7 @@ use crate::session_writer::{SessionRows, SessionWriter};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -144,6 +144,11 @@ CREATE TABLE IF NOT EXISTS agent_options (
 CREATE TABLE IF NOT EXISTS project_formatter (
   folder TEXT PRIMARY KEY,
   json   TEXT NOT NULL
+);
+-- Version 17: the MCP servers the user has as a browser, by what they run
+-- (088 research R10). Never a settings layer.
+CREATE TABLE IF NOT EXISTS mcp_browser (
+  key TEXT PRIMARY KEY
 );
 ";
 
@@ -555,10 +560,30 @@ impl StateStore {
         Ok(())
     }
 
-    /// Forgets the trust of the MCP server with this key.
+    /// Whether the user has the MCP server with this key as a browser
+    /// (`088` FR-004).
+    pub fn is_browser(&self, key: &str) -> Result<bool, StateError> {
+        Ok(self
+            .conn
+            .prepare("SELECT 1 FROM mcp_browser WHERE key = ?1")?
+            .exists(params![key])?)
+    }
+
+    pub fn mark_browser(&self, key: &str) -> Result<(), StateError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO mcp_browser (key) VALUES (?1)",
+            params![key],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the trust of the MCP server with this key, and that it is a
+    /// browser.
     pub fn forget_mcp(&self, key: &str) -> Result<(), StateError> {
-        self.conn
-            .execute("DELETE FROM mcp_trust WHERE key = ?1", params![key])?;
+        for table in ["mcp_trust", "mcp_browser"] {
+            self.conn
+                .execute(&format!("DELETE FROM {table} WHERE key = ?1"), params![key])?;
+        }
         Ok(())
     }
 
@@ -985,7 +1010,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
         for table in [
             "recent",
             "layout",
@@ -1004,6 +1029,7 @@ mod tests {
             "session_entry",
             "session_file",
             "session_task",
+            "mcp_browser",
         ] {
             store
                 .conn
@@ -1222,6 +1248,37 @@ mod tests {
         assert!(!store.is_mcp_trusted("b").unwrap());
         store.forget_mcp("a").unwrap();
         assert!(!store.is_mcp_trusted("a").unwrap());
+    }
+
+    #[test]
+    fn a_browser_is_kept_by_key_and_forgotten_with_its_trust() {
+        let store = StateStore::in_memory();
+        store.trust_mcp("a", 1).unwrap();
+        assert!(!store.is_browser("a").unwrap());
+        store.mark_browser("a").unwrap();
+        store.mark_browser("a").unwrap();
+        assert!(store.is_browser("a").unwrap());
+        assert!(!store.is_browser("b").unwrap());
+        store.forget_mcp("a").unwrap();
+        assert!(!store.is_browser("a").unwrap());
+        assert!(!store.is_mcp_trusted("a").unwrap());
+    }
+
+    #[test]
+    fn a_version_16_database_gains_the_browsers() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = StateStore::open(dir.path()).unwrap();
+            store.trust_mcp("k", 1).unwrap();
+            store
+                .conn
+                .execute_batch("DROP TABLE mcp_browser; PRAGMA user_version = 16;")
+                .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(store.is_mcp_trusted("k").unwrap());
+        store.mark_browser("k").unwrap();
+        assert!(store.is_browser("k").unwrap());
     }
 
     #[test]

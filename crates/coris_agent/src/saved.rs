@@ -576,6 +576,8 @@ pub(crate) mod tests {
                 ended_at: Some(0),
                 subagent: Some(crate::Subagent::default()),
                 parent: None,
+                mcp: None,
+                pictures: vec![],
             })
         };
         let saved = SavedSession {
@@ -1083,6 +1085,8 @@ pub(crate) mod tests {
             ended_at: None,
             subagent: None,
             parent: None,
+            mcp: None,
+            pictures: vec![],
         })
     }
 

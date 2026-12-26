@@ -61,6 +61,8 @@ fn ran(id: usize, output: String) -> Entry {
         ended_at: Some(2),
         subagent: None,
         parent: None,
+        mcp: None,
+        pictures: vec![],
     })
 }
 

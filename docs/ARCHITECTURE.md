@@ -139,6 +139,16 @@ parsed with GPUI's SVG renderer and drawn at the zoom. A Markdown file preview
 uses the base `TextView` with Coris's own style (VS Code's preview in One
 Dark Pro); the chat keeps the component's.
 
+Pictures of tools (`088-browser-check`): a picture in a tool call's answer is
+kept with the call (`coris_agent::pictures`, saved with the session as it was
+sent) when it is a PNG, JPEG, WebP or GIF within the limits; only its head is
+read for that. Any other, and the oldest past the limit of a session, leave a
+line. One that is given by an address is never loaded. `coris_ui::tool_pictures`
+decodes those on screen off the UI thread, keeps the 16 used last for the
+window, and holds their room before they are there. Codex sends the answer of an
+MCP call in `rawOutput`, which `acp` reads when there is no `content`. The
+protocol log, Copy transcript and Export have the picture's name in its place.
+
 Diagrams (`079-markdown-diagrams`): a `mermaid` block in an agent's message, a
 plan or a preview is drawn once it is closed, and so is a `.mmd` file.
 
@@ -940,6 +950,16 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   matching `toolName` or the title forms `mcp__<server>__<tool>`,
   `<server>/<tool>`, `<server>.<tool>` and `<server>: <tool>` (research R3).
   Add server is a mode of the palette, as Clone Repository is.
+  - **The browser (`088`).** Coris has no browser of its own: Add server's
+    first type fills in Playwright's server, and `mcp::browser` holds what is
+    particular to it: the request "Check in Browser" writes, which servers can
+    be the browser, which options reach the user's own accounts, what a press
+    of the check finds (`Offer`), and what a refused connection says. A server
+    is the browser by the user's word only, kept by its `trust_key` in the
+    SQLite `mcp_browser` table, so a changed command is a browser no more.
+    `coris_ui::browser_check` puts the request into the message box, never
+    sends it, and draws what stands over the box: the offer, a server that is
+    not trusted or cannot start, an app that stopped or does not answer.
   - **In a session (`052`).** `/mcp` opens a popover over the composer
     (`mcp_popover.rs`, state in `SessionView.mcp`). Claude Code loads
     `<folder>/.mcp.json` and its own settings itself; Coris never reads,
@@ -1020,7 +1040,8 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   `coris_ui::worktree_run` runs the steps off the UI thread and draws a card
   with Retry, Skip and Stop. Run starts a command in a task terminal named
   "Run" with `PORT` set; runs stop when the session ends, closes, is
-  archived, or the window quits. The merge sweep records merged sessions,
+  archived, or the window quits. While one runs, Coris opens and closes a
+  connection to its port to know whether it listens (`port_answers`, `088`). The merge sweep records merged sessions,
   which offer Archive (stop runs, `git worktree remove`, `--force` only when
   the user ticks losing changes, `git branch -d`, then done). Reopen attaches
   a worktree to the session's branch again (`git worktree add <path>

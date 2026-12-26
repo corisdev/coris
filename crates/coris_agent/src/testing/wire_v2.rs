@@ -341,7 +341,7 @@ impl WireV2 {
                         "session": {
                             "prompt": { "image": on(&prompt["image"]),
                                         "embeddedContext": on(&prompt["embeddedContext"]) },
-                            "mcp": { "http": on(&caps["mcpCapabilities"]["http"]) },
+                            "mcp": { "stdio": {}, "http": on(&caps["mcpCapabilities"]["http"]) },
                             "fork": caps["sessionCapabilities"]["fork"],
                             "delete": caps["sessionCapabilities"]["delete"],
                             "additionalDirectories":

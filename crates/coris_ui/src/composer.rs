@@ -24,13 +24,17 @@ use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::dot;
 
+const STARTING: &str = "Starting\u{2026}";
+
 /// Why the composer does not take a message, if it does not.
 pub fn disabled_reason(info: &SessionInfo) -> Option<&'static str> {
     if info.in_terminal {
         return Some(crate::agent_sessions::CONTINUING_IN_TERMINAL);
     }
     match &info.state {
-        SessionState::Starting => Some("Starting\u{2026}"),
+        // Opened again: what is sent waits for the agent (`088` US2.7).
+        SessionState::Starting if info.agent_session_id.is_some() => None,
+        SessionState::Starting => Some(STARTING),
         SessionState::Failed { .. } => Some("The session failed: retry it from its row"),
         _ => None,
     }
@@ -837,6 +841,7 @@ pub fn render(
     let reason = disabled_reason(info);
     let hint = match &info.state {
         SessionState::Done => Some("Send a message to continue"),
+        SessionState::Starting => Some(STARTING),
         _ => reason,
     };
     let options = coris_agent::shown_options(&info.config);

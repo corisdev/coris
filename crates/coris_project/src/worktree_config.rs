@@ -5,7 +5,9 @@
 //! the folder and approved them.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 /// Where the file lives in a folder's main checkout.
 pub const CONFIG_PATH: &str = ".coris/worktree.toml";
@@ -186,6 +188,13 @@ impl Ports {
         port
     }
 
+    /// The command of the working copy `workdir` that was given `port`.
+    pub fn command_of(&self, workdir: &Path, port: u16) -> Option<&str> {
+        (self.given.iter())
+            .find(|((w, _), p)| w == workdir && **p == port)
+            .map(|((_, command), _)| command.as_str())
+    }
+
     /// The working copy's ports are given back (its session ended).
     pub fn release(&mut self, workdir: &Path) {
         self.given.retain(|(w, _), _| w != workdir);
@@ -197,9 +206,53 @@ pub fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
+/// How long an address of this machine may take to answer.
+const ANSWER: Duration = Duration::from_millis(200);
+
+/// Whether something listens on `port` on this machine, on either of the
+/// addresses `localhost` has (`088` R8). The connection is closed at once and
+/// nothing is written to it.
+pub fn port_answers(port: u16) -> bool {
+    [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ]
+    .into_iter()
+    .any(|ip| TcpStream::connect_timeout(&(ip, port).into(), ANSWER).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_answers_on_either_address_and_is_sent_nothing() {
+        use std::io::Read as _;
+        use std::net::TcpListener;
+        for ip in ["127.0.0.1", "::1"] {
+            // A machine may have no second address.
+            let Ok(listener) = TcpListener::bind((ip, 0)) else {
+                continue;
+            };
+            let port = listener.local_addr().unwrap().port();
+            assert!(port_answers(port), "{ip}");
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            stream.read_to_end(&mut got).unwrap();
+            assert_eq!(got, b"");
+            drop(listener);
+            assert!(!port_answers(port), "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_port_names_its_command_in_its_working_copy() {
+        let mut ports = Ports::default();
+        let web = ports.pick(Path::new("/a"), "web", |_| true);
+        let api = ports.pick(Path::new("/b"), "api", |_| true);
+        assert_eq!(ports.command_of(Path::new("/a"), web), Some("web"));
+        assert_eq!(ports.command_of(Path::new("/a"), api), None);
+    }
 
     #[test]
     fn the_file_reads_copy_setup_and_run_in_order() {

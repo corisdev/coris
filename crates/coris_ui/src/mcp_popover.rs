@@ -10,6 +10,7 @@ use coris_agent::SessionId;
 use coris_agent::mcp::session::{
     Init, LiveServer, McpAction, live_servers, parse_server_list, parse_status_markdown,
 };
+use coris_agent::mcp::{AddKind, browser, entry_from};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 
@@ -69,7 +70,8 @@ pub struct McpLive {
 
 /// Add server's form in the popover (US1b).
 pub struct AddForm {
-    pub http: bool,
+    /// Command, HTTP or Browser.
+    pub kind: AddKind,
     pub name: Entity<InputState>,
     pub value: Entity<InputState>,
     /// An index into the session's places to save to.
@@ -277,13 +279,38 @@ impl AgentSessions {
         };
         s.mcp.page = McpPage::Add;
         s.mcp.add = Some(AddForm {
-            http: false,
+            kind: AddKind::Command,
             name,
             value,
             place: 0,
             places_open: false,
             error: None,
         });
+        cx.notify();
+    }
+
+    /// Another type in Add server's form. Browser fills it in (`088`
+    /// US2.2); what it filled goes with it when it was not changed.
+    pub(crate) fn set_mcp_add_kind(
+        &mut self,
+        id: &SessionId,
+        kind: AddKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.session_mut(id).and_then(|s| s.mcp.add.as_mut()) else {
+            return;
+        };
+        let was = std::mem::replace(&mut form.kind, kind);
+        form.error = None;
+        for (input, ours) in [(&form.name, browser::NAME), (&form.value, browser::COMMAND)] {
+            input.update(cx, |i, cx| match (kind, was) {
+                (AddKind::Browser, AddKind::Browser) => {}
+                (AddKind::Browser, _) => i.set_value(ours, window, cx),
+                (_, AddKind::Browser) if i.value() == ours => i.set_value("", window, cx),
+                _ => {}
+            });
+        }
         cx.notify();
     }
 
@@ -800,9 +827,9 @@ use coris_agent::mcp::session::{ClaudeFrom, LiveSource, LiveStatus};
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, deferred, div,
+    AnyElement, ClickEvent, Div, ElementId, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, deferred, div,
 };
 
 use crate::Shell;
@@ -880,7 +907,7 @@ fn status_of(shown: Shown, dot: bool) -> Div {
         .child(shown.label)
 }
 
-fn button(id: String, label: &str, primary: bool) -> Stateful<Div> {
+pub(crate) fn button(id: String, label: &str, primary: bool) -> Stateful<Div> {
     div()
         .id(ElementId::Name(id.into()))
         .h(size(theme::MCP_BUTTON_HEIGHT))
@@ -1586,19 +1613,25 @@ fn add_page(
     id: &SessionId,
     cx: &mut Context<Shell>,
 ) -> Option<Div> {
-    let (http, name, value, place, places_open, error, places) = {
+    let (kind, name, value, place, places_open, error, places, installed) = {
         let a = agents.read(cx);
-        let f = a.session(id)?.mcp.add.as_ref()?;
+        let s = a.session(id)?;
+        let f = s.mcp.add.as_ref()?;
         (
-            f.http,
+            f.kind,
             f.name.clone(),
             f.value.clone(),
             f.place,
             f.places_open,
             f.error.clone(),
             a.mcp_places.clone(),
+            a.mcp_browsers.get(&s.info.folder).cloned(),
         )
     };
+    let http = kind == AddKind::Http;
+    let caution = entry_from(kind, &value.read(cx).value(), "")
+        .ok()
+        .and_then(|e| browser::warning(&e, kind == AddKind::Browser));
     let label = |text: &'static str| {
         div()
             .w(size(theme::MCP_ADD_LABEL_WIDTH))
@@ -1636,6 +1669,7 @@ fn add_page(
     let choice = |key: &'static str, text: &'static str, on: bool, left: bool| {
         div()
             .id(key)
+            .flex_none()
             .h(size(theme::MCP_ADD_SWITCH_HEIGHT))
             .px(size(theme::SPACE_10))
             .flex()
@@ -1713,7 +1747,14 @@ fn add_page(
                 }))
                 .test_support(),
         );
-    let kind = row()
+    let pick = |to: AddKind| {
+        let id = id.clone();
+        cx.listener(move |this: &mut Shell, _: &ClickEvent, window, cx| {
+            this.agents
+                .update(cx, |a, cx| a.set_mcp_add_kind(&id, to, window, cx));
+        })
+    };
+    let types = row()
         .pb(size(theme::SPACE_10))
         .child(label("Type"))
         .child(
@@ -1724,13 +1765,23 @@ fn add_page(
                 .border_color(color(theme::BORDER_STRONG))
                 .overflow_hidden()
                 .child(
-                    choice("mcp-add-command", "Command (stdio)", !http, false)
-                        .on_click(edit_form(id, |f| f.http = false, cx))
-                        .test_support(),
+                    choice(
+                        "mcp-add-command",
+                        "Command (stdio)",
+                        kind == AddKind::Command,
+                        false,
+                    )
+                    .on_click(pick(AddKind::Command))
+                    .test_support(),
                 )
                 .child(
                     choice("mcp-add-http", "HTTP", http, true)
-                        .on_click(edit_form(id, |f| f.http = true, cx))
+                        .on_click(pick(AddKind::Http))
+                        .test_support(),
+                )
+                .child(
+                    choice("mcp-add-browser", "Browser", kind == AddKind::Browser, true)
+                        .on_click(pick(AddKind::Browser))
                         .test_support(),
                 ),
         )
@@ -1741,12 +1792,46 @@ fn add_page(
                 .cursor_pointer()
                 .text_size(theme::text(theme::TEXT_SM))
                 .text_color(color(theme::PRIMARY))
-                .child("npm, pip, Docker, registry\u{2026}")
+                .child("npm, pip, Docker\u{2026}")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.open_mcp_settings(&more, None, Open::Settings, cx);
                 }))
                 .test_support(),
         );
+    // One browser is enough: the one there is, in place of the form.
+    if let Some(installed) = installed.filter(|_| kind == AddKind::Browser) {
+        let sid = id.clone();
+        return Some(
+            div().flex().flex_col().child(header).child(types).child(
+                row()
+                    .pb(size(theme::SPACE_14))
+                    .child(codicon(
+                        Codicon::Globe,
+                        theme::ICON_SIZE_SMALL,
+                        theme::MUTED,
+                    ))
+                    .child(
+                        div()
+                            .id("mcp-add-installed")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(theme::text(theme::TEXT_MCP_ADD))
+                            .aria_label(installed.line.clone())
+                            .child(SharedString::from(installed.line))
+                            .test_support(),
+                    )
+                    .child(
+                        button("mcp-add-show".into(), "Show", false)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_composer_menu(&sid, cx);
+                                this.show_mcp_server(installed.key.clone(), cx);
+                            }))
+                            .test_support(),
+                    ),
+            ),
+        );
+    }
     let chosen = places.get(place);
     let file = chosen
         .and_then(|p| p.file.as_ref())
@@ -1834,7 +1919,7 @@ fn add_page(
             .flex()
             .flex_col()
             .child(header)
-            .child(kind)
+            .child(types)
             .child(row().child(label("Name")).child(field(&name, None)))
             .child(
                 row()
@@ -1866,12 +1951,19 @@ fn add_page(
                     .text_size(theme::text(theme::TEXT_MCP_ADD))
                     .line_height(gpui_kit::relative(1.45))
                     .text_color(color(theme::MUTED))
-                    .child(if http {
-                        "If the server needs sign-in, Coris opens the page in your browser after you add it."
-                    } else {
-                        "Runs on your computer with your access. Coris asks you to trust a command once, and again if it changes."
+                    .child(match kind {
+                        AddKind::Http => "If the server needs sign-in, Coris opens the page in your browser after you add it.",
+                        AddKind::Browser => "Opens its own window, not signed in anywhere. Keep it that way: do not sign in to your real accounts in it.",
+                        _ => "Runs on your computer with your access. Coris asks you to trust a command once, and again if it changes.",
                     }),
             )
+            // "Trust and add" is the answer to this line too (`088` FR-006).
+            .children(caution.map(|text| {
+                div()
+                    .px(size(theme::SPACE_14))
+                    .pb(size(theme::SPACE_10))
+                    .child(crate::dialog::caution_line("mcp-add-caution", text))
+            }))
             .child(
                 div()
                     .flex()
@@ -1917,12 +2009,12 @@ impl Shell {
     /// Add server's button: the consent to run the command (US1b.2). The
     /// server is saved, trusted and listed as added; errors stay on the form.
     fn mcp_add_submit(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        use coris_agent::mcp::{AddKind, check_name, default_name, entry_from};
+        use coris_agent::mcp::{check_name, default_name};
         let places = self.mcp_places();
-        let Some((http, name, value, place)) = self.agents.read(cx).session(id).and_then(|s| {
+        let Some((kind, name, value, place)) = self.agents.read(cx).session(id).and_then(|s| {
             let f = s.mcp.add.as_ref()?;
             Some((
-                f.http,
+                f.kind,
                 f.name.read(cx).value().trim().to_owned(),
                 f.value.read(cx).value().to_string(),
                 f.place,
@@ -1932,11 +2024,6 @@ impl Shell {
         };
         let Some(place) = places.get(place) else {
             return;
-        };
-        let kind = if http {
-            AddKind::Http
-        } else {
-            AddKind::Command
         };
         let name = if name.is_empty() {
             default_name(kind, &value)
@@ -1957,7 +2044,8 @@ impl Shell {
                 return;
             }
         };
-        self.save_trusted_mcp(place.server(entry), window, cx);
+        let browser = kind == AddKind::Browser;
+        self.save_trusted_mcp(place.server(entry), browser, window, cx);
         self.agents.update(cx, |a, cx| {
             if let Some(s) = a.session_mut(id) {
                 s.mcp.added.push(name);
@@ -1967,6 +2055,14 @@ impl Shell {
                 cx.notify();
             }
         });
+        // Back to the request it was added for, with "Servers changed" over
+        // it (`088` US2.7).
+        if browser {
+            self.close_composer_menu(id, cx);
+            if let Some(s) = self.agents.read(cx).session(id) {
+                window.focus(&s.composer.read(cx).focus_handle(cx), cx);
+            }
+        }
     }
 
     /// Opens Settings › MCP servers with `server` of the session's folder
@@ -2328,7 +2424,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use coris_agent::testing::{FakeMcp, Script, Step};
     use coris_agent::{Entry, SessionId};
     use gpui_kit::TestAppContext;
@@ -2381,7 +2477,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn press(cx: &mut TestAppContext, o: &Opened, key: &str) {
+    pub(crate) fn press(cx: &mut TestAppContext, o: &Opened, key: &str) {
         let key = key.to_owned();
         with(cx, o.window, |w, cx| w.press(&key, cx));
         cx.run_until_parked();
@@ -2935,7 +3031,13 @@ mod tests {
     }
 
     /// Sets a field of Add server's form.
-    fn fill(cx: &mut TestAppContext, o: &Opened, id: &SessionId, name: &str, value: &str) {
+    pub(crate) fn fill(
+        cx: &mut TestAppContext,
+        o: &Opened,
+        id: &SessionId,
+        name: &str,
+        value: &str,
+    ) {
         let form = live(cx, o, id, |l| {
             let f = l.add.as_ref().unwrap();
             (f.name.clone(), f.value.clone())

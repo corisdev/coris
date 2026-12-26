@@ -254,6 +254,8 @@ pub struct SessionView {
     /// (`Main.dc.html` @ `33b7fe5`).
     pub groups: BTreeSet<usize>,
     pub running_since: Option<Instant>,
+    /// The header has no room for the words of the Run chip (`088` US1.2).
+    pub run_narrow: bool,
     /// The user confirmed a mode that skips permissions (R6).
     pub skip_confirmed: bool,
     /// The composer popup that is open, if any.
@@ -330,6 +332,9 @@ pub struct SessionView {
     /// The worktree being set up, or set up with its commands skipped
     /// (`065` US1).
     pub setup: Option<crate::worktree_run::SetupView>,
+    /// What stands over the message box about a check of the running app
+    /// (`088`).
+    pub check: crate::browser_check::CheckState,
     /// What the session's next save needs (`070`).
     save: SaveState,
 }
@@ -377,6 +382,7 @@ impl SessionView {
             expanded: BTreeSet::new(),
             groups: BTreeSet::new(),
             running_since: None,
+            run_narrow: false,
             skip_confirmed: false,
             menu: None,
             unfolded: None,
@@ -412,6 +418,7 @@ impl SessionView {
             missing_checkpoints: None,
             fork_context: None,
             setup: None,
+            check: Default::default(),
             save: SaveState::default(),
         }
     }
@@ -789,8 +796,8 @@ pub struct AgentSessions {
     pub ports: coris_project::worktree_config::Ports,
     /// Worktree sessions whose branch is merged into its base (`065` US3.1).
     pub merged: BTreeSet<SessionId>,
-    /// The session whose Run menu is open.
-    pub run_menu: Option<SessionId>,
+    /// The session whose Run menu is open, and the menu's focus.
+    pub run_menu: Option<(SessionId, gpui_kit::FocusHandle)>,
     /// Worktrees the user reopened after a merge: not removed again.
     pub reopened: BTreeSet<SessionId>,
     /// Each folder's `.coris/worktree.toml`, read again when it changes.
@@ -823,6 +830,8 @@ pub struct AgentSessions {
     pub(crate) mcp_known: BTreeMap<PathBuf, Vec<crate::mcp_popover::KnownServer>>,
     /// Where Add server in the popover can save (`052` US1b).
     pub(crate) mcp_places: Vec<crate::mcp_view::McpPlace>,
+    /// The folders that have a browser server already (`088` US2.3).
+    pub(crate) mcp_browsers: BTreeMap<PathBuf, crate::mcp_view::Installed>,
     /// The server lists whose "Servers changed" bar was dismissed, by
     /// session (`051` US7.2).
     mcp_dismissed: HashMap<SessionId, Vec<coris_agent::mcp::SessionServer>>,
@@ -899,6 +908,7 @@ impl AgentSessions {
             mcp: BTreeMap::new(),
             mcp_known: BTreeMap::new(),
             mcp_places: Vec::new(),
+            mcp_browsers: BTreeMap::new(),
             mcp_dismissed: HashMap::new(),
             task_redraw: false,
             task_clock: std::cell::Cell::new(false),
@@ -1923,6 +1933,10 @@ impl AgentSessions {
                 if !steered.is_empty() {
                     session.steer_fix(steered);
                 }
+                let silent = changes.iter().rev().find_map(|(_, e)| match e {
+                    Entry::Tool(call) => coris_agent::mcp::browser::refused_port(call),
+                    _ => None,
+                });
                 let asked = session.mirror(changes);
                 if reviewed {
                     session.reviews_changed();
@@ -1939,6 +1953,9 @@ impl AgentSessions {
                         folder: session.info.folder.clone(),
                         command,
                     });
+                }
+                if let Some(port) = silent {
+                    self.app_silent(id, port);
                 }
             }
             SessionEvent::Caps(caps) => {
@@ -2169,6 +2186,7 @@ impl AgentSessions {
         if session.info.in_terminal {
             return Err(CONTINUING_IN_TERMINAL.into());
         }
+        session.check = Default::default();
         // While the worktree is set up, messages wait (`065` FR-003).
         if let Some(setup) = session.setup.as_mut().filter(|s| !s.setup.is_done()) {
             setup.held.push(message);
@@ -2183,6 +2201,15 @@ impl AgentSessions {
                 session.info.queue.push(message, QueueKind::AfterTurn);
                 self.dirty.insert(id.clone());
             }
+            cx.notify();
+            return Ok(());
+        }
+        // One message waits for the session to open; the next for its turn.
+        let last = session.conversation.entries().last();
+        let waits = matches!(last, Some(Entry::User { state, .. }) if *state == SendState::Sending);
+        if session.info.state == SessionState::Starting && waits {
+            session.info.queue.push(message, QueueKind::AfterTurn);
+            self.dirty.insert(id.clone());
             cx.notify();
             return Ok(());
         }
@@ -6297,7 +6324,7 @@ pub(crate) mod window_tests {
     }
 
     /// Trusts every MCP server of the page, as Trust and start does.
-    fn trust_all_mcp(cx: &mut TestAppContext, o: &Opened) {
+    pub(crate) fn trust_all_mcp(cx: &mut TestAppContext, o: &Opened) {
         o.shell.update(cx, |shell, cx| {
             for row in shell.mcp_rows() {
                 shell.state.trust_mcp(&row.key, 0).unwrap();
@@ -6307,7 +6334,7 @@ pub(crate) mod window_tests {
         cx.run_until_parked();
     }
 
-    fn set_user_mcp(cx: &mut TestAppContext, o: &Opened, servers: serde_json::Value) {
+    pub(crate) fn set_user_mcp(cx: &mut TestAppContext, o: &Opened, servers: serde_json::Value) {
         o.shell.update(cx, |shell, cx| {
             shell
                 .settings

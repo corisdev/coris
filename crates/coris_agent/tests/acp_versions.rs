@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use coris_agent::mcp::{Launch, LaunchServer, McpLaunch};
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Conversation, Entry, PermissionOptionKind,
     ResolvedCommand, SessionEvent, SessionId, SessionModes, SessionState, Spawn, ToolKind, Via,
@@ -272,7 +273,7 @@ fn record() {
 }
 
 /// One prompt to a real Claude Code, allowing once whatever is asked.
-fn ask(version: u8, env: &[(&str, &str)], dir: &Path, prompt: &str) -> Vec<Entry> {
+fn ask(version: u8, env: &[(&str, &str)], mcp: McpLaunch, dir: &Path, prompt: &str) -> Vec<Entry> {
     let mut agent = definition("claude-code", version);
     let env = env.iter().map(|(k, v)| (k.to_string(), v.to_string()));
     agent.env.extend(env);
@@ -289,6 +290,7 @@ fn ask(version: u8, env: &[(&str, &str)], dir: &Path, prompt: &str) -> Vec<Entry
         suggestions: false,
     });
     let id = SessionId::new();
+    process.set_mcp(&id, mcp);
     process.open(id.clone(), dir.to_path_buf(), None);
     let mut mirror = Conversation::default();
     let mut sent = false;
@@ -355,7 +357,13 @@ fn code_review_hands_its_findings_over() {
         git(&["add", "."]);
         git(&["commit", "-qm", "total"]);
         std::fs::write(&file, good.replace("+= p", "= p")).unwrap();
-        let entries = ask(version, env, dir.path(), "/code-review low");
+        let entries = ask(
+            version,
+            env,
+            McpLaunch::default(),
+            dir.path(),
+            "/code-review low",
+        );
         let reviews: Vec<_> = entries
             .iter()
             .filter_map(|e| match e {
@@ -374,5 +382,79 @@ fn code_review_hands_its_findings_over() {
         s.spawn(|| review(1, &[], 1));
         s.spawn(|| review(2, &[], 1));
         s.spawn(|| review(2, &off, 0));
+    });
+}
+
+/// `088` R1: the picture a browser server takes comes with its call, over
+/// both versions. Needs `npx` and a browser on this computer; the page is
+/// one of this test.
+#[test]
+#[ignore = "uses the plan of whoever runs it"]
+fn a_tools_picture_comes_over() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            use std::io::{Read as _, Write as _};
+            let mut stream = stream;
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 14\r\n\
+                  Connection: close\r\n\r\n<h1>Orders</h1>",
+            );
+        }
+    });
+    // Version 2 takes absolute paths only, as Coris sends them.
+    let npx = std::process::Command::new("sh")
+        .args(["-c", "command -v npx"])
+        .output()
+        .unwrap();
+    let npx = PathBuf::from(String::from_utf8(npx.stdout).unwrap().trim());
+    let look = |version: u8| {
+        let dir = tempfile::tempdir().unwrap();
+        let args = ["-y", "@playwright/mcp@latest", "--isolated", "--headless"];
+        let mcp = McpLaunch {
+            servers: vec![LaunchServer {
+                name: "browser".into(),
+                launch: Launch::Stdio {
+                    command: npx.clone(),
+                    args: args.map(str::to_owned).to_vec(),
+                    env: Vec::new(),
+                },
+            }],
+            ..McpLaunch::default()
+        };
+        let prompt = format!(
+            "With the tools of the browser MCP server open http://localhost:{port}/ and take one \
+             screenshot, without a file name. Then answer: done"
+        );
+        let entries = ask(version, &[], mcp, dir.path(), &prompt);
+        let calls: Vec<_> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool(call) => Some(call),
+                _ => None,
+            })
+            .filter(|c| c.mcp.is_some())
+            .collect();
+        println!("version {version}: {calls:#?}");
+        let details: Vec<_> = calls
+            .iter()
+            .map(|c| c.mcp.as_ref().unwrap().detail.clone())
+            .collect();
+        assert!(
+            details.contains(&format!("localhost:{port}")),
+            "{details:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .flat_map(|c| &c.pictures)
+                .any(|p| p.size.is_some())
+        );
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| look(1));
+        s.spawn(|| look(2));
     });
 }

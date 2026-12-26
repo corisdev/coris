@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -49,6 +49,12 @@
 //! the code has changed, `=again` below an older card, `=none`, `=many`,
 //! `=stopped` and `=failed` without a list, `=diff` beside the code,
 //! `=review` the fix in Review, and `=narrow` in a narrow window.
+//!
+//! `browser` shows a turn that looked at the running app, with its pictures, as
+//! `BrowserCheck.dc.html` draws it (`088`): `browser=menu`, `=narrow` and
+//! `=starting` the chip of the app, `=offer`, `=choose`, `=add` and `=trust`
+//! the way to a browser, and `=untrusted`, `=failed`, `=stopped`, `=ended` and
+//! `=silent` what stands over the message box when it does not work.
 //!
 //! `diagrams` shows Mermaid diagrams in a message, as `Diagrams.dc.html`
 //! draws them (`079`); `diagrams=mistakes` ones that cannot be drawn,
@@ -670,7 +676,11 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         crate::edit_commands::init(cx);
         crate::keymap_view::init(cx);
     });
-    let sample = (view == "findings").then(findings_folder);
+    let sample = match view {
+        "findings" => Some(findings_folder()),
+        "browser" => Some(browser_folder()),
+        _ => None,
+    };
     let folder = sample.as_deref().unwrap_or(folder);
     let workspace = if view == "welcome" {
         coris_workspace::Workspace::default()
@@ -687,7 +697,14 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let settings = user_dir.join("settings.json");
     if matches!(
         view,
-        "chat" | "new-session" | "plan" | "findings" | "diagrams" | "tasks-running" | "task-output"
+        "chat"
+            | "new-session"
+            | "plan"
+            | "findings"
+            | "browser"
+            | "diagrams"
+            | "tasks-running"
+            | "task-output"
     ) {
         let fake = std::env::current_exe()
             .ok()
@@ -701,14 +718,32 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                 script.to_file(&file).expect("the script is written");
                 file.display().to_string()
             }
+            "browser" => {
+                let file = user_dir.join("browser.json");
+                let script = browser_script(query);
+                script.to_file(&file).expect("the script is written");
+                file.display().to_string()
+            }
             _ => "demo".to_owned(),
+        };
+        let servers = match (view, query) {
+            ("browser", "offer" | "add") => serde_json::json!([]),
+            ("browser", "failed") => {
+                serde_json::json!([{ "name": "browser", "command": "no-such-npx" }])
+            }
+            ("browser", _) => serde_json::json!([
+                { "name": "browser", "command": "/bin/sh", "args": ["--isolated"] },
+                { "name": "issue-tracker", "command": "/bin/sh", "args": ["issue-tracker-mcp"] },
+            ]),
+            _ => serde_json::json!([]),
         };
         std::fs::write(
             &settings,
             format!(
-                r#"{{ "agents": {{ "fake": {{ "name": "Fake", "acp": {{ "program": {}, "args": ["--script", {}] }} }} }} }}"#,
+                r#"{{ "agents": {{ "fake": {{ "name": "Fake", "acp": {{ "program": {}, "args": ["--script", {}] }} }} }}, "mcp": {{ "servers": {} }} }}"#,
                 serde_json::Value::from(fake.display().to_string()),
-                serde_json::Value::from(script)
+                serde_json::Value::from(script),
+                servers
             ),
         )
         .expect("the shot's settings");
@@ -741,7 +776,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .open_offscreen_window(
             size(
                 px(match (view, query) {
-                    ("findings", "narrow") => NARROW_WINDOW,
+                    ("findings" | "browser", "narrow") => NARROW_WINDOW,
                     _ => theme::WINDOW_WIDTH,
                 }),
                 px(theme::WINDOW_HEIGHT),
@@ -1892,6 +1927,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     if view == "findings" {
         sample_findings(&mut cx, window.into(), &shell, query, folder);
     }
+    if view == "browser" {
+        sample_browser(&mut cx, window.into(), &shell, query, folder);
+    }
     if view == "diagrams" {
         let folder = folder.canonicalize().expect("the folder exists");
         cx.update_window(window.into(), |_, window, cx| {
@@ -1945,6 +1983,15 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             std::thread::sleep(std::time::Duration::from_millis(20));
             let diagrams = cx.update(crate::diagrams::Diagrams::global);
             if cx.update(|cx| diagrams.read(cx).is_idle()) {
+                break;
+            }
+        }
+    }
+    if view == "browser" {
+        for _ in 0..100 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if cx.update(|cx| shell.read(cx).pictures.is_idle()) {
                 break;
             }
         }
@@ -2431,6 +2478,193 @@ fn sample_findings(
         }
         _ => {}
     }
+}
+
+const APP_PORT: u16 = 5173;
+
+/// A folder with an app to run.
+fn browser_folder() -> std::path::PathBuf {
+    let top = std::env::temp_dir()
+        .join("coris-shot")
+        .join("shop-platform");
+    std::fs::create_dir_all(top.join(".coris")).expect("the sample's folder");
+    std::fs::write(
+        top.join(".coris/worktree.toml"),
+        "[run]\nweb = \"pnpm dev --port $PORT\"\n",
+    )
+    .expect("a file of the sample");
+    top.canonicalize().expect("the folder exists")
+}
+
+/// What the agent does with its browser.
+fn browser_script(query: &str) -> coris_agent::testing::Script {
+    use coris_agent::ToolStatus;
+    use coris_agent::testing::{Script, Step, png};
+    use serde_json::json;
+    let url = format!("http://localhost:{APP_PORT}");
+    let call = |id: &str, tool: &str, input, picture| {
+        let name = format!("mcp__browser__browser_{tool}");
+        Step::mcp_call(id, &name, input, ToolStatus::Completed, "Done", picture)
+    };
+    let mut steps = vec![Step::say("", &["I will try the refund form."])];
+    match query {
+        "silent" => steps.extend(Step::mcp_call(
+            "t1",
+            "mcp__browser__browser_navigate",
+            json!({ "url": url }),
+            ToolStatus::Failed,
+            &format!("Error: page.goto: net::ERR_CONNECTION_REFUSED at {url}/"),
+            None,
+        )),
+        _ => {
+            steps.extend(call(
+                "t1",
+                "navigate",
+                json!({ "url": format!("{url}/refunds") }),
+                None,
+            ));
+            steps.extend(call("t2", "type", json!({ "text": "30.00" }), None));
+            steps.extend(call(
+                "t3",
+                "click",
+                json!({ "element": "Refund button" }),
+                None,
+            ));
+            steps.extend(call(
+                "t4",
+                "take_screenshot",
+                json!({}),
+                Some(png(1280, 720)),
+            ));
+        }
+    }
+    match query {
+        "ended" => steps.push(Step::WaitCancel),
+        _ => steps.push(Step::say(
+            "",
+            &["The form refuses an amount above what is left. An empty amount still goes through."],
+        )),
+    }
+    Script::new().on_prompt("*", steps)
+}
+
+/// The cards of `BrowserCheck.dc.html`, by a session of the fake agent.
+fn sample_browser(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    query: &str,
+    folder: &Path,
+) {
+    use crate::worktree_run::RunningCommand;
+    // A port that Coris gave, for the command it can name.
+    let port = cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            let agents = &shell.agents;
+            agents.update(cx, |a, _| a.ports.pick(folder, "web", |_| true))
+        })
+    });
+    let port = if query == "stopped" { port } else { APP_PORT };
+    let request = coris_agent::mcp::browser::request(port);
+    let looks = matches!(query, "" | "ended" | "silent");
+    let run = RunningCommand {
+        session: coris_agent::SessionId(String::new()),
+        workdir: folder.into(),
+        place: "main".into(),
+        name: "web".into(),
+        port,
+        terminal: 0,
+        listening: query != "starting",
+    };
+    let id = cx
+        .update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                for (i, row) in shell.mcp_rows().iter().enumerate() {
+                    let browser = i == 0 && !matches!(query, "choose" | "trust");
+                    if browser {
+                        shell.keep_as_browser(&row.server, cx);
+                    }
+                    if query != "untrusted" {
+                        shell.state.trust_mcp(&row.key, 0).expect("it is trusted");
+                    }
+                }
+                shell.refresh_mcp(cx);
+                let composer = shell.new_composer("Fake", window, cx);
+                let start = crate::agent_sessions::StartSession {
+                    agent_id: "fake".into(),
+                    folder: folder.into(),
+                    workdir: coris_agent::SessionWorkdir::Project(folder.into()),
+                    run_mode: coris_agent::RunMode::Chat,
+                    task: if looks {
+                        request.clone()
+                    } else {
+                        String::new()
+                    },
+                    attachments: Vec::new(),
+                    setup: None,
+                    attempt: None,
+                    choices: Vec::new(),
+                    folders: Vec::new(),
+                };
+                shell.agents.update(cx, |a, cx| {
+                    if query != "stopped" {
+                        a.runs.push(run.clone());
+                    }
+                    a.start(start, composer, cx)
+                })
+            })
+        })
+        .expect("the window is open")
+        .expect("the fake agent starts");
+    let agents = cx.update(|cx| shell.read(cx).agents.clone());
+    let wait = |cx: &mut VisualTestAppContext,
+                done: &dyn Fn(&crate::agent_sessions::SessionView) -> bool| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(50));
+            if cx.update(|cx| agents.read(cx).session(&id).is_some_and(done)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the sample of {query:?} did not get there");
+    };
+    if query == "ended" {
+        wait(cx, &|s| {
+            let mut entries = s.conversation.entries().iter();
+            entries.any(|e| matches!(e, coris_agent::Entry::Tool(c) if !c.pictures.is_empty()))
+        });
+        cx.update(|cx| {
+            agents.update(cx, |a, _| {
+                a.runs.clear();
+                a.app_ended(&run, &coris_terminal::ExitState::Code(1));
+            })
+        });
+        return;
+    }
+    wait(cx, &|s| s.info.state == coris_agent::SessionState::Idle);
+    if looks || query == "starting" {
+        return;
+    }
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| match query {
+            "menu" => shell.toggle_run_menu(&id, window, cx),
+            "trust" => {
+                let server = shell.mcp_rows()[0].server.clone();
+                shell.keep_as_browser(&server, cx);
+                shell.review_mcp(&server, window, cx);
+            }
+            _ => {
+                shell.check_in_browser(&id, port, window, cx);
+                match query {
+                    "add" => shell.add_browser(&id, window, cx),
+                    "choose" => agents.update(cx, |a, cx| a.choose_browser(&id, cx)),
+                    _ => {}
+                }
+            }
+        })
+    })
+    .expect("the window is open");
 }
 
 /// The messages of `Diagrams.dc.html` in a session of the fake agent.

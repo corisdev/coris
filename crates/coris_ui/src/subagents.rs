@@ -13,8 +13,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
-    div, rgba,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    WeakEntity, div, px, rgba,
 };
 
 use crate::Shell;
@@ -153,6 +153,9 @@ pub(crate) fn group_text(agents: &[Subagent]) -> String {
 
 /// A step's one line: its title's first line.
 fn step_label(call: &ToolCall) -> String {
+    if let Some(mcp) = &call.mcp {
+        return format!("{} {}", mcp.label(), mcp.detail).trim_end().into();
+    }
     call.title
         .lines()
         .next()
@@ -449,6 +452,7 @@ pub(crate) fn group_header(
 pub(crate) fn block(
     ix: usize,
     agent: &Subagent,
+    column: Pixels,
     shell: &WeakEntity<Shell>,
     sid: &SessionId,
     mono: &SharedString,
@@ -534,70 +538,77 @@ pub(crate) fn block(
         );
     let shown = agent.steps.len().min(theme::SUBAGENT_STEPS_SHOWN);
     let earlier = agent.steps.len() - shown;
-    let body = ((agent.open && !agent.steps.is_empty())
-        || agent.request.is_some()
-        || (agent.state == SubagentState::Failed && agent.error.is_some()))
-    .then(|| {
-        let (all_sid, all_id) = (sid.clone(), agent.id.clone());
-        div()
-            .id(eid("subagent-steps", ix))
-            .border_t_1()
-            .border_color(color(theme::SELECTED))
-            .pt(size(theme::SPACE_2))
-            .pb(size(theme::SPACE_8))
-            .pl(size(theme::SUBAGENT_STEPS_INSET))
-            .pr(size(theme::SPACE_12))
-            .flex()
-            .flex_col()
-            .gap(size(1.))
-            .when(agent.open, |d| {
-                d.children(
-                    agent
-                        .steps
-                        .iter()
-                        .enumerate()
-                        .skip(earlier)
-                        .map(|(n, call)| step_row(ix, n, call, mono)),
-                )
-                .when(earlier > 0, |d| {
-                    d.child(
-                        div()
-                            .id(eid("subagent-all-steps", ix))
-                            .mt(size(theme::SPACE_2))
-                            .cursor_pointer()
-                            .text_size(theme::text(theme::TEXT_SM))
-                            .text_color(color(theme::MUTED))
-                            .hover(|s| s.text_color(color(theme::FOREGROUND_BRIGHT)))
-                            .child(format!("Show all {} steps", agent.steps.len()))
-                            .on_click(act(shell, move |this, _, cx| {
-                                this.agents
-                                    .update(cx, |a, cx| a.open_subagent(&all_sid, &all_id, cx));
-                            }))
-                            .test_support(),
-                    )
+    let insets = theme::SUBAGENT_EDGE + theme::SUBAGENT_STEPS_INSET + theme::SPACE_12;
+    let column = column - size(insets) - px(1.);
+    let body =
+        ((agent.open && !agent.steps.is_empty())
+            || agent.request.is_some()
+            || (agent.state == SubagentState::Failed && agent.error.is_some()))
+        .then(|| {
+            let (all_sid, all_id) = (sid.clone(), agent.id.clone());
+            div()
+                .id(eid("subagent-steps", ix))
+                .border_t_1()
+                .border_color(color(theme::SELECTED))
+                .pt(size(theme::SPACE_2))
+                .pb(size(theme::SPACE_8))
+                .pl(size(theme::SUBAGENT_STEPS_INSET))
+                .pr(size(theme::SPACE_12))
+                .flex()
+                .flex_col()
+                .gap(size(1.))
+                .when(agent.open, |d| {
+                    d.children(agent.steps.iter().enumerate().skip(earlier).flat_map(
+                        |(n, call)| {
+                            let at = crate::tool_pictures::Place {
+                                row: format!("{ix}-{n}"),
+                                column,
+                                shell,
+                                sid,
+                            };
+                            let pictures = crate::tool_pictures::under([call], &at);
+                            std::iter::once(step_row(ix, n, call, mono)).chain(pictures)
+                        },
+                    ))
+                    .when(earlier > 0, |d| {
+                        d.child(
+                            div()
+                                .id(eid("subagent-all-steps", ix))
+                                .mt(size(theme::SPACE_2))
+                                .cursor_pointer()
+                                .text_size(theme::text(theme::TEXT_SM))
+                                .text_color(color(theme::MUTED))
+                                .hover(|s| s.text_color(color(theme::FOREGROUND_BRIGHT)))
+                                .child(format!("Show all {} steps", agent.steps.len()))
+                                .on_click(act(shell, move |this, _, cx| {
+                                    this.agents
+                                        .update(cx, |a, cx| a.open_subagent(&all_sid, &all_id, cx));
+                                }))
+                                .test_support(),
+                        )
+                    })
                 })
-            })
-            .children(
-                agent
-                    .request
-                    .as_ref()
-                    .map(|r| request_box(ix, agent, r, shell, sid, mono)),
-            )
-            .children(
-                agent
-                    .error
-                    .as_ref()
-                    .filter(|_| agent.state == SubagentState::Failed)
-                    .map(|e| {
-                        div()
-                            .pt(size(theme::SPACE_4))
-                            .text_size(theme::text(theme::TEXT_SM))
-                            .text_color(color(theme::DANGER))
-                            .child(e.clone())
-                    }),
-            )
-            .test_support()
-    });
+                .children(
+                    agent
+                        .request
+                        .as_ref()
+                        .map(|r| request_box(ix, agent, r, shell, sid, mono)),
+                )
+                .children(
+                    agent
+                        .error
+                        .as_ref()
+                        .filter(|_| agent.state == SubagentState::Failed)
+                        .map(|e| {
+                            div()
+                                .pt(size(theme::SPACE_4))
+                                .text_size(theme::text(theme::TEXT_SM))
+                                .text_color(color(theme::DANGER))
+                                .child(e.clone())
+                        }),
+                )
+                .test_support()
+        });
     // The purple left edge: the frame's color behind a 2 px inset.
     let frame = div()
         .rounded(size(theme::RADIUS_CARD))
@@ -843,7 +854,19 @@ pub(crate) fn pane(
                             .py(size(theme::SPACE_4))
                             .child(crate::background_tasks::card(task, shell, sid, mono))
                             .into_any_element(),
-                        None => step_row(usize::MAX, n, call, mono),
+                        None => {
+                            let at = crate::tool_pictures::Place {
+                                row: format!("pane-{n}"),
+                                column: size(theme::SIDE_CHAT_WIDTH - 2. * theme::SPACE_12)
+                                    - px(1.),
+                                shell,
+                                sid,
+                            };
+                            div()
+                                .child(step_row(usize::MAX, n, call, mono))
+                                .children(crate::tool_pictures::under([call], &at))
+                                .into_any_element()
+                        }
                     }
                 }),
             ))

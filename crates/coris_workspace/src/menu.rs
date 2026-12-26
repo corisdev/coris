@@ -412,6 +412,11 @@ const SESSION: Menu = Menu {
         act("Open Side Chat", "menu::OpenSideChat", "029-side-chat"),
         tog("Follow the Agent", "menu::FollowAgent", "030-agent-review"),
         act("Review Changes", "menu::ReviewChanges", SESSIONS),
+        act(
+            "Check in Browser",
+            "menu::CheckInBrowser",
+            "088-browser-check",
+        ),
         SEP,
         sub("Mode", Contents::Off, SESSIONS),
         sub("Model", Contents::Off, SESSIONS),
@@ -734,7 +739,7 @@ mod tests {
             ),
             (
                 "Session",
-                "New Session|New Session in Folder ›|Session History…|---|Stop Turn|Clear Conversation…|Compact Conversation|---|Open Side Chat|Follow the Agent|Review Changes|---|Mode ›|Model ›|Agent ›|---|Rename…|Mark as Done|Export as Markdown…|Copy Transcript|---|Show Usage|Agents and Usage…",
+                "New Session|New Session in Folder ›|Session History…|---|Stop Turn|Clear Conversation…|Compact Conversation|---|Open Side Chat|Follow the Agent|Review Changes|Check in Browser|---|Mode ›|Model ›|Agent ›|---|Rename…|Mark as Done|Export as Markdown…|Copy Transcript|---|Show Usage|Agents and Usage…",
             ),
             (
                 "Git",

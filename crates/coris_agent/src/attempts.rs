@@ -274,6 +274,8 @@ mod tests {
                 ended_at: Some(at + 1),
                 subagent: None,
                 parent: None,
+                mcp: None,
+                pictures: vec![],
             })
         };
         assert_eq!(last_agent_test(&[]), None);

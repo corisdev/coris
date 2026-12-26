@@ -1359,6 +1359,7 @@ dependencies = [
  "base64 0.22.1",
  "coris_git",
  "futures",
+ "image",
  "markdown",
  "nix",
  "semver",

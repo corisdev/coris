@@ -8,6 +8,7 @@
 //! value is never logged or shown: [`mask`] hides it in what a server
 //! prints, and `Debug` prints `***` (Principle IV).
 
+pub mod browser;
 mod probe;
 pub mod session;
 
@@ -305,7 +306,7 @@ pub fn status(server: &Server, trusted: bool, probe: Option<&ProbeState>) -> Sta
 pub enum Unresolved {
     #[error("{0} is not set.")]
     NotSet(String),
-    #[error("Needs a value \u{b7} not supported yet")]
+    #[error("Needs a value · not supported yet")]
     Input(String),
 }
 
@@ -649,6 +650,85 @@ pub fn servers_changed(started: &[SessionServer], now: &[SessionServer]) -> Serv
     diff
 }
 
+/// A call of a server's tool, as a step names it (`088` data-model.md
+/// `McpCall`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpCall {
+    pub server: String,
+    pub tool: String,
+    /// The address or text it was given, on one line; may be empty.
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// The longest detail kept.
+const DETAIL_MAX: usize = 500;
+
+impl McpCall {
+    /// From Claude Code's `mcp__<server>__<tool>`, or an input of the form
+    /// `{server, tool, arguments}`, as Codex sends it (`088` R2).
+    pub(crate) fn read(name: Option<&str>, input: Option<&Value>) -> Option<Self> {
+        let named = name
+            .and_then(|n| n.strip_prefix("mcp__")?.split_once("__"))
+            .map(|(server, tool)| (server.to_owned(), tool.to_owned()));
+        let (server, tool) = named.or_else(|| {
+            let input = input?;
+            input.get("arguments")?;
+            let text = |key: &str| Some(input.get(key)?.as_str()?.to_owned());
+            Some((text("server")?, text("tool")?))
+        })?;
+        Some(McpCall {
+            server,
+            tool,
+            detail: String::new(),
+        })
+    }
+
+    /// What the call's input says in a few words: the address, what it acts
+    /// on, or its first text. `None` when it has none yet.
+    pub(crate) fn detail_of(input: &Value) -> Option<String> {
+        let input = input
+            .get("arguments")
+            .filter(|_| input.get("server").is_some())
+            .unwrap_or(input)
+            .as_object()?;
+        let text = |key: &str| input.get(key)?.as_str().filter(|t| !t.trim().is_empty());
+        let detail = match (text("url"), text("element"), text("text")) {
+            (Some(url), ..) => ["http://", "https://"]
+                .iter()
+                .find_map(|p| url.strip_prefix(p))
+                .unwrap_or(url)
+                .trim_end_matches('/')
+                .to_owned(),
+            (_, Some(element), Some(text)) => format!("{element}: {text}"),
+            (_, Some(one), None) | (_, None, Some(one)) => one.to_owned(),
+            _ => ["key", "query"]
+                .into_iter()
+                .find_map(text)
+                .or_else(|| input.keys().find_map(|k| text(k)))?
+                .to_owned(),
+        };
+        Some(crate::short_line(&detail, DETAIL_MAX))
+    }
+
+    /// A tool that takes a picture of the page.
+    pub fn is_screenshot(&self) -> bool {
+        self.tool.contains("screenshot")
+    }
+
+    /// "browser · navigate": the tool without the server's name before
+    /// it.
+    pub fn label(&self) -> String {
+        let tool = self
+            .tool
+            .strip_prefix(&self.server)
+            .and_then(|t| t.strip_prefix(['_', '-']))
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&self.tool);
+        format!("{} · {tool}", self.server)
+    }
+}
+
 /// What Claude Code puts in tool names: anything but `[A-Za-z0-9_-]`
 /// becomes `_`.
 fn normalize(name: &str) -> String {
@@ -679,6 +759,8 @@ fn is_http_url(url: &str) -> bool {
 /// The types of server Add server offers (US3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddKind {
+    /// A command, filled in for the user ([`browser::COMMAND`], `088`).
+    Browser,
     Command,
     Http,
     Npm,
@@ -692,7 +774,7 @@ pub fn entry_from(kind: AddKind, input: &str, name: &str) -> Result<ServerEntry,
     let input = input.trim();
     if input.is_empty() {
         return Err(match kind {
-            AddKind::Command => "Enter a command.",
+            AddKind::Command | AddKind::Browser => "Enter a command.",
             AddKind::Http => "Enter a URL.",
             AddKind::Npm | AddKind::Pip => "Enter a package.",
             AddKind::Docker => "Enter an image.",
@@ -718,7 +800,7 @@ pub fn entry_from(kind: AddKind, input: &str, name: &str) -> Result<ServerEntry,
                 ..ServerEntry::default()
             });
         }
-        AddKind::Command => {
+        AddKind::Command | AddKind::Browser => {
             let mut words = split_command(input).into_iter();
             let program = words.next().unwrap_or_default();
             (program, words.collect())
@@ -740,6 +822,7 @@ pub fn default_name(kind: AddKind, input: &str) -> String {
     let words = split_command(input.trim());
     let first = words.first().map(String::as_str).unwrap_or_default();
     let base = match kind {
+        AddKind::Browser => browser::NAME.to_owned(),
         AddKind::Http => {
             let host = first
                 .split("://")

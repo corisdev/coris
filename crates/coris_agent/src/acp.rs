@@ -63,6 +63,8 @@ pub(crate) struct AgentInfo {
     pub delete: bool,
     /// The steering extension: `_meta.steering.supported`.
     pub steering: bool,
+    /// MCP servers that are commands: always in version 1 (`088` R9).
+    pub mcp_stdio: bool,
     /// `mcpCapabilities`: MCP servers over HTTP and over SSE (`051`).
     pub mcp_http: bool,
     pub mcp_sse: bool,

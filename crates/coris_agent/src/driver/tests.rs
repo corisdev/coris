@@ -308,6 +308,46 @@ fn a_session_opened_while_starting_fails_with_the_process() {
     ));
 }
 
+/// `088` US3: the picture of a server's tool, over each version, and in the
+/// session when it is saved and read again.
+#[test]
+fn a_tools_picture_comes_with_its_call() {
+    let tmp = dir();
+    let script = Script::new().on_prompt(
+        "look",
+        Step::mcp_call(
+            "t",
+            "mcp__browser__browser_take_screenshot",
+            serde_json::json!({ "element": "page" }),
+            ToolStatus::Completed,
+            "Took it",
+            Some(crate::testing::png(3, 2)),
+        ),
+    );
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "look");
+    let entries = h.entries(&id);
+    let call = entries
+        .iter()
+        .find_map(|e| match e {
+            Entry::Tool(call) => Some(call),
+            _ => None,
+        })
+        .unwrap();
+    let mcp = call.mcp.as_ref().unwrap();
+    assert_eq!(
+        (&*mcp.server, &*mcp.detail, &call.output[..]),
+        ("browser", "", &["Took it".to_owned()][..])
+    );
+    assert_eq!(call.pictures.len(), 1);
+    assert_eq!(call.pictures[0].size, Some((3, 2)));
+    assert!(call.pictures[0].at > 0);
+    let json = serde_json::to_string(call).unwrap();
+    assert_eq!(&serde_json::from_str::<ToolCall>(&json).unwrap(), call);
+}
+
 #[test]
 fn tool_calls_change_in_place() {
     let tmp = dir();

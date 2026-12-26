@@ -682,6 +682,15 @@ pub const TIMELINE_LINE_HEIGHT: f32 = 22.;
 pub const TIMELINE_ROW_HEIGHT: Dense = Dense(26., 22.);
 pub const TIMELINE_CHEVRON: f32 = 12.;
 pub const TIMELINE_BODY_INSET: f32 = 20.;
+/// The chip of a running app (`088`): the line around and in it, the widest
+/// name of a command, the room the session's title keeps, and what the words
+/// "Check in Browser" and "Stop" take.
+pub const RUN_BORDER: u32 = 0x4d6b3c;
+pub const RUN_NAME_WIDTH: f32 = 140.;
+pub const RUN_TITLE_ROOM: f32 = 160.;
+pub const RUN_WORDS: f32 = 180.;
+/// The highest a picture of a tool is before "Show all" (`088`).
+pub const PICTURE_HEIGHT: f32 = 320.;
 pub const TIMELINE_CODE_LINE_HEIGHT: f32 = 19.;
 pub const TIMELINE_ADDED: u32 = 0x292f2b;
 pub const TIMELINE_REMOVED: u32 = 0x30272b;

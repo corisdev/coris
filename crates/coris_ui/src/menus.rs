@@ -35,6 +35,7 @@ actions!(
         AddNextOccurrence,
         AgentsAndUsage,
         CheckForUpdates,
+        CheckInBrowser,
         CheckoutTo,
         ClearConversation,
         ClearTerminal,
@@ -539,6 +540,7 @@ impl Shell {
         let can_mark_done = selected.is_some_and(|s| !s.info.done);
         // Session › Review Changes: once the session changed a file (`030`).
         let can_review = selected.is_some_and(|s| !s.review.turns().is_empty());
+        let can_check = self.checkable(cx).is_some();
         let selected_chat = selected.is_some();
         let side_chat = agents
             .selected_id()
@@ -775,6 +777,11 @@ impl Shell {
                     }
                 }))
             })
+            .when(can_check, |el| {
+                el.on_action(cx.listener(|this, _: &CheckInBrowser, window, cx| {
+                    this.check_command(window, cx)
+                }))
+            })
             .when(side_chat, |el| {
                 el.on_action(cx.listener(|this, _: &OpenSideChat, window, cx| {
                     if let Some(id) = this.agents.read(cx).selected_id().cloned() {
@@ -807,7 +814,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::CenterTab;
     use crate::files::tests::{Opened, open_proj, write};
@@ -838,14 +845,14 @@ mod tests {
         )
     }
 
-    fn available(cx: &mut TestAppContext, o: &Opened, action: &dyn Action) -> bool {
+    pub(crate) fn available(cx: &mut TestAppContext, o: &Opened, action: &dyn Action) -> bool {
         let action = action.boxed_clone();
         with(cx, o.window, move |w, cx| {
             w.is_action_available(&*action, cx)
         })
     }
 
-    fn dispatch(cx: &mut TestAppContext, o: &Opened, action: impl Action) {
+    pub(crate) fn dispatch(cx: &mut TestAppContext, o: &Opened, action: impl Action) {
         with(cx, o.window, move |w, cx| {
             w.dispatch_action(action.boxed_clone(), cx)
         });

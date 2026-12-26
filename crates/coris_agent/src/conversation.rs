@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::compose::{OutgoingMessage, prompt_text};
 use crate::findings::{CodeReview, Report, ReviewEnd, review_command};
+use crate::mcp::McpCall;
+use crate::pictures::{self, LeftOut, ToolPicture};
 use crate::plan::{PlanReview, PlanState};
 use crate::saved::Marks;
 use crate::{RequestId, now_millis};
@@ -489,6 +491,12 @@ pub struct ToolCall {
     /// The sub-agent call this call was made by, if any (`037`).
     #[serde(default)]
     pub parent: Option<String>,
+    /// Set when the call is one of an MCP server's tools (`088`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpCall>,
+    /// The pictures the tool returned (`088`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<ToolPicture>,
 }
 
 /// A sub-agent the agent started: from Claude Code's Agent (or Task) tool
@@ -607,6 +615,14 @@ impl ToolGroup {
 }
 
 impl ToolCall {
+    /// A tool for screenshots ended well and handed none over (`088`
+    /// US3.4).
+    pub fn lost_picture(&self) -> bool {
+        self.status == ToolStatus::Completed
+            && self.pictures.is_empty()
+            && self.mcp.as_ref().is_some_and(McpCall::is_screenshot)
+    }
+
     /// A sub-agent's state as reported, else as its call's status; `None`
     /// for a call that runs no sub-agent. Waiting comes from the
     /// conversation ([`Conversation::subagent_state`]).
@@ -659,7 +675,16 @@ pub struct ToolCallFields {
     pub line: Option<u32>,
     pub command: Option<String>,
     pub output: Option<Vec<String>>,
+    /// The pictures among its output, set together with `output` (`088`).
+    #[serde(default)]
+    pub pictures: Option<Vec<ToolPicture>>,
     pub diffs: Option<Vec<ProposedDiff>>,
+    /// The call is one of an MCP server's tools (`088`).
+    #[serde(default)]
+    pub mcp: Option<McpCall>,
+    /// What its input says in a few words; kept only for such a call.
+    #[serde(default)]
+    pub detail: Option<String>,
     /// The call runs a sub-agent; an empty kind or prompt keeps the one known.
     pub subagent: Option<Subagent>,
     pub parent: Option<String>,
@@ -1091,6 +1116,13 @@ impl Conversation {
                     self.unsaved.0.insert(i);
                 }
             }
+        }
+        // The session may be older than what the change comes from.
+        if let Some(Entry::Tool(call)) = self.entries.get(change.index())
+            && !call.pictures.is_empty()
+        {
+            let dropped = self.drop_old_pictures();
+            self.unsaved.0.extend(dropped);
         }
     }
 
@@ -1882,6 +1914,8 @@ impl Conversation {
                     ended_at: None,
                     subagent: None,
                     parent: None,
+                    mcp: None,
+                    pictures: Vec::new(),
                 }));
                 let i = self.entries.len() - 1;
                 (i, Change::Appended(i))
@@ -1937,6 +1971,25 @@ impl Conversation {
         {
             call.output = output;
         }
+        if let Some(new) = fields.pictures
+            && !(upsert && new.is_empty())
+        {
+            call.pictures = new;
+        }
+        if let Some(mcp) = fields.mcp {
+            let detail = call.mcp.take().map(|m| m.detail);
+            call.mcp = Some(McpCall {
+                detail: detail.unwrap_or_default(),
+                ..mcp
+            });
+        }
+        // The input of a screenshot is how to take it.
+        if let Some(mcp) = &mut call.mcp
+            && let Some(detail) = fields.detail
+            && !mcp.is_screenshot()
+        {
+            mcp.detail = detail;
+        }
         if let Some(diffs) = fields.diffs
             && !(upsert && diffs.is_empty())
         {
@@ -1955,12 +2008,37 @@ impl Conversation {
         {
             call.kind = ToolKind::Create;
         }
-        match self.hand_over(index, now) {
+        let mut changes = match self.hand_over(index, now) {
             // A call that came all at once was never drawn.
             Some(changes) if changes[..] == [Change::Changed(index)] => vec![change],
             Some(changes) => changes,
             None => vec![change],
+        };
+        changes.extend(self.drop_old_pictures().into_iter().map(Change::Changed));
+        changes
+    }
+
+    /// Takes the data of the oldest pictures past what a session keeps
+    /// (`088` R6); the entries that changed.
+    fn drop_old_pictures(&mut self) -> Vec<usize> {
+        let (mut kept, mut bytes, mut changed) = (0, 0, Vec::new());
+        for (i, entry) in self.entries.iter_mut().enumerate().rev() {
+            let Entry::Tool(call) = entry else { continue };
+            for picture in call.pictures.iter_mut().rev() {
+                if picture.data.is_none() {
+                    continue;
+                }
+                kept += 1;
+                bytes += picture.bytes;
+                if kept > pictures::MAX_IN_SESSION || bytes > pictures::MAX_SESSION_BYTES {
+                    picture.leave_out(LeftOut::Old);
+                    if changed.last() != Some(&i) {
+                        changed.push(i);
+                    }
+                }
+            }
         }
+        changed
     }
 
     /// A child session's report: creates its call the first time, then
@@ -2282,6 +2360,8 @@ mod group_tests {
             ended_at: None,
             subagent: None,
             parent: None,
+            mcp: None,
+            pictures: vec![],
         }
     }
 
@@ -2985,10 +3065,7 @@ mod tests {
             command: None,
             output: Some(vec![]),
             diffs: Some(vec![]),
-            subagent: None,
-            parent: None,
-            findings_call: false,
-            report: None,
+            ..ToolCallFields::default()
         }
     }
 
@@ -3018,6 +3095,140 @@ mod tests {
             Some(42),
             "an update without locations keeps the line"
         );
+    }
+
+    /// `bytes` is what the picture says it has; the limits go by that.
+    fn picture(at: u64, bytes: u64) -> ToolPicture {
+        ToolPicture {
+            mime: "image/png".into(),
+            bytes,
+            size: Some((1, 1)),
+            at,
+            data: Some(crate::pictures::PictureData([1u8].into())),
+            left_out: None,
+        }
+    }
+
+    fn with_pictures(id: &str, pictures: Vec<ToolPicture>) -> Update {
+        Update::ToolCallUpdate(ToolCallFields {
+            id: id.into(),
+            pictures: Some(pictures),
+            ..ToolCallFields::default()
+        })
+    }
+
+    fn call(c: &Conversation, i: usize) -> &ToolCall {
+        match &c.entries()[i] {
+            Entry::Tool(t) => t,
+            _ => panic!("a tool call"),
+        }
+    }
+
+    /// `088` contracts/wire.md: an update without the fields changes
+    /// nothing, and neither does an empty input.
+    #[test]
+    fn a_servers_call_keeps_its_name_its_detail_and_its_pictures() {
+        let mut c = Conversation::default();
+        c.apply(Update::ToolCall(ToolCallFields {
+            id: "t".into(),
+            mcp: McpCall::read(Some("mcp__browser__browser_navigate"), None),
+            ..ToolCallFields::default()
+        }));
+        for detail in [Some("localhost:5173"), None] {
+            c.apply(Update::ToolCallUpdate(ToolCallFields {
+                id: "t".into(),
+                detail: detail.map(str::to_owned),
+                ..ToolCallFields::default()
+            }));
+        }
+        c.apply(Update::ToolCallUpdate(ToolCallFields {
+            id: "t".into(),
+            mcp: McpCall::read(Some("mcp__browser__browser_navigate"), None),
+            ..ToolCallFields::default()
+        }));
+        let mcp = call(&c, 0).mcp.clone().unwrap();
+        assert_eq!(
+            (mcp.label().as_str(), mcp.detail.as_str()),
+            ("browser · navigate", "localhost:5173")
+        );
+        c.apply(with_pictures("t", vec![picture(1, 1)]));
+        c.apply(Update::ToolCallUpdate(ToolCallFields {
+            id: "t".into(),
+            status: Some(ToolStatus::Completed),
+            ..ToolCallFields::default()
+        }));
+        assert_eq!(call(&c, 0).pictures.len(), 1);
+        // Another tool's input is not a detail of anything.
+        c.apply(Update::ToolCallUpdate(ToolCallFields {
+            detail: Some("x".into()),
+            ..tool("other")
+        }));
+        assert_eq!(call(&c, 1).mcp, None);
+    }
+
+    #[test]
+    fn a_screenshot_without_a_picture_is_lost() {
+        let mut c = Conversation::default();
+        let name = "mcp__browser__browser_take_screenshot";
+        c.apply(Update::ToolCall(ToolCallFields {
+            mcp: McpCall::read(Some(name), None),
+            ..tool("t")
+        }));
+        assert!(!call(&c, 0).lost_picture(), "it still runs");
+        c.apply(Update::ToolCallUpdate(ToolCallFields {
+            id: "t".into(),
+            status: Some(ToolStatus::Completed),
+            ..ToolCallFields::default()
+        }));
+        assert!(call(&c, 0).lost_picture());
+        c.apply(with_pictures("t", vec![picture(1, 1)]));
+        assert!(!call(&c, 0).lost_picture());
+    }
+
+    /// `088` R6: the newest 100 pictures and 50 MB; the entries that lose
+    /// one are saved again, and a mirror ends the same.
+    #[test]
+    fn the_oldest_pictures_make_room() {
+        let kept = |c: &Conversation| -> Vec<usize> {
+            (0..c.entries().len())
+                .map(|i| {
+                    (call(c, i).pictures.iter())
+                        .filter(|p| p.data.is_some())
+                        .count()
+                })
+                .collect()
+        };
+        let mut c = Conversation::default();
+        let mut mirror = Conversation::default();
+        let add = |c: &mut Conversation, mirror: &mut Conversation, id: &str, new| {
+            c.apply(Update::ToolCall(tool(id)));
+            let changes = c.apply(with_pictures(id, new));
+            for i in 0..c.entries().len() {
+                let change = match i < mirror.entries().len() {
+                    true => Change::Changed(i),
+                    false => Change::Appended(i),
+                };
+                mirror.mirror(change, c.entries()[i].clone());
+            }
+            changes
+        };
+        add(&mut c, &mut mirror, "a", vec![picture(1, 1), picture(2, 1)]);
+        add(
+            &mut c,
+            &mut mirror,
+            "b",
+            (0..98).map(|n| picture(n, 1)).collect(),
+        );
+        assert_eq!(kept(&c), [2, 98]);
+        let changes = add(&mut c, &mut mirror, "c", vec![picture(9, 1)]);
+        assert_eq!(kept(&c), [1, 98, 1]);
+        assert_eq!(changes, [Change::Changed(2), Change::Changed(0)]);
+        assert_eq!(call(&c, 0).pictures[0].left_out, Some(LeftOut::Old));
+        assert_eq!(kept(&mirror), kept(&c));
+
+        add(&mut c, &mut mirror, "d", vec![picture(9, 49_999_998)]);
+        assert_eq!(kept(&c), [0, 1, 1, 1], "50 MB with the two before it");
+        assert_eq!(kept(&mirror), kept(&c));
     }
 
     #[test]

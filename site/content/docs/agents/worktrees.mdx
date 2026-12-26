@@ -29,7 +29,16 @@ Copied paths must stay inside the folder. A path that leads outside is refused.
 
 With `[run]` commands, the session header has a **Run** button. The command starts in a terminal tab
 named "Run", with `PORT` set to a port that belongs to that worktree, so several sessions can run the
-project at once. Click the port to open it in the browser.
+project at once. Once the app answers, click the port to open it in your browser.
+
+## Check in Browser
+
+**Check in Browser**, beside the port, writes a request into the message box: the agent opens the app in its
+own browser, tries what it changed and tells you what works. Nothing is sent until you press Enter, so you
+can add what to try. The pictures it takes show in the chat; press one to see it large.
+
+The agent needs a [browser server](/docs/agents/mcp#a-browser-for-the-agent) for this. Without one, Coris
+offers to add it. If the app stops while the agent looks at it, the chat says so with **Run Again**.
 
 ## Approval
 

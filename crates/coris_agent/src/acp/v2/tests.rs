@@ -1106,3 +1106,11 @@ fn a_findings_call_is_named_once() {
     assert_eq!(whole.report.unwrap().level.as_deref(), Some("low"));
     assert!(send(json!({ "status": "completed" })).report.is_none());
 }
+
+/// A tool call's update as the interface gets it.
+pub(crate) fn tool_update(json: Value) -> ToolCallFields {
+    let SessionUpdate::ToolCallUpdate(t) = serde_json::from_value(json).unwrap() else {
+        panic!("a tool call")
+    };
+    tool_fields(t).0
+}

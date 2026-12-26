@@ -1230,8 +1230,29 @@ pub struct TrustMcp {
     pub remote: bool,
     /// The settings file, as the footer of Settings writes it.
     pub saved_to: SharedString,
+    /// What to mind about a browser (`088` FR-006).
+    pub caution: Option<&'static str>,
     pub on_trust: Action,
     pub on_open_config: Action,
+}
+
+/// Text beside a yellow warning sign.
+pub(crate) fn caution_line(id: &'static str, text: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_start()
+        .gap(size(theme::SPACE_8))
+        .text_size(theme::text(theme::TEXT_MCP_ADD))
+        .text_color(color(theme::FOREGROUND))
+        .child(div().flex_none().pt(size(theme::SPACE_2)).child(codicon(
+            Codicon::Warning,
+            theme::ICON_SIZE_SMALL,
+            theme::WARNING,
+        )))
+        .child(div().flex_1().min_w_0().child(text))
+        .aria_label(text)
+        .test_support()
 }
 
 pub fn trust_mcp(d: TrustMcp, window: &mut Window, cx: &mut App) {
@@ -1240,6 +1261,7 @@ pub fn trust_mcp(d: TrustMcp, window: &mut Window, cx: &mut App) {
         target,
         remote,
         saved_to,
+        caution,
         on_trust,
         on_open_config,
     } = d;
@@ -1280,7 +1302,8 @@ pub fn trust_mcp(d: TrustMcp, window: &mut Window, cx: &mut App) {
                 .child(format!(
                     "Agents in this workspace can then call its tools. Each call still goes \
                      through Permissions. Saved to {saved_to}."
-                ));
+                ))
+                .children(caution.map(|text| caution_line("dialog-mcp-caution", text)));
             let config = on_open_config.clone();
             let link = div()
                 .id("dialog-open-config")

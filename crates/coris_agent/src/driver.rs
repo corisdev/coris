@@ -2449,6 +2449,7 @@ impl Driver {
                     close: self.info.close,
                     delete: self.info.delete,
                     steering: self.info.steering,
+                    mcp_stdio: self.info.mcp_stdio,
                     mcp_http: self.info.mcp_http,
                     mcp_sse: self.info.mcp_sse,
                 };
