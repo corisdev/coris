@@ -78,7 +78,7 @@ The developer has no browser server. Coris offers one, they press "Trust and add
 4. **Given** the entry is added, **When** the user confirms, **Then** the trust question of `051` is asked, with the line about real accounts. In the composer "Trust and add" is that answer. Cancel writes nothing and starts nothing.
 5. **Given** a browser server whose command uses a profile, a running browser or saved sign-ins, **When** trust is asked, **Then** a yellow line warns that it may act in the user's name.
 6. **Given** "Use one I have…", **When** pressed, **Then** it lists the session's servers with level and command. The chosen one is remembered on this computer; when its command changes, it is no longer taken for a browser and trust is asked again.
-7. **Given** the server was added while the session was open, **When** the request is in the message box, **Then** "Servers changed: + browser" offers "Reload session". Enter pressed while it reloads sends once the agent is back. Sent without a reload, the message goes out as it is.
+7. **Given** the server was added while the session was open, **When** the request is in the message box, **Then** "Servers changed: + browser" offers "Reload session". Enter pressed while it reloads sends once the agent is back. Sent without a reload, the message goes out as it is. *Implementation, 2026-12-26*: until now the message box took no key while a session opened again; it does now, and a second message waits in the queue.
 
 ---
 
@@ -94,7 +94,7 @@ The chat shows "navigate", "type", "click" and a picture of the page, then the a
 
 1. **Given** browser calls, **When** they show, **Then** each is a step as any tool call, with the server, the tool, and the address or text it was given.
 2. **Given** a call that needs permission, **When** it comes, **Then** the usual card asks. Nothing is allowed because it is a browser.
-3. **Given** a tool that returns a picture, **When** it arrives, **Then** it shows under the step, no wider than the chat and cut at 320 px of height with "Show all"; a click opens it large.
+3. **Given** a tool that returns a picture, **When** it arrives, **Then** it shows under the step, no wider than the chat and cut at 320 px of height with "Show all"; a click opens it large. *Planning, 2026-12-26*: it stays in view when the group of steps around it closes.
 4. **Given** a screenshot tool that returned no picture, **When** the step ends, **Then** it says "The agent took a picture but did not pass it on."
 5. **Given** the answer, **When** it shows, **Then** it is an ordinary message. Coris adds no badge, no pass and no fail.
 
@@ -138,7 +138,7 @@ The chat shows "navigate", "type", "click" and a picture of the page, then the a
 - **FR-003**: The chip MUST offer the check only while the command runs and its port accepts a connection. Finding that out MUST NOT send a request to the app beyond opening a connection on this computer.
 - **FR-004**: A server MUST count as a browser only if the user added it with the entry or chose it. This MUST be kept on this computer, tied to the server as `051` FR-003 ties trust, and MUST NOT be read from a settings file of a workspace or folder.
 - **FR-005**: The entry MUST go through Add server and the trust question of `051` unchanged. Coris MUST NOT install or start it before that.
-- **FR-006**: The warning about real accounts MUST show for options that join a running browser, use a stored profile or load saved sign-ins. The list is part of the plan; an unknown option is not called safe.
+- **FR-006**: The warning about real accounts MUST show for options that join a running browser, use a stored profile or load saved sign-ins. The list is part of the plan; an unknown option is not called safe. *Planning, 2026-12-26*: `--config` and the environment variables of these options count too (research R5).
 - **FR-007**: Browser calls MUST be decided by the mode, the rules of `015` and the agent as any tool call.
 - **FR-008**: Pictures that a tool returns MUST be drawn from the data in the answer only. Coris MUST NOT load one from an address or a path that a tool names. Size, kind and number MUST be limited before a picture is decoded.
 - **FR-009**: Pictures MUST be saved with the session, MUST NOT be logged, and MUST be left out of the text of Copy transcript and Export, where a line names them.
@@ -184,6 +184,7 @@ The chat shows "navigate", "type", "click" and a picture of the page, then the a
 
 - Seen on 2026-12-25: `@playwright/mcp` 0.0.88 has `--isolated`, and besides `--extension` and `--user-data-dir` also `--cdp-endpoint`, `--endpoint` and `--storage-state`, which can reach a signed-in browser. It shows its window unless told otherwise.
 - The command names no fixed version (`@latest`), as the design has it. A new release then runs without a new question, as with every server added this way in `051`. The user can write a version into the command.
-- **Not tried yet**, first in the plan: that Claude Code and Codex pass a tool's picture on over the protocol, in both versions, and that the server and its window end with the session when one agent process serves several.
-- The browser itself may have to be downloaded on first use; what the user sees then is part of the plan.
+- *Planning, 2026-12-26*: tried with Claude Code: a tool's picture comes over the protocol, and the server ends with its window when the session is closed, also when one agent process serves several (research R1, R3). Codex was read, not tried: it hands the picture over in another field, which Coris reads now.
+- *Planning, 2026-12-26*: the server downloads no browser. Without one its call fails with the command that installs it; the agent tells the user, and running it asks like any command (research R4).
+- *Planning, 2026-12-26*: limits for pictures: PNG, JPEG, WebP and the first picture of a GIF; 10 MB and 50 million pixels each; 8 in a call; the newest 100 or 50 MB in a session (research R6).
 - User Stories 1 and 2 ship together. 3 is useful alone, for any tool that returns a picture, and can come first.
