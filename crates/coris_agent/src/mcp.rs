@@ -9,6 +9,7 @@
 //! prints, and `Debug` prints `***` (Principle IV).
 
 pub mod browser;
+pub(crate) mod own;
 mod probe;
 pub mod session;
 
@@ -493,12 +494,19 @@ pub struct McpLaunch {
     pub record: Vec<SessionServer>,
     /// Servers that apply but are not passed, with why.
     pub left_out: Vec<(String, String)>,
+    /// The session also gets Coris's own server, with the tools for other
+    /// sessions (`089`).
+    pub own: bool,
+    /// Its id for this opening of the session, set by the driver.
+    pub own_id: Option<String>,
 }
 
 impl McpLaunch {
-    /// Without the HTTP or SSE servers an agent does not accept.
-    pub fn for_agent(&self, http: bool, sse: bool) -> McpLaunch {
+    /// Without the HTTP or SSE servers an agent does not accept, and without
+    /// Coris's own when it takes none over its connection.
+    pub fn for_agent(&self, http: bool, sse: bool, own: bool) -> McpLaunch {
         let mut launch = self.clone();
+        launch.own &= own;
         launch.servers.retain(|s| match s.launch {
             Launch::Stdio { .. } => true,
             Launch::Http { .. } => http,
@@ -550,6 +558,10 @@ pub fn launch(
             continue;
         }
         let mut leave = |reason: String| out.left_out.push((e.name.clone(), reason));
+        if e.name == crate::between::SERVER {
+            leave("The name is Coris\u{2019}s own".into());
+            continue;
+        }
         if !trusted(server) {
             leave("Not trusted".into());
             continue;

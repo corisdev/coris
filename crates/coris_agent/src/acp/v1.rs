@@ -11,8 +11,9 @@ use agent_client_protocol::v1::schema::{
     CreateElicitationRequest, CursorAnchor as AcpCursorAnchor, CursorAnchorPosition,
     DeleteSessionRequest, EmbeddedResource, EmbeddedResourceResource, EnvVariable,
     FileSystemCapabilities, ForkSessionRequest, HttpHeader, ImageContent, InitializeRequest,
-    ListSessionsRequest, LoadSessionRequest, LogoutRequest, McpServer, McpServerHttp, McpServerSse,
-    McpServerStdio, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanCapabilities,
+    ListSessionsRequest, LoadSessionRequest, LogoutRequest, McpError, McpServer, McpServerAcp,
+    McpServerHttp, McpServerSse, McpServerStdio, MessageMcpNotification, MessageMcpRequest,
+    MessageMcpResponse, NewSessionRequest, PermissionOptionKind as AcpOptionKind, PlanCapabilities,
     PlanEntry, PlanEntryStatus, PlanUpdateContent, PromptRequest, PromptSuggestionsCapabilities,
     PromptSuggestionsUpdate, QuotaStatusRequest, QuotaStatusUpdateNotification,
     ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
@@ -35,11 +36,17 @@ use crate::conversation::{
     CompactionStatus, CursorAnchor, EntityRef, PermissionOptionKind, PlanItem, PlanStatus,
     ProposedDiff, Subagent, SubagentState, ToolKind, ToolStatus,
 };
-use crate::mcp::{Launch, McpCall};
+use crate::mcp::{Launch, McpCall, own};
 use crate::pictures::{self, ToolPicture};
 use crate::{
     Account, ConfigKind, ConfigValue, ModeChoice, QuotaMeter, SWITCH_OFF, SWITCH_ON, short_line,
 };
+
+/// Coris's own server, when the session gets it (`089`).
+fn own_server(launch: &McpLaunch) -> Option<McpServerAcp> {
+    let id = launch.own_id.clone().filter(|_| launch.own)?;
+    Some(McpServerAcp::new(crate::between::SERVER, id))
+}
 
 /// The MCP servers a session request carries, and the `_meta` for Claude
 /// Code: the tools it hides (`051` R2), the `system/init` messages it
@@ -82,15 +89,14 @@ fn mcp(
                 ),
             ),
         })
+        .chain(own_server(launch).map(McpServer::Acp))
         .collect();
     // Claude Code forwards each turn's `system/init`, which lists its MCP
     // servers (`052` R2); other agents ignore the key.
-    let mut code = serde_json::json!({
+    let code = serde_json::json!({
         "emitRawSDKMessages": [{ "type": "system", "subtype": "init" }],
+        "options": claude_options(launch, suggest),
     });
-    if let Some(options) = claude_options(launch, suggest) {
-        code["options"] = options.into();
-    }
     let mut meta = serde_json::Map::new();
     meta.insert("claudeCode".into(), code);
     (servers, Some(meta))
@@ -134,7 +140,8 @@ pub(crate) async fn connect<R>(
         incoming: lines,
     } = pipes;
     let transport = Lines::new(outgoing.sink_map_err(std::io::Error::other), lines);
-    let (updates, permissions, reads, writes, quotas, accounts, questions, sdk, done) = (
+    let (updates, permissions, reads, writes, quotas, accounts, questions, sdk, done, calls) = (
+        incoming.clone(),
         incoming.clone(),
         incoming.clone(),
         incoming.clone(),
@@ -271,6 +278,38 @@ pub(crate) async fn connect<R>(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
+            async move |r: MessageMcpRequest, responder, cx| {
+                if r.method == own::CALL {
+                    // Without one the agent gives up while the user reads
+                    // (`089` R3).
+                    let waits = MessageMcpNotification::new(
+                        r.server_id.clone(),
+                        r.request_id.clone(),
+                        "notifications/message",
+                    );
+                    let _ = cx.send_notification(waits.params(own::waits()));
+                }
+                let cancellation = responder.cancellation();
+                let _ = calls.unbounded_send(Incoming::Mcp {
+                    server: r.server_id.0.to_string(),
+                    tool_call: r.tool_call_id.map(|id| id.0.to_string()),
+                    method: r.method,
+                    params: r.params.map(Into::into).unwrap_or_default(),
+                    reply: Box::new(move |result| {
+                        let _ = responder.respond(match result {
+                            Ok(result) => MessageMcpResponse::success(result),
+                            Err((code, text)) => {
+                                MessageMcpResponse::error(McpError::new(code, text))
+                            }
+                        });
+                    }),
+                    cancelled: async move { cancellation.cancelled().await }.boxed(),
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
             async move |r: ReadTextFileRequest, responder, _cx| {
                 let reply: Reply<Result<String, FsError>> = Box::new(move |result| {
                     let _ = match result {
@@ -394,6 +433,7 @@ impl Conn {
             mcp_stdio: true,
             mcp_http: caps.mcp_capabilities.http,
             mcp_sse: caps.mcp_capabilities.sse,
+            mcp_acp: caps.mcp_capabilities.acp,
             load_session: caps.load_session,
             resume_session: caps.session_capabilities.resume.is_some(),
             list_sessions: caps.session_capabilities.list.is_some(),
@@ -1685,7 +1725,9 @@ mod tests {
         assert_eq!((none.locations, none.line), (None, None));
     }
 
-    /// Off adds `promptSuggestions: false` beside the hidden tools (`059`).
+    /// Off adds `promptSuggestions: false` beside the hidden tools (`059`),
+    /// and Claude Code's own messages between sessions are always off
+    /// (`089`).
     #[test]
     fn suggestions_off_joins_the_hidden_tools() {
         let launch = McpLaunch {
@@ -1696,15 +1738,16 @@ mod tests {
             let (_, meta) = mcp(launch, suggest);
             meta.unwrap()["claudeCode"].get("options").cloned()
         };
+        let refuse = serde_json::json!({ "crossSessionInbound": "refuse" });
         assert_eq!(
             options(&launch, false).unwrap(),
-            serde_json::json!({ "disallowedTools": ["mcp__files__write"], "promptSuggestions": false })
+            serde_json::json!({ "disallowedTools": ["mcp__files__write", "ListAgents"],
+                                "settings": refuse, "promptSuggestions": false })
         );
         assert_eq!(
-            options(&launch, true).unwrap(),
-            serde_json::json!({ "disallowedTools": ["mcp__files__write"] })
+            options(&McpLaunch::default(), true).unwrap(),
+            serde_json::json!({ "disallowedTools": ["ListAgents"], "settings": refuse })
         );
-        assert_eq!(options(&McpLaunch::default(), true), None);
     }
 
     /// The first plain-text suggestion, else a withdrawal (`059` contract).

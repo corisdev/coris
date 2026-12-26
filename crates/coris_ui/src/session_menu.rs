@@ -28,6 +28,8 @@ pub(crate) enum Item {
     Rename,
     Copy,
     Export,
+    /// The agent's last answer (`089` US1).
+    Send,
     Fork,
     Clear,
     Compact,
@@ -43,6 +45,7 @@ impl Item {
             Item::Rename => "Rename\u{2026}",
             Item::Copy => "Copy transcript",
             Item::Export => "Export as Markdown\u{2026}",
+            Item::Send => "Send to Session\u{2026}",
             Item::Fork => "Fork session\u{2026}",
             Item::Clear => "Clear conversation\u{2026}",
             Item::Compact => "Compact conversation",
@@ -57,6 +60,7 @@ impl Item {
             Item::Rename => "session-menu-rename",
             Item::Copy => "session-menu-copy",
             Item::Export => "session-menu-export",
+            Item::Send => "session-menu-send",
             Item::Fork => "session-menu-fork",
             Item::Clear => "session-menu-clear",
             Item::Compact => "session-menu-compact",
@@ -74,7 +78,7 @@ pub(crate) fn items(info: &SessionInfo, forkable: bool) -> Vec<Vec<Item>> {
     if info.read_only {
         return vec![vec![Item::Copy, Item::Export, Item::Delete]];
     }
-    let mut groups = vec![vec![Item::Rename, Item::Copy, Item::Export]];
+    let mut groups = vec![vec![Item::Rename, Item::Copy, Item::Export, Item::Send]];
     let mut conversation = Vec::new();
     if forkable {
         conversation.push(Item::Fork);
@@ -90,6 +94,8 @@ pub(crate) fn items(info: &SessionInfo, forkable: bool) -> Vec<Vec<Item>> {
     groups.push(vec![Item::Archive]);
     groups
 }
+
+const NO_TOOLS: &str = "This agent cannot send messages to sessions. Use \u{201c}Send to Session\u{2026}\u{201d} yourself.";
 
 /// The "⋯" button after the usage button and, when open, its popover.
 pub(crate) fn button(
@@ -161,6 +167,27 @@ pub(crate) fn button(
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.run_session_item(&id, item, window, cx)
                         }))
+                        .test_support(),
+                );
+            }
+            // The agent takes no tools of Coris (`089`, card 11).
+            if n == 0 && info.connected && !info.caps.sessions && !info.read_only {
+                list = list.child(
+                    div()
+                        .id("session-menu-no-tools")
+                        .aria_label(NO_TOOLS)
+                        .flex()
+                        .gap(size(theme::SPACE_8))
+                        .py(size(theme::SPACE_4))
+                        .px(size(theme::SPACE_10))
+                        .text_size(theme::text(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child(div().pt(size(theme::SPACE_2)).child(codicon(
+                            Codicon::Info,
+                            theme::ICON_SIZE_SMALL,
+                            theme::PRIMARY,
+                        )))
+                        .child(div().flex_1().min_w_0().child(NO_TOOLS))
                         .test_support(),
                 );
             }
@@ -257,6 +284,10 @@ impl Shell {
             Item::Export => {
                 self.close_composer_menu(id, cx);
                 self.export_transcript(id, window, cx);
+            }
+            Item::Send => {
+                self.close_composer_menu(id, cx);
+                self.send_last_answer(id, window, cx);
             }
             Item::Fork => {
                 self.close_composer_menu(id, cx);

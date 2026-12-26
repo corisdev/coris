@@ -3065,7 +3065,7 @@ fn mcp_servers_go_with_new_fork_and_clear_without_what_the_agent_lacks() {
     assert_eq!(new["servers"][1]["type"], "http");
     assert_eq!(
         new["meta"]["claudeCode"]["options"]["disallowedTools"],
-        serde_json::json!(["mcp__github__delete_repo"])
+        serde_json::json!(["mcp__github__delete_repo", "ListAgents"])
     );
 
     // A fork without its own passes its source's.
@@ -3111,17 +3111,15 @@ fn mcp_servers_go_with_load_and_resume_and_none_without_set_mcp() {
         let other = h.open(tmp.path());
         let sent = mcp_sent(&script, "new");
         assert_eq!(sent["servers"], serde_json::json!([]));
-        // Only Claude Code's `system/init` forwarding, which version 2 does
-        // not have: no tool is hidden.
-        let init = serde_json::json!({ "claudeCode": {
-            "emitRawSDKMessages": [{ "type": "system", "subtype": "init" }]
-        } });
-        let want = if over_v2() {
-            serde_json::Value::Null
-        } else {
-            init
-        };
-        assert_eq!(sent["meta"], want);
+        // Of the user's tools none is hidden.
+        let code = &sent["meta"]["claudeCode"];
+        assert_eq!(
+            code["options"]["disallowedTools"],
+            serde_json::json!(["ListAgents"])
+        );
+        // Claude Code's `system/init` forwarding, which version 2 does not
+        // have.
+        assert_eq!(code["emitRawSDKMessages"].is_null(), over_v2());
         h.process.close(&other);
     }
 }
@@ -5955,4 +5953,339 @@ fn a_steered_fix_belongs_to_the_turn_it_joins() {
         matches!(e, AgentEvent::Session { event: SessionEvent::FixEnded { turn: 1, differs, .. }, .. }
             if *differs == [file.clone()])
     });
+}
+
+// Between sessions (`089`).
+
+use crate::between::{Asked, By, How, Peer, SessionCall};
+
+/// An agent that calls tools of Coris when it is asked "go".
+fn caller(steps: Vec<Step>) -> Script {
+    let mut script = Script::new().on_prompt("go", steps);
+    script.mcp_acp = true;
+    script
+}
+
+fn own() -> crate::mcp::McpLaunch {
+    crate::mcp::McpLaunch {
+        own: true,
+        ..Default::default()
+    }
+}
+
+fn rename(id: &str, gives_up: Option<Duration>) -> Vec<Step> {
+    let arguments = serde_json::json!({ "session": "b", "name": "Cart", "from": "forged" });
+    Step::own_tool(id, "rename_session", arguments, gives_up)
+}
+
+fn step(request: RequestId, asked: &Asked, state: StepState) -> SessionStep {
+    SessionStep {
+        id: request,
+        at: request.0,
+        tool_call: Some("t1".into()),
+        call: asked.call.clone(),
+        with: asked.session.clone().map(|id| Peer {
+            id,
+            title: "Old".into(),
+            agent: "Fake".into(),
+        }),
+        state,
+    }
+}
+
+impl Harness {
+    fn open_own(&mut self, dir: &Path) -> SessionId {
+        let id = SessionId::new();
+        self.process.set_mcp(&id, own());
+        self.process.open(id.clone(), dir.to_path_buf(), None);
+        self.until_state(&id, SessionState::Idle);
+        id
+    }
+
+    /// The next call of an own tool: whose, its id and what it asks for.
+    fn call(&mut self) -> (SessionId, RequestId, Asked) {
+        let event = self.until("a call", |e| {
+            matches!(
+                e,
+                AgentEvent::Session {
+                    event: SessionEvent::SessionCall { .. },
+                    ..
+                }
+            )
+        });
+        match event {
+            AgentEvent::Session {
+                session,
+                event:
+                    SessionEvent::SessionCall {
+                        request,
+                        tool_call,
+                        asked,
+                    },
+            } => {
+                assert_eq!(tool_call.as_deref(), Some("t1"));
+                (session, request, asked)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn until_gone(&mut self, request: RequestId) {
+        self.until("the call is gone", |e| {
+            matches!(e, AgentEvent::Session { event: SessionEvent::CallGone(r), .. } if *r == request)
+        });
+    }
+
+    fn steps(&self, id: &SessionId) -> Vec<SessionStep> {
+        self.entries(id)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Session(s) => Some(*s),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Waits for the fake to record a line that begins so.
+fn tool_told(script: &Script, tool: &str) -> Vec<String> {
+    let prefix = format!("told:{tool}:");
+    for _ in 0..300 {
+        let calls = script.calls();
+        let told: Vec<String> = calls
+            .iter()
+            .filter_map(|c| c.strip_prefix(&prefix).map(str::to_owned))
+            .collect();
+        if !told.is_empty() {
+            return told;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{tool} was not answered: {:#?}", script.calls());
+}
+
+/// FR-004, FR-005: the call comes with whose it is, waits in the transcript,
+/// and the agent is told what came of it.
+#[test]
+fn a_call_waits_and_is_answered_with_what_came_of_it() {
+    let tmp = dir();
+    let script = caller(rename("t1", None));
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open_own(tmp.path());
+    assert!(h.seen.iter().any(|e| matches!(
+        e,
+        AgentEvent::Session { event: SessionEvent::Caps(c), .. } if c.sessions
+    )));
+    let sent = mcp_sent(&log, "new");
+    assert_eq!(sent["servers"][0]["type"], "acp");
+    assert_eq!(sent["servers"][0]["name"], "coris");
+    let options = &sent["meta"]["claudeCode"]["options"];
+    assert_eq!(
+        options["disallowedTools"],
+        serde_json::json!(["ListAgents"])
+    );
+    assert_eq!(options["settings"]["crossSessionInbound"], "refuse");
+
+    h.process.prompt(&id, "go".into());
+    let (whose, request, asked) = h.call();
+    assert_eq!(whose, id);
+    let name = String::from("Cart");
+    assert_eq!(asked.call, SessionCall::Rename { name });
+    assert_eq!(asked.session, Some(SessionId("b".into())));
+
+    h.process
+        .show_step(&id, step(request, &asked, StepState::Waiting));
+    h.until_state(&id, SessionState::NeedsApproval);
+    assert!(h.steps(&id)[0].waits());
+    let done = StepState::Done {
+        by: By::Once,
+        how: How::Renamed {
+            from: "Old".into(),
+            undone: false,
+        },
+    };
+    let ended = step(request, &asked, done);
+    h.process
+        .end_call(&id, ended.clone(), "Renamed.".into(), false);
+    h.until_state(&id, SessionState::Running);
+    h.until_state(&id, SessionState::Idle);
+    assert_eq!(h.steps(&id), [ended]);
+    assert_eq!(tool_told(&log, "rename_session"), ["ok:Renamed."]);
+    // One word at once, so the agent goes on waiting (research R3).
+    let calls = log.calls();
+    let notes = calls
+        .iter()
+        .filter(|c| *c == "mcp/message:notifications/message");
+    assert_eq!(notes.count(), 1);
+}
+
+/// FR-005: the id a session was given says whose call it is.
+#[test]
+fn two_sessions_of_one_process_are_told_apart() {
+    let tmp = dir();
+    let script = caller(rename("t1", None));
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let (a, b) = (h.open_own(tmp.path()), h.open_own(tmp.path()));
+    let (one, two) = (log.own_id("fake-1").unwrap(), log.own_id("fake-2").unwrap());
+    assert_ne!(one, two);
+    for id in [&b, &a] {
+        h.process.prompt(id, "go".into());
+        let (whose, request, asked) = h.call();
+        assert_eq!(whose, *id);
+        let why = StepState::NotDone(Why::Denied);
+        let no = step(request, &asked, why);
+        let (text, error) = no.answer();
+        h.process.end_call(id, no, text, error);
+        h.until_state(id, SessionState::Idle);
+    }
+}
+
+/// A session without the tools, and an agent that takes none.
+#[test]
+fn only_a_session_that_may_gets_the_tools() {
+    let tmp = dir();
+    for (announced, given) in [(true, false), (false, true)] {
+        let mut script = caller(rename("t1", None));
+        script.mcp_acp = announced;
+        let log = script.clone();
+        let mut h = Harness::new(script);
+        h.ready();
+        let id = match given {
+            true => h.open_own(tmp.path()),
+            false => h.open(tmp.path()),
+        };
+        h.turn(&id, "go");
+        assert_eq!(tool_told(&log, "rename_session"), ["no server"]);
+        // Claude Code's own way round Coris stays shut either way.
+        let sent = mcp_sent(&log, "new");
+        let options = &sent["meta"]["claudeCode"]["options"];
+        assert_eq!(options["settings"]["crossSessionInbound"], "refuse");
+    }
+}
+
+/// US2.5: what ends a call that waits: the turn, the agent, a clear.
+#[test]
+fn a_waiting_call_ends_with_its_turn_and_when_the_agent_gives_up() {
+    let tmp = dir();
+    let late = Some(Duration::from_millis(80));
+    for gives_up in [None, late] {
+        let script = caller(rename("t1", gives_up));
+        let log = script.clone();
+        let mut h = Harness::new(script);
+        h.ready();
+        let id = h.open_own(tmp.path());
+        h.process.prompt(&id, "go".into());
+        let (_, request, asked) = h.call();
+        h.process
+            .show_step(&id, step(request, &asked, StepState::Waiting));
+        if gives_up.is_none() {
+            h.until_state(&id, SessionState::NeedsApproval);
+            h.process.cancel(&id);
+        }
+        h.until_gone(request);
+        let why = match gives_up {
+            None => Why::TurnEnded,
+            Some(_) => Why::TimeOut,
+        };
+        assert_eq!(h.steps(&id)[0].state, StepState::NotDone(why));
+        h.until_state(&id, SessionState::Idle);
+        // An answer that comes too late changes nothing.
+        h.process
+            .show_step(&id, step(request, &asked, StepState::Waiting));
+        h.turn(&id, "hello");
+        assert!(!h.steps(&id)[0].waits());
+        assert_eq!(h.steps(&id).len(), 1);
+        drop(log);
+    }
+}
+
+/// After a clear, a close or a new opening the old id is nobody's.
+#[test]
+fn an_id_ends_with_the_opening_it_was_made_for() {
+    let tmp = dir();
+    let script = caller(rename("t1", None));
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open_own(tmp.path());
+    let old = log.own_id("fake-1").unwrap();
+    h.process.clear(&id);
+    h.until("Cleared", |e| {
+        matches!(
+            e,
+            AgentEvent::Session {
+                event: SessionEvent::Cleared,
+                ..
+            }
+        )
+    });
+    h.until_state(&id, SessionState::Idle);
+    let new = log.own_id("fake-2").unwrap();
+    assert_ne!(old, new);
+    // The agent's first conversation goes on with its old id.
+    log.give_own("fake-2", &old);
+    h.process.prompt(&id, "go".into());
+    let answer = tool_told(&log, "rename_session");
+    assert!(answer[0].starts_with("fault:"), "{answer:?}");
+    assert!(answer[0].contains("Unknown server"), "{answer:?}");
+}
+
+/// What cannot be read is told to the agent and asks nobody.
+#[test]
+fn a_call_that_is_not_valid_never_reaches_the_user() {
+    let tmp = dir();
+    let empty = serde_json::json!({ "session": "b", "text": "  " });
+    let steps = Step::own_tool("t1", "send_message", empty, None);
+    let script = caller(steps);
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open_own(tmp.path());
+    h.turn(&id, "go");
+    assert!(tool_told(&log, "send_message")[0].starts_with("error:"));
+    assert!(h.steps(&id).is_empty());
+}
+
+/// Research R4: the agent's own question is not a second one, and only for
+/// Coris's tools in a session that has them.
+#[test]
+fn the_agents_question_for_an_own_tool_is_answered_by_coris() {
+    let tmp = dir();
+    for (tool, given, asks) in [
+        ("mcp__coris__archive_session", true, false),
+        ("mcp__coris__archive_session", false, true),
+        ("mcp__coris__other", true, true),
+        ("mcp__other__archive_session", true, true),
+    ] {
+        let mut steps = Step::mcp_call(
+            "t1",
+            tool,
+            serde_json::json!({}),
+            ToolStatus::Completed,
+            "",
+            None,
+        );
+        steps.insert(2, Step::ask_titled("t1", tool));
+        let script = caller(steps);
+        let log = script.clone();
+        let mut h = Harness::new(script);
+        h.ready();
+        let id = match given {
+            true => h.open_own(tmp.path()),
+            false => h.open(tmp.path()),
+        };
+        h.process.prompt(&id, "go".into());
+        if asks {
+            h.until_state(&id, SessionState::NeedsApproval);
+            continue;
+        }
+        h.until_state(&id, SessionState::Idle);
+        assert!(log.calls().contains(&"permission:AllowOnce".to_owned()));
+        let asked = |e: &Entry| matches!(e, Entry::Permission(_));
+        assert!(!h.entries(&id).iter().any(asked));
+    }
 }

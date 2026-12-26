@@ -119,6 +119,8 @@ impl WireV2 {
                 let lists: &[&str] = if server["type"] == "stdio" {
                     server.as_object_mut().expect("a server").remove("type");
                     &["args", "env"]
+                } else if server["type"] == "acp" {
+                    &[]
                 } else {
                     &["headers"]
                 };
@@ -341,7 +343,8 @@ impl WireV2 {
                         "session": {
                             "prompt": { "image": on(&prompt["image"]),
                                         "embeddedContext": on(&prompt["embeddedContext"]) },
-                            "mcp": { "stdio": {}, "http": on(&caps["mcpCapabilities"]["http"]) },
+                            "mcp": { "stdio": {}, "http": on(&caps["mcpCapabilities"]["http"]),
+                                     "acp": on(&caps["mcpCapabilities"]["acp"]) },
                             "fork": caps["sessionCapabilities"]["fork"],
                             "delete": caps["sessionCapabilities"]["delete"],
                             "additionalDirectories":

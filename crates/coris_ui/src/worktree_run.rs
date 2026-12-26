@@ -1017,7 +1017,7 @@ impl Shell {
 }
 
 /// The bytes of the files under `dir`; links are not followed.
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -1032,7 +1032,7 @@ fn dir_size(dir: &Path) -> u64 {
 }
 
 /// "412 MB".
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut value = bytes as f64;
     let mut unit = 0;

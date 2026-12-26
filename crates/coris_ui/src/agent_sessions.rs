@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use coris_agent::adapters::{self, AdapterInfo, Version};
+use coris_agent::between::Why;
 use coris_agent::permissions::Policy;
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Change, Collected, Command, CommandLookup,
@@ -35,6 +36,9 @@ use gpui_kit::{
 mod account;
 #[cfg(test)]
 mod account_tests;
+pub(crate) mod between;
+#[cfg(test)]
+mod between_tests;
 mod checkpoints;
 mod drafts;
 pub(crate) mod findings;
@@ -335,6 +339,9 @@ pub struct SessionView {
     /// What stands over the message box about a check of the running app
     /// (`088`).
     pub check: crate::browser_check::CheckState,
+    /// Text of another session was put into the message box (`089`): its row
+    /// says "Draft" until it is sent or the box is empty.
+    pub handed: bool,
     /// What the session's next save needs (`070`).
     save: SaveState,
 }
@@ -419,6 +426,7 @@ impl SessionView {
             fork_context: None,
             setup: None,
             check: Default::default(),
+            handed: false,
             save: SaveState::default(),
         }
     }
@@ -851,6 +859,8 @@ pub struct AgentSessions {
     /// Hidden read-only sessions writing drafts (`031`): never in
     /// `sessions`, alerts, counts or saved state.
     drafts: Vec<DraftRun>,
+    /// What agents do with the other sessions (`089`).
+    exchanges: between::Exchanges,
     /// `chat.font_size`, in pixels: the messages of every chat.
     pub(crate) chat_font_size: f32,
 }
@@ -916,6 +926,7 @@ impl AgentSessions {
             hidden_forks: BTreeSet::new(),
             resolvers: HashMap::new(),
             drafts: Vec::new(),
+            exchanges: Default::default(),
             chat_font_size: crate::theme::TEXT_MESSAGE,
         };
         this.rebuild_registry();
@@ -1146,10 +1157,15 @@ impl AgentSessions {
     /// Hands the session its folder's servers before it is opened, and
     /// records them with it (`051` FR-007).
     fn send_mcp(&mut self, id: &SessionId) {
-        let Some(folder) = self.session(id).map(|s| s.info.folder.clone()) else {
+        let Some((folder, own)) = self
+            .session(id)
+            .map(|s| (s.info.folder.clone(), self.gets_tools(&s.info)))
+        else {
             return;
         };
-        let launch = self.mcp.get(&folder).cloned().unwrap_or_default();
+        let mut launch = self.mcp.get(&folder).cloned().unwrap_or_default();
+        // Side chats and resolvers are not sessions of the list (`089`).
+        launch.own = own && self.sessions.iter().any(|s| s.info.id == *id);
         let Some(process) = self.process_of(id) else {
             return;
         };
@@ -1424,9 +1440,11 @@ impl AgentSessions {
             .filter_map(|s| {
                 let request = s.pending_request().map(|r| r.id);
                 let question = s.pending_question().map(|q| q.id);
+                let call = self.waiting_call(&s.info.id).map(|c| c.step.id);
                 request
                     .into_iter()
                     .chain(question)
+                    .chain(call)
                     .min()
                     .map(|r| (r, &s.info.id))
             })
@@ -1817,12 +1835,25 @@ impl AgentSessions {
         }
         let event = match event {
             SessionEvent::McpInit(init) => return self.mcp_init(id, init, cx),
+            SessionEvent::SessionCall {
+                request,
+                tool_call,
+                asked,
+            } => return self.session_call(id, request, tool_call, asked, cx),
+            SessionEvent::CallGone(request) => {
+                self.call_gone(id, request);
+                return cx.notify();
+            }
             event => event,
         };
         let turn_over = matches!(&event, SessionEvent::State(state) if !state.is_live_turn());
         if self.warm.as_ref().is_some_and(|w| w.id == *id) {
             return self.warm_event(event, cx);
         }
+        let heard = match &event {
+            SessionEvent::Conversation(changes) => between::Heard::of(changes),
+            _ => Vec::new(),
+        };
         // A side chat stays out of alerts and saving (`029` R2).
         let side = self.is_side(id);
         // Only a listed session holds a suggestion (`059` R8).
@@ -2098,7 +2129,9 @@ impl AgentSessions {
                 }
             }
             // Taken before this match.
-            SessionEvent::McpInit(_) => {}
+            SessionEvent::McpInit(_)
+            | SessionEvent::SessionCall { .. }
+            | SessionEvent::CallGone(_) => {}
             SessionEvent::McpNotice(notice) => session.mcp.notices.push(notice),
             // Changes stay undecided across turns until the user decides
             // (`030`, replacing `027` US3a.7).
@@ -2134,6 +2167,8 @@ impl AgentSessions {
         }
         if side {
             self.dirty.remove(id);
+        } else {
+            self.heard(id, heard, cx);
         }
         self.mcp_sign_in_tick(id, cx);
         // The popover was opened before the agent said it offers `/mcp`.
@@ -2217,7 +2252,8 @@ impl AgentSessions {
         let session = self.session_mut(id).expect("checked by reconnect");
         // Until the agent titles it, a session without a task is named by
         // its first message.
-        let retitled = [NEW_SESSION, UNTITLED].contains(&session.info.title.as_str());
+        let retitled = message.from.is_none()
+            && [NEW_SESSION, UNTITLED].contains(&session.info.title.as_str());
         if retitled {
             session.info.title = title_of(&message.text);
         }
@@ -2391,8 +2427,12 @@ impl AgentSessions {
     /// turn runs.
     pub fn queue_remove(&mut self, id: &SessionId, row: u32, cx: &mut Context<Self>) {
         if let Some(session) = self.session_mut(id) {
+            let title = session.info.title.clone();
+            let mut rows = session.info.queue.rows().iter();
+            let gone = rows.find(|r| r.id == row).cloned();
             session.info.queue.remove(row);
             self.dirty.insert(id.clone());
+            self.not_read(&title, gone.into_iter().collect(), &Why::Removed);
             cx.notify();
         }
     }
@@ -3233,6 +3273,7 @@ impl AgentSessions {
         if self.session(id).is_some_and(|s| !s.info.state.is_ended()) {
             self.end(id, cx);
         }
+        self.leaves(id, &Why::Archived, cx);
         if let Some(session) = self.session_mut(id) {
             session.info.done = true;
             self.dirty.insert(id.clone());
@@ -3319,6 +3360,8 @@ impl AgentSessions {
         for turn in session.review.turns() {
             session.review.close_turn(turn);
         }
+        let title = session.info.title.clone();
+        let gone = session.info.queue.rows().to_vec();
         session.info.queue.clear();
         session.info.agent_session_id = None;
         session.reset_transcript();
@@ -3327,6 +3370,7 @@ impl AgentSessions {
         if connected {
             session.info.state = SessionState::Starting;
         }
+        self.not_read(&title, gone, &Why::Removed);
         self.dirty.insert(id.clone());
         cx.notify();
         Some(copy_id)
@@ -3375,6 +3419,7 @@ impl AgentSessions {
                 })
                 .detach();
         }
+        self.leaves(id, &Why::Removed, cx);
         self.sessions.retain(|s| s.info.id != *id);
         if self.selected.as_ref() == Some(id) {
             self.selected = self.last_open();
@@ -4133,6 +4178,7 @@ impl crate::Shell {
                 .session(&id)
                 .map(|s| s.review_views.edited.clone())
                 .unwrap_or_default(),
+            from: None,
         };
         let result = self.agents.update(cx, |agents, cx| {
             agents.ask_for_changes(&id, message, steer, cx)
@@ -4154,6 +4200,7 @@ impl crate::Shell {
                         s.attachments.clear();
                         s.token_kinds.clear();
                         s.gone.clear();
+                        s.handed = false;
                         s.fork_context = None;
                     }
                 });
@@ -4328,6 +4375,8 @@ impl crate::Shell {
             .map(|(_, ui)| ui.focus.clone());
         if let Some(focus) = focus {
             window.focus(&focus, cx);
+        } else {
+            self.focus_call(id, window, cx);
         }
     }
 
@@ -4430,6 +4479,11 @@ impl crate::Shell {
             return;
         }
         if self.show_plan_elsewhere(&id, window, cx) {
+            return;
+        }
+        if (self.agents.read(cx).session(&id)).is_some_and(|s| s.pending_request().is_none())
+            && self.show_call_elsewhere(&id, window, cx)
+        {
             return;
         }
         let Some((title, session, folder, detail, request, allow, deny)) =

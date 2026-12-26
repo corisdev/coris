@@ -111,6 +111,17 @@ pub struct Request {
     pub folders: Vec<PathBuf>,
 }
 
+/// Who suggested the task of a draft.
+struct Suggested {
+    agent: String,
+    /// The session it was suggested in.
+    session: String,
+    /// Its folder is not in the workspace.
+    elsewhere: bool,
+    /// What the task field held before.
+    before: String,
+}
+
 pub struct NewSession {
     shell: WeakEntity<Shell>,
     pub cards: Vec<AgentCard>,
@@ -152,6 +163,8 @@ pub struct NewSession {
     next_attachment: u32,
     command_pick: usize,
     command_scroll: ScrollHandle,
+    /// The task came from an agent's suggestion (`089` US7).
+    suggested: Option<Suggested>,
     pub error: Option<String>,
     /// An install running, and the last lines of a failed one.
     pub installing: Option<String>,
@@ -186,6 +199,9 @@ impl NewSession {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
+                        if this.task.read(cx).value().trim().is_empty() {
+                            this.suggested = None;
+                        }
                         this.follow_slash(cx);
                         this.suggest(window, cx)
                     }
@@ -257,6 +273,7 @@ impl NewSession {
             next_attachment: 0,
             command_pick: 0,
             command_scroll: ScrollHandle::new(),
+            suggested: None,
             error: None,
             installing: None,
             install_error: None,
@@ -595,6 +612,75 @@ impl NewSession {
             });
         });
         Some(own_line(&self.agent_name(), typed, control, open))
+    }
+
+    /// "Start Session" of a suggested task: its prompt after what the task
+    /// field holds (`089` US7.2).
+    pub(crate) fn suggest_task(
+        &mut self,
+        from: &coris_agent::SessionInfo,
+        prompt: &str,
+        elsewhere: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.task.read(cx).value().to_string();
+        self.task.update(cx, |t, cx| {
+            crate::session_messages::append(t, prompt, window, cx)
+        });
+        self.suggested = Some(Suggested {
+            agent: from.agent_name.clone(),
+            session: from.title.clone(),
+            elsewhere,
+            before,
+        });
+        cx.notify();
+    }
+
+    /// "Suggested by Claude Code in “X” · not sent", with Clear.
+    fn suggested_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let s = self.suggested.as_ref()?;
+        let mut text = format!(
+            "Suggested by {} in \u{201c}{}\u{201d} \u{b7} not sent",
+            s.agent, s.session
+        );
+        if s.elsewhere {
+            text.push_str(
+                ". Its folder is not in this workspace, so this is the folder of that session.",
+            );
+        }
+        Some(
+            div()
+                .id("draft-suggested")
+                .aria_label(text.clone())
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_7))
+                .px(size(theme::SPACE_2))
+                .text_size(theme::text(theme::TEXT_SM))
+                .text_color(color(theme::MUTED))
+                .child(codicon(
+                    Codicon::Lightbulb,
+                    theme::ICON_SIZE_SMALL,
+                    theme::WARNING,
+                ))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    crate::chat::link("draft-suggested-clear".into(), "Clear")
+                        .role(gpui_kit::Role::Button)
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            if let Some(s) = this.suggested.take() {
+                                this.task
+                                    .update(cx, |t, cx| t.set_value(s.before, window, cx));
+                            }
+                            cx.notify();
+                        }))
+                        .test_support(),
+                )
+                .test_support()
+                .into_any_element(),
+        )
     }
 
     /// Why the draft has no models and skills: its agent does not start in a
@@ -2052,6 +2138,7 @@ impl Render for NewSession {
                     }),
                 )))
             })
+            .children(self.suggested_line(cx))
             .children(self.attachment_chips(cx))
             .child(
                 div()

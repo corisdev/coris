@@ -759,6 +759,62 @@ pub(crate) mod tests {
         assert!(matches!(&saved.entries[2], Entry::TurnEnd { at: 5, .. }));
     }
 
+    /// `089`: calls about other sessions, and the messages of one, come back
+    /// as they were; one that waited for the user has ended.
+    #[test]
+    fn what_went_between_sessions_is_saved_and_a_waiting_call_as_ended() {
+        use crate::between::{
+            By, FromSession, How, KeptWhy, Peer, SessionCall, SessionStep, StepState, Why,
+        };
+        let peer = Peer {
+            id: SessionId("s-2-0".into()),
+            title: "API".into(),
+            agent: "Codex".into(),
+        };
+        let step = |id: u64, state| SessionStep {
+            id: RequestId(id),
+            at: id,
+            tool_call: Some(format!("t{id}")),
+            call: SessionCall::Message { text: "hi".into() },
+            with: Some(peer.clone()),
+            state,
+        };
+        let from = || crate::OutgoingMessage {
+            from: Some(FromSession {
+                peer: peer.clone(),
+                step: 7,
+            }),
+            ..crate::OutgoingMessage::text("/clear")
+        };
+        let done = StepState::Done {
+            by: By::Pair,
+            how: How::Kept(KeptWhy::NoStart("no npx".into())),
+        };
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt(from()));
+        c.apply(Update::Session(Box::new(step(1, StepState::Waiting))));
+        c.apply(Update::Session(Box::new(step(1, done.clone()))));
+        c.apply(Update::Session(Box::new(step(2, StepState::Held))));
+        assert_eq!(
+            c.entries().len(),
+            3,
+            "a call that waited goes on in its place"
+        );
+        assert_eq!(c.waiting_steps().count(), 1);
+        assert!(c.is_step("t1") && !c.is_step("t3"));
+        assert_eq!(c.sent_text(0), None);
+        let mut live = info();
+        live.queue.keep(from(), KeptWhy::Closed);
+        let saved = SavedSession::from_live(&live, &c, &ReviewStore::default());
+        let back = SavedSession::from_json(&saved.to_json()).unwrap();
+        assert_eq!(back, saved);
+        assert!(matches!(&back.entries[0], Entry::User { message, .. } if *message == from()));
+        assert!(matches!(&back.entries[1], Entry::Session(s) if s.state == done));
+        assert!(matches!(&back.entries[2],
+            Entry::Session(s) if s.state == StepState::NotDone(Why::TurnEnded)));
+        assert_eq!(back.info.queue.rows()[0].kept, Some(KeptWhy::Closed));
+    }
+
     #[test]
     fn a_message_not_yet_taken_is_saved_as_not_sent_and_the_queue_comes_back_paused() {
         let mut c = Conversation::default();

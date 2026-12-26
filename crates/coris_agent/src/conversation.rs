@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::between::{SessionStep, StepState, Why};
 use crate::compose::{OutgoingMessage, prompt_text};
 use crate::findings::{CodeReview, Report, ReviewEnd, review_command};
 use crate::mcp::McpCall;
@@ -118,6 +119,8 @@ pub enum Entry {
     /// The findings of a code review the agent handed over (`087`), in the
     /// place of the call that did.
     CodeReview(Box<CodeReview>),
+    /// What the agent did, or asked to do, with another session (`089`).
+    Session(Box<SessionStep>),
 }
 
 impl Entry {
@@ -311,6 +314,9 @@ impl Entry {
                 ) =>
             {
                 q.state = crate::QuestionState::Withdrawn;
+            }
+            Entry::Session(step) if step.waits() => {
+                step.state = StepState::NotDone(Why::TurnEnded);
             }
             _ => return false,
         }
@@ -870,6 +876,9 @@ pub enum Update {
         state: crate::QuestionState,
     },
     Notice(Notice),
+    /// A call about other sessions (`089`): an upsert while it waits, else
+    /// a new entry.
+    Session(Box<SessionStep>),
     /// Stamped with the time it is applied.
     SelfStarted {
         reason: Option<String>,
@@ -1059,7 +1068,9 @@ impl Conversation {
             .iter()
             .rev()
             .filter_map(|e| match e {
-                Entry::User { message, .. } if !message.text.trim().is_empty() => {
+                Entry::User { message, .. }
+                    if !message.text.trim().is_empty() && message.from.is_none() =>
+                {
                     Some(message.text.as_str())
                 }
                 _ => None,
@@ -1079,6 +1090,39 @@ impl Conversation {
             .iter()
             .filter(|e| matches!(e, Entry::Question(q) if q.state == crate::QuestionState::Pending))
             .count()
+    }
+
+    /// The calls about other sessions that wait for the user (`089`).
+    pub fn waiting_steps(&self) -> impl Iterator<Item = &SessionStep> {
+        self.entries.iter().filter_map(|e| match e {
+            Entry::Session(step) if step.waits() => Some(step.as_ref()),
+            _ => None,
+        })
+    }
+
+    /// The step [`SessionStep::at`] names, with its entry index.
+    pub fn step_at(&self, at: u64) -> Option<(usize, &SessionStep)> {
+        self.entries.iter().enumerate().find_map(|(i, e)| match e {
+            Entry::Session(step) if step.at == at => Some((i, step.as_ref())),
+            _ => None,
+        })
+    }
+
+    /// Changes the step [`SessionStep::at`] names, after its call ended: what
+    /// the user did with it. The index of its entry.
+    pub fn change_step(&mut self, at: u64, change: impl FnOnce(&mut SessionStep)) -> Option<usize> {
+        let (i, step) = self.step_at(at)?;
+        let mut step = step.clone();
+        change(&mut step);
+        self.mirror(Change::Changed(i), Entry::Session(Box::new(step)));
+        Some(i)
+    }
+
+    /// Whether the agent's own report of call `id` is one of these steps.
+    pub fn is_step(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e, Entry::Session(s) if s.tool_call.as_deref() == Some(id)))
     }
 
     /// The question request with this id.
@@ -1375,6 +1419,18 @@ impl Conversation {
                     changes.extend(self.end_review(0, now));
                 }
                 changes
+            }
+            Update::Session(step) => {
+                // The same call goes on, or it is a new one.
+                let waiting = self
+                    .entries
+                    .iter()
+                    .position(|e| matches!(e, Entry::Session(s) if s.waits() && s.id == step.id));
+                if let Some(i) = waiting {
+                    self.entries[i] = Entry::Session(step);
+                    return vec![Change::Changed(i)];
+                }
+                self.push(Entry::Session(step))
             }
             Update::SelfStarted { reason } => self.push(Entry::SelfStarted { reason, at: now }),
             Update::TurnSummary { turn } => self.push(Entry::TurnSummary { turn }),

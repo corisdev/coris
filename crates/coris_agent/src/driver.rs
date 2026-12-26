@@ -23,11 +23,13 @@ use crate::acp::{
     self, AcpError, AgentInfo, AgentUpdate, Conn, FsError, Incoming, Initialized, Opened, Reply,
     TurnChange, Version, Workdirs,
 };
+use crate::between::{SessionStep, StepState, Why};
 use crate::compose::{OutgoingMessage, compose_prompt};
 use crate::conversation::{
     Change, CheckpointRef, Conversation, Entry, Notice, PermissionKind, PermissionOptionKind,
     PermissionRequest, PermissionState, Restore, ToolCallFields, ToolStatus, Update,
 };
+use crate::mcp::own;
 use crate::permissions::{self, Decision, Policy};
 use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
 use crate::queue::TurnOutcome;
@@ -91,6 +93,18 @@ pub enum SessionEvent {
     AgentSessionId(String),
     /// Remote Control went on, or off with `None` (`040`).
     RemoteControl(Option<crate::RemoteControl>),
+    /// The agent asks for something with another session (`089`). The UI
+    /// decides and answers with [`AgentProcess::show_step`] or
+    /// [`AgentProcess::end_call`].
+    SessionCall {
+        request: RequestId,
+        /// The agent's own report of the call.
+        tool_call: Option<String>,
+        asked: crate::between::Asked,
+    },
+    /// The agent does not wait for the call any more. If it was shown, its
+    /// entry has ended.
+    CallGone(RequestId),
     /// The conversation was cleared: the UI empties its copy.
     Cleared,
     /// What the agent reported the session uses; a `None` part is
@@ -353,6 +367,16 @@ enum AgentCommand {
     AnswerWrite {
         request: RequestId,
         written: bool,
+    },
+    ShowStep {
+        session: SessionId,
+        step: Box<SessionStep>,
+    },
+    EndCall {
+        session: SessionId,
+        step: Box<SessionStep>,
+        text: String,
+        error: bool,
     },
     SetMode {
         session: SessionId,
@@ -652,6 +676,26 @@ impl AgentProcess {
     pub fn hand_off(&self, session: &SessionId) {
         self.send(AgentCommand::HandOff {
             session: session.clone(),
+        });
+    }
+
+    /// The call [`SessionEvent::SessionCall`] brought waits for the user:
+    /// `step`, whose id is the request, is its entry (`089`).
+    pub fn show_step(&self, session: &SessionId, step: SessionStep) {
+        self.send(AgentCommand::ShowStep {
+            session: session.clone(),
+            step: Box::new(step),
+        });
+    }
+
+    /// The call is over: `step` says what came of it and the agent is told
+    /// `text`, as an error or not.
+    pub fn end_call(&self, session: &SessionId, step: SessionStep, text: String, error: bool) {
+        self.send(AgentCommand::EndCall {
+            session: session.clone(),
+            step: Box::new(step),
+            text,
+            error,
         });
     }
 
@@ -1062,6 +1106,8 @@ fn run(
                     buffered: HashMap::new(),
                     permissions: HashMap::new(),
                     questions: HashMap::new(),
+                    servers: HashMap::new(),
+                    calls: HashMap::new(),
                     reads: HashMap::new(),
                     writes: HashMap::new(),
                     next_request: 0,
@@ -1208,6 +1254,7 @@ enum Done {
     },
     PermissionCancelled(RequestId),
     QuestionCancelled(RequestId),
+    CallCancelled(RequestId),
     ReadTimeout(RequestId),
     WriteTimeout(RequestId),
     CancelTimeout {
@@ -1394,6 +1441,13 @@ struct PendingQuestion {
     abort: AbortHandle,
 }
 
+/// A call of one of Coris's own tools (`089`).
+struct PendingCall {
+    session: SessionId,
+    reply: Reply<Result<serde_json::Value, own::Fault>>,
+    abort: AbortHandle,
+}
+
 struct PendingRead {
     path: PathBuf,
     line: Option<u32>,
@@ -1428,6 +1482,10 @@ struct Driver {
     buffered: HashMap<String, Vec<AgentUpdate>>,
     permissions: HashMap<RequestId, PendingPermission>,
     questions: HashMap<RequestId, PendingQuestion>,
+    /// The session each id of Coris's own server was given to: whose call
+    /// it is (`089` FR-005).
+    servers: HashMap<String, SessionId>,
+    calls: HashMap<RequestId, PendingCall>,
     reads: HashMap<RequestId, PendingRead>,
     writes: HashMap<RequestId, PendingWrite>,
     next_request: u64,
@@ -1657,6 +1715,7 @@ impl Driver {
         };
         let state = if session.conversation.pending_permissions() > 0
             || session.conversation.pending_questions() > 0
+            || session.conversation.waiting_steps().next().is_some()
         {
             SessionState::NeedsApproval
         } else if session.prompting || session.remote_turn.is_some() {
@@ -1691,6 +1750,13 @@ impl Driver {
                 choices,
             ),
             AgentCommand::HandOff { session } => self.hand_off(&session),
+            AgentCommand::ShowStep { session, step } => self.show_step(&session, step),
+            AgentCommand::EndCall {
+                session,
+                step,
+                text,
+                error,
+            } => self.end_call(&session, step, &text, error),
             AgentCommand::List { cwd } => self.list(cwd),
             AgentCommand::Quota => self.quota(),
             AgentCommand::Account => self.account(),
@@ -2128,10 +2194,25 @@ impl Driver {
     }
 
     /// The MCP servers `id` passes, without those the agent does not take.
-    fn launch(&self, id: &SessionId) -> crate::mcp::McpLaunch {
+    /// Each opening gets Coris's own server under a new id (`089` R2).
+    fn launch(&mut self, id: &SessionId) -> crate::mcp::McpLaunch {
+        self.servers.retain(|_, s| s != id);
+        let mut launch = self.servers_of(id);
+        // A side chat and a draft's session change nothing.
+        launch.own &= self.sessions.get(id).is_none_or(|s| !s.read_only);
+        if launch.own {
+            let server = own::new_id();
+            self.servers.insert(server.clone(), id.clone());
+            launch.own_id = Some(server);
+        }
+        launch
+    }
+
+    fn servers_of(&self, id: &SessionId) -> crate::mcp::McpLaunch {
+        let info = &self.info;
         self.mcp
             .get(id)
-            .map(|l| l.for_agent(self.info.mcp_http, self.info.mcp_sse))
+            .map(|l| l.for_agent(info.mcp_http, info.mcp_sse, info.mcp_acp))
             .unwrap_or_default()
     }
 
@@ -2289,9 +2370,10 @@ impl Driver {
         let old = acp.filter(|_| self.info.close);
         let id = id.clone();
         let at = self.workdirs(&id, workdir);
+        let launch = self.launch(&id);
         self.pending.push(
             self.conn
-                .clear_session(old, at, &self.launch(&id), self.suggestions)
+                .clear_session(old, at, &launch, self.suggestions)
                 .map(move |result| Done::Opened {
                     session: id,
                     how: OpenHow::Clear,
@@ -2452,6 +2534,7 @@ impl Driver {
                     mcp_stdio: self.info.mcp_stdio,
                     mcp_http: self.info.mcp_http,
                     mcp_sse: self.info.mcp_sse,
+                    sessions: self.info.mcp_acp,
                 };
                 self.emit(&id, SessionEvent::Caps(caps));
                 self.emit(&id, SessionEvent::Connected(true));
@@ -2511,9 +2594,8 @@ impl Driver {
                         // Start a new conversation with the transcript kept.
                         let workdir = session.workdir.clone();
                         let at = self.workdirs(&id, workdir);
-                        let future = self
-                            .conn
-                            .new_session(at, &self.launch(&id), self.suggestions);
+                        let launch = self.launch(&id);
+                        let future = self.conn.new_session(at, &launch, self.suggestions);
                         self.pending.push(
                             future
                                 .map(move |result| Done::Opened {
@@ -3001,7 +3083,7 @@ impl Driver {
         // Fork it can have it back (research R6).
         let aside = self.info.fork.then(|| {
             self.conn
-                .fork_session(acp.clone(), None, at, None, &self.launch(id), false)
+                .fork_session(acp.clone(), None, at, None, &self.servers_of(id), false)
         });
         let close = self.info.close;
         let conn = self.conn.clone();
@@ -3360,6 +3442,7 @@ impl Driver {
     /// Every pending permission of the session is answered Cancelled.
     fn cancel_requests(&mut self, id: &SessionId) {
         self.withdraw_questions(id);
+        self.end_calls(id);
         let requests: Vec<RequestId> = self
             .permissions
             .iter()
@@ -3499,6 +3582,15 @@ impl Driver {
         self.count_work();
     }
 
+    /// The answer took the user's time, not the agent's.
+    fn answered(&mut self, id: &SessionId) {
+        if let Some(session) = self.sessions.get_mut(id)
+            && let Some(last) = &mut session.remote_turn
+        {
+            *last = Instant::now();
+        }
+    }
+
     fn decide(&mut self, id: &SessionId, request: RequestId, option: Option<String>) {
         let Some(pending) = self.permissions.get(&request).filter(|p| p.session == *id) else {
             return;
@@ -3524,12 +3616,9 @@ impl Driver {
                 None => Update::PermissionDismissed { id: request },
             },
         );
+        self.answered(id);
         let mut outside = false;
         if let Some(session) = self.sessions.get_mut(id) {
-            // The answer took the user's time, not the agent's.
-            if let Some(last) = &mut session.remote_turn {
-                *last = Instant::now();
-            }
             let plan = session
                 .conversation
                 .permission(request)
@@ -3588,6 +3677,7 @@ impl Driver {
         self.cancel_requests(id);
         self.end_tasks(id, crate::End::ByUser);
         self.sessions.remove(id);
+        self.servers.retain(|_, s| s != id);
         self.children.retain(|_, root| root != id);
         if let Some(acp) = acp {
             self.by_acp.remove(&acp);
@@ -3614,6 +3704,7 @@ impl Driver {
         self.cancel_requests(id);
         self.end_tasks(id, crate::End::ByUser);
         self.mcp.remove(id);
+        self.servers.retain(|_, s| s != id);
         self.folders.remove(id);
         if let Some(session) = self.sessions.remove(id) {
             if session.in_turn()
@@ -3663,6 +3754,7 @@ impl Driver {
         let ids: Vec<SessionId> = self.sessions.keys().cloned().collect();
         for id in &ids {
             self.withdraw_questions(id);
+            self.end_calls(id);
             self.end_tasks(id, crate::End::AgentGone);
             for (_, p) in self.permissions.drain().filter(|(_, p)| p.session == *id) {
                 p.abort.abort();
@@ -3802,6 +3894,11 @@ impl Driver {
                     self.refresh_state(&id);
                 }
             }
+            Done::CallCancelled(request) => {
+                if let Some(call) = self.calls.remove(&request) {
+                    self.end_call_unanswered(request, call, Why::TimeOut);
+                }
+            }
             Done::PermissionCancelled(request) => {
                 if let Some(p) = self.permissions.remove(&request) {
                     (p.reply)(None);
@@ -3826,7 +3923,8 @@ impl Driver {
                     .filter(|s| s.turn == turn && !s.prompting)
                     .and_then(|s| s.remote_turn);
                 // The user is reading what the agent asked.
-                let asked = self.permissions.values().any(|p| p.session == session);
+                let asked = self.permissions.values().any(|p| p.session == session)
+                    || self.calls.values().any(|c| c.session == session);
                 if asked && last.is_some() {
                     self.pending.push(
                         sleep(quiet)
@@ -3930,6 +4028,18 @@ impl Driver {
                 };
                 self.question(id, request, reply, cancelled);
             }
+            Incoming::Mcp {
+                server,
+                tool_call,
+                method,
+                params,
+                reply,
+                cancelled,
+            } => match self.servers.get(&server).cloned() {
+                None => reply(Err(own::unknown_server())),
+                Some(_) if method != own::CALL => reply(own::answer(&method)),
+                Some(id) => self.session_call(id, tool_call, &params, reply, cancelled),
+            },
             Incoming::ElicitationDone { elicitation_id } => {
                 self.link_done(&elicitation_id);
             }
@@ -4535,6 +4645,18 @@ impl Driver {
             .sessions
             .get(&id)
             .and_then(|s| s.conversation.tool_call(&tool_id).cloned());
+        // Coris's own tools: the call then reaches Coris, which decides, so
+        // the user is not asked twice (`089` R4). It allows nothing by this.
+        let own = call.as_ref().and_then(|c| c.mcp.as_ref()).is_some_and(|m| {
+            m.server == crate::between::SERVER
+                && crate::between::is_tool(&m.tool)
+                && self.servers.values().any(|s| *s == id)
+        });
+        if own
+            && let Some(once) = (options.iter()).find(|o| o.kind == PermissionOptionKind::AllowOnce)
+        {
+            return reply(Some(once.id.clone()));
+        }
         // A sub-agent's plan is not reviewed (`049`): its request is drawn in
         // its block, as any other.
         let plan = plan.filter(|_| call.as_ref().is_none_or(|c| c.parent.is_none()));
@@ -4735,6 +4857,97 @@ impl Driver {
             },
         );
         self.apply(&id, Update::Question(request));
+        self.refresh_state(&id);
+    }
+
+    /// The agent calls one of Coris's own tools (`089`): the UI decides.
+    fn session_call(
+        &mut self,
+        id: SessionId,
+        tool_call: Option<String>,
+        params: &serde_json::Value,
+        reply: Reply<Result<serde_json::Value, own::Fault>>,
+        cancelled: BoxFuture<'static, ()>,
+    ) {
+        let tool = params["name"].as_str().unwrap_or_default();
+        let asked = match crate::between::parse(tool, &params["arguments"]) {
+            Ok(asked) => asked,
+            Err(why) => return reply(Ok(own::told(&why, true))),
+        };
+        let request = self.request_id();
+        let (cancelled, abort) = abortable(cancelled);
+        self.pending.push(
+            cancelled
+                .map(move |r| match r {
+                    Ok(()) => Done::CallCancelled(request),
+                    Err(_) => Done::Nothing,
+                })
+                .boxed(),
+        );
+        self.calls.insert(
+            request,
+            PendingCall {
+                session: id.clone(),
+                reply,
+                abort,
+            },
+        );
+        self.emit(
+            &id,
+            SessionEvent::SessionCall {
+                request,
+                tool_call,
+                asked,
+            },
+        );
+    }
+
+    /// The call waits for the user, with its entry in the transcript.
+    fn show_step(&mut self, id: &SessionId, step: Box<SessionStep>) {
+        if self.calls.get(&step.id).is_some_and(|c| c.session == *id) {
+            self.apply(id, Update::Session(step));
+            self.refresh_state(id);
+        }
+    }
+
+    /// The call is over: its entry says what came of it, and the agent is
+    /// told `text`.
+    fn end_call(&mut self, id: &SessionId, step: Box<SessionStep>, text: &str, error: bool) {
+        if let Some(call) = self.calls.remove(&step.id) {
+            call.abort.abort();
+            (call.reply)(Ok(own::told(text, error)));
+        }
+        self.answered(id);
+        self.apply(id, Update::Session(step));
+        self.refresh_state(id);
+    }
+
+    /// The calls of a session that still wait end with its turn.
+    fn end_calls(&mut self, id: &SessionId) {
+        let waiting = self.calls.extract_if(|_, c| c.session == *id);
+        for (request, call) in waiting.collect::<Vec<_>>() {
+            self.end_call_unanswered(request, call, Why::TurnEnded);
+        }
+    }
+
+    fn end_call_unanswered(&mut self, request: RequestId, call: PendingCall, why: Why) {
+        call.abort.abort();
+        let id = call.session;
+        let step = self.sessions.get(&id).and_then(|s| {
+            let mut steps = s.conversation.waiting_steps();
+            steps.find(|step| step.id == request).cloned()
+        });
+        let text = match step {
+            Some(mut step) => {
+                step.state = StepState::NotDone(why);
+                let (text, _) = step.answer();
+                self.apply(&id, Update::Session(Box::new(step)));
+                text
+            }
+            None => "Not done: the turn ended.".into(),
+        };
+        (call.reply)(Ok(own::told(&text, true)));
+        self.emit(&id, SessionEvent::CallGone(request));
         self.refresh_state(&id);
     }
 

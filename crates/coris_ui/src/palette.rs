@@ -2570,6 +2570,7 @@ impl Shell {
             // It does not know what had the focus.
             self.focus.focus(window, cx);
         }
+        self.send_picker = None;
         self.close_theme_picker(window, cx);
         self.close_select(window, cx);
         self.close_task_prompt(window, cx);

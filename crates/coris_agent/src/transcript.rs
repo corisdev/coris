@@ -34,6 +34,8 @@ pub fn self_started_text(reason: Option<&str>) -> String {
 /// A message or reply as Markdown, for Copy; none for other entries.
 pub fn entry_markdown(entry: &Entry) -> Option<String> {
     match entry {
+        // The words of a session, without Coris's line before them (`089`).
+        Entry::User { message, .. } if message.from.is_some() => Some(message.text.clone()),
         Entry::User { message, .. } => {
             let mut text = prompt_text(message);
             if !message.attachments.is_empty() {
@@ -484,7 +486,14 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
                 let text = entry_markdown(entry).unwrap_or_default();
                 let mentions: Vec<&str> =
                     message.mentions.iter().map(|m| m.label.as_str()).collect();
-                let mut block = format!("## You\n\n{text}");
+                let who = match &message.from {
+                    Some(from) => format!(
+                        "Message from \u{201c}{}\u{201d} ({})",
+                        from.peer.title, from.peer.agent
+                    ),
+                    None => "You".to_owned(),
+                };
+                let mut block = format!("## {who}\n\n{text}");
                 if !mentions.is_empty() {
                     block.push_str(&format!("\n\nMentioned: {}", mentions.join(", ")));
                 }
@@ -559,6 +568,17 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
             Entry::SelfStarted { reason, .. } => {
                 format!("_{}_", self_started_text(reason.as_deref()))
             }
+            Entry::Session(step) => {
+                let words = step.words();
+                let name = words.name.map(|n| format!(" \u{201c}{n}\u{201d}"));
+                let mut line = format!("- {}{}", words.before, name.unwrap_or_default());
+                for more in [Some(words.after), words.note].into_iter().flatten() {
+                    if !more.is_empty() {
+                        line.push_str(&format!(" \u{b7} {more}"));
+                    }
+                }
+                line
+            }
             Entry::TurnEnd { record, .. } => {
                 let mut parts = vec![format!("{} steps", record.steps)];
                 if let Some(model) = &record.model {
@@ -613,9 +633,13 @@ fn summary_with(title: &str, entries: &[Entry], reply_limit: usize) -> String {
                 state: SendState::Failed { .. },
                 ..
             } => {}
-            Entry::User { .. } => {
+            Entry::User { message, .. } => {
                 let text = entry_markdown(entry).unwrap_or_default();
-                out.push_str(&format!("\n## User\n\n{}\n", text.trim()));
+                let who = match &message.from {
+                    Some(from) => format!("Another session, \u{201c}{}\u{201d}", from.peer.title),
+                    None => "User".to_owned(),
+                };
+                out.push_str(&format!("\n## {who}\n\n{}\n", text.trim()));
             }
             Entry::Agent { text, .. } => {
                 let text = text.trim();
@@ -696,6 +720,24 @@ pub fn collapse(text: &str, columns: usize) -> Option<Collapsed> {
         hidden: lines.len() - HEAD_LINES - kept,
         last,
     })
+}
+
+/// The first `lines` lines of a text wrapped at `columns` characters, and
+/// how many follow; `None` when it has no more (`089`).
+pub fn first_lines(text: &str, columns: usize, lines: usize) -> Option<(String, usize)> {
+    let mut head = Vec::new();
+    let (mut shown, mut all) = (0, 0);
+    for line in text.trim_end().lines() {
+        let pieces = wrap(line, columns.max(1));
+        let take = pieces.len().min(lines - shown);
+        if take > 0 {
+            // Whatever draws it wraps it again.
+            head.push(pieces[..take].join(" "));
+        }
+        shown += take;
+        all += pieces.len();
+    }
+    (all > lines).then(|| (head.join("\n"), all - lines))
 }
 
 /// A line broken at spaces into pieces of at most `columns` characters; a
@@ -870,6 +912,16 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        assert_eq!(first_lines(&lines(6), 80, 6), None);
+        assert_eq!(
+            first_lines(&lines(9), 80, 6),
+            Some((lines(6).trim_end().to_owned(), 3))
+        );
+        // A long paragraph is cut, not broken where it was counted to wrap.
+        assert_eq!(
+            first_lines("one two three four", 8, 2),
+            Some(("one two three".to_owned(), 1))
+        );
         assert_eq!(collapse(&lines(6), 80), None);
         assert_eq!(
             collapse(&lines(7), 80),
@@ -1301,5 +1353,54 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains(&png[..20]));
+    }
+
+    /// `089` FR-011: who wrote a message, and what an agent did with other
+    /// sessions, are in the export and in a summary.
+    #[test]
+    fn a_message_of_a_session_names_it_and_a_step_is_a_line() {
+        use crate::between::{By, FromSession, How, Peer, SessionCall, SessionStep, StepState};
+        let peer = Peer {
+            id: crate::SessionId("a".into()),
+            title: "API".into(),
+            agent: "Claude Code".into(),
+        };
+        let message = OutgoingMessage {
+            from: Some(FromSession {
+                peer: peer.clone(),
+                step: 1,
+            }),
+            ..OutgoingMessage::text("/compact now")
+        };
+        let step = SessionStep {
+            id: crate::RequestId(1),
+            at: 1,
+            tool_call: None,
+            call: SessionCall::Message { text: "x".into() },
+            with: Some(peer),
+            state: StepState::Done {
+                by: By::Once,
+                how: How::Started,
+            },
+        };
+        let entries = vec![user(message), Entry::Session(Box::new(step))];
+        // Copied as it was written, without Coris's line.
+        assert_eq!(entry_markdown(&entries[0]).as_deref(), Some("/compact now"));
+        let md = to_markdown(&saved(entries.clone()).info, &entries);
+        assert!(
+            md.contains("## Message from \u{201c}API\u{201d} (Claude Code)\n\n/compact now"),
+            "{md}"
+        );
+        assert!(
+            md.contains("- Sent a message to \u{201c}API\u{201d} \u{b7} You allowed it once"),
+            "{md}"
+        );
+        assert!(!md.contains("## You"));
+        let summary = fork_summary("Cart", &entries);
+        assert!(
+            summary.contains("## Another session, \u{201c}API\u{201d}"),
+            "{summary}"
+        );
+        assert!(!summary.contains("## User"));
     }
 }

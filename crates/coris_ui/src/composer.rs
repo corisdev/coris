@@ -645,6 +645,17 @@ pub fn queue(
             let (text, composer) = (row.message.text.clone(), input.clone());
             let findings = row.message.findings.clone();
             let shown = shown_row == Some(row_id);
+            // A message of another session is not the user's to edit or to
+            // steer with (`089`).
+            let from = row.message.from.as_ref();
+            if let Some((from, why)) = from.zip(row.kept.as_ref()).filter(|_| !sending) {
+                return crate::session_messages::kept(&info.id, ix, row, from, why, cx);
+            }
+            let text_shown = match from {
+                Some(from) => format!("{}: {}", from.peer.title, row.message.text),
+                None => row.message.text.clone(),
+            };
+            let from = from.is_some();
             div()
                 .id(eid("queue-row", ix))
                 .flex()
@@ -654,6 +665,9 @@ pub fn queue(
                 .when(sending, |b| b.opacity(theme::OPACITY_SENDING))
                 .when(shown, |b| b.bg(color(theme::SELECTED)))
                 .test_support()
+                .when(from, |b| {
+                    b.child(codicon(Codicon::Mail, theme::ICON_SIZE_SMALL, theme::MUTED))
+                })
                 .child(
                     div()
                         .id(eid("queue-text", ix))
@@ -661,7 +675,7 @@ pub fn queue(
                         .min_w_0()
                         .truncate()
                         .text_size(theme::text(theme::TEXT_SM))
-                        .when(!sending, |b| {
+                        .when(!sending && !from, |b| {
                             // Editing takes the row back into the composer.
                             b.cursor_pointer().on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
@@ -677,13 +691,13 @@ pub fn queue(
                                 },
                             ))
                         })
-                        .child(row.message.text.clone())
+                        .child(text_shown)
                         .test_support(),
                 )
                 .child(
                     crate::widgets::chip()
                         .id(eid("queue-kind", ix))
-                        .when(steering && !sending, |b| {
+                        .when(steering && !sending && !from, |b| {
                             b.cursor_pointer().on_click(cx.listener(
                                 move |this, _: &ClickEvent, _, cx| {
                                     let to = match kind {
@@ -736,8 +750,10 @@ pub fn queue(
                             .test_support(),
                     )
                 })
+                .into_any_element()
         })
         .collect();
+    let kept = queue.rows().first().is_some_and(|r| r.kept.is_some());
     let resume = id.clone();
     Some(
         div()
@@ -763,7 +779,7 @@ pub fn queue(
                             .child(format!("QUEUED \u{b7} {}", queue.rows().len()))
                             .test_support(),
                     )
-                    .when(queue.paused(), |b| {
+                    .when(queue.paused() && !kept, |b| {
                         b.child(
                             div()
                                 .id("queue-resume")
@@ -2338,6 +2354,7 @@ impl Shell {
             let Some(s) = a.session_mut(&id) else { return };
             if text.is_empty() {
                 s.review_views.edited.clear();
+                s.handed = false;
             }
             let typing = !s.info.commands.is_empty() && kind == Some(TriggerKind::Skill);
             if typing {

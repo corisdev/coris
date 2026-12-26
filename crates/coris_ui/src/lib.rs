@@ -97,8 +97,10 @@ mod scrollbars;
 mod search;
 mod searching;
 mod select_menu;
+mod send_to_session;
 mod sending_results;
 mod session_menu;
+mod session_messages;
 mod sessions;
 mod settings_view;
 mod sidebar;
@@ -577,6 +579,8 @@ pub struct Shell {
     failed_attempts: Vec<compare_view::FailedAttempt>,
     /// The open branch picker, over the window.
     picker: Option<Entity<branch_picker::BranchPicker>>,
+    /// The open "Send to Session…" (`089`).
+    send_picker: Option<Entity<send_to_session::SendPicker>>,
     terminals: terminals::TerminalList,
     /// The Tasks view (`033`).
     pub(crate) tasks: tasks_panel::Tasks,
@@ -980,6 +984,7 @@ impl Shell {
             next_results_tab: 0,
             failed_attempts: Vec::new(),
             picker: None,
+            send_picker: None,
             terminals: terminals::TerminalList::new(),
             tasks: tasks_panel::Tasks::new(cx),
             tests: testing::Tests::new(boot.agents_dir.with_file_name("test-reporters"), cx),
@@ -1845,6 +1850,7 @@ impl Render for Shell {
                 Some(sessions::row_menu(&info, at, cx))
             }))
             .children(self.picker_overlay(cx))
+            .children(self.send_picker_overlay(cx))
             .children(self.theme_picker_overlay(cx))
             .children(self.select_overlay(window, cx))
             .children(self.task_prompt_overlay(cx))

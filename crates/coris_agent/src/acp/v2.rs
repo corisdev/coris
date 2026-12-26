@@ -18,7 +18,8 @@ use agent_client_protocol::v2::schema::{
     CloseSessionRequest, CompleteElicitationNotification, ContentBlock, CreateElicitationRequest,
     CreateElicitationResponse, DeleteSessionRequest, Diff, DiffChangeOperation, EnvVariable,
     ForkSessionRequest, HttpHeader, Implementation, InitializeRequest, ListSessionsRequest,
-    LoginAuthRequest, LogoutAuthRequest, McpServer, McpServerHttp, McpServerStdio,
+    LoginAuthRequest, LogoutAuthRequest, McpError, McpServer, McpServerAcp, McpServerHttp,
+    McpServerStdio, MessageMcpNotification, MessageMcpRequest, MessageMcpResponse,
     NewSessionRequest, PermissionOptionKind as AcpOptionKind, PromptRequest,
     PromptSuggestionsCapabilities, QuotaStatusRequest, QuotaStatusUpdateNotification, ReplayFrom,
     ReplayFromStart, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
@@ -37,7 +38,7 @@ use futures::{FutureExt as _, SinkExt as _};
 
 use super::*;
 use crate::conversation::{PermissionOptionKind, ProposedDiff, ToolStatus};
-use crate::mcp::Launch;
+use crate::mcp::{Launch, own};
 use crate::{BackgroundTask, StoppedBy, TaskChange, TaskId, TaskKind, TaskOutput, TaskState};
 use crate::{ModeChoice, SWITCH_ON};
 
@@ -191,7 +192,8 @@ pub(crate) async fn connect<R>(
     let transport = Lines::new(outgoing.sink_map_err(std::io::Error::other), lines);
     let sessions = Sessions::default();
     let (tracked, conn_sessions) = (sessions.clone(), sessions);
-    let (updates, permissions, quotas, accounts, questions, done) = (
+    let (updates, permissions, quotas, accounts, questions, done, calls) = (
+        incoming.clone(),
         incoming.clone(),
         incoming.clone(),
         incoming.clone(),
@@ -312,6 +314,38 @@ pub(crate) async fn connect<R>(
             },
             agent_client_protocol::on_receive_request!(),
         )
+        .on_receive_request(
+            async move |r: MessageMcpRequest, responder, cx| {
+                if r.method == own::CALL {
+                    // Without one the agent gives up while the user reads
+                    // (`089` R3).
+                    let waits = MessageMcpNotification::new(
+                        r.server_id.clone(),
+                        r.request_id.clone(),
+                        "notifications/message",
+                    );
+                    let _ = cx.send_notification(waits.params(own::waits()));
+                }
+                let cancellation = responder.cancellation();
+                let _ = calls.unbounded_send(Incoming::Mcp {
+                    server: r.server_id.0.to_string(),
+                    tool_call: r.tool_call_id.map(|id| id.0.to_string()),
+                    method: r.method,
+                    params: r.params.map(Into::into).unwrap_or_default(),
+                    reply: Box::new(move |result| {
+                        let _ = responder.respond(match result {
+                            Ok(result) => MessageMcpResponse::success(result),
+                            Err((code, text)) => {
+                                MessageMcpResponse::error(McpError::new(code, text))
+                            }
+                        });
+                    }),
+                    cancelled: async move { cancellation.cancelled().await }.boxed(),
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         .on_receive_notification(
             async move |n: CompleteElicitationNotification, _cx| {
                 let _ = done.unbounded_send(Incoming::ElicitationDone {
@@ -396,6 +430,7 @@ impl Conn {
             // A prompt during a turn joins it.
             steering: true,
             mcp_stdio: (session.mcp.as_ref()).is_some_and(|m| m.stdio.is_some()),
+            mcp_acp: (session.mcp.as_ref()).is_some_and(|m| m.acp.is_some()),
             mcp_http: session.mcp.is_some_and(|m| m.http.is_some()),
             // This version has no such transport (`051`).
             mcp_sse: false,
@@ -1362,17 +1397,24 @@ fn servers(launch: &McpLaunch) -> Vec<McpServer> {
             // Left out before, by `mcp_sse`.
             Launch::Sse { .. } => None,
         })
+        // Coris's own, when the session gets it (`089`).
+        .chain(
+            launch
+                .own_id
+                .clone()
+                .filter(|_| launch.own)
+                .map(|id| McpServer::Acp(McpServerAcp::new(crate::between::SERVER, id))),
+        )
         .collect()
 }
 
-fn meta(launch: &McpLaunch, suggest: bool) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let options = claude_options(launch, suggest)?;
+fn meta(launch: &McpLaunch, suggest: bool) -> serde_json::Map<String, serde_json::Value> {
     let mut meta = serde_json::Map::new();
     meta.insert(
         "claudeCode".into(),
-        serde_json::json!({ "options": options }),
+        serde_json::json!({ "options": claude_options(launch, suggest) }),
     );
-    Some(meta)
+    meta
 }
 
 fn blocks(parts: Vec<PromptPart>) -> Vec<ContentBlock> {

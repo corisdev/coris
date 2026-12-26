@@ -39,6 +39,10 @@ pub struct QueuedMessage {
     /// gets, however its turn ends.
     #[serde(default)]
     pub next: bool,
+    /// Why it waits for the user to start it: a message of a session that
+    /// could not be delivered (`089`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<crate::between::KeptWhy>,
 }
 
 /// A row that is being sent cannot be edited.
@@ -85,7 +89,17 @@ impl MessageQueue {
             kind,
             sending: false,
             next: false,
+            kept: None,
         });
+        id
+    }
+
+    /// Adds a message of a session that could not be delivered: it waits
+    /// until the user starts it, and with it what comes after (`089`).
+    pub fn keep(&mut self, message: OutgoingMessage, why: crate::between::KeptWhy) -> u32 {
+        let id = self.push(message, QueueKind::AfterTurn);
+        self.rows.last_mut().expect("just added").kept = Some(why);
+        self.paused = true;
         id
     }
 
@@ -121,7 +135,8 @@ impl MessageQueue {
     /// Replaces the text of a row. Refused while the row is being sent.
     pub fn edit(&mut self, id: u32, text: String) -> Result<(), Busy> {
         match self.rows.iter_mut().find(|r| r.id == id) {
-            Some(row) if row.sending => Err(Busy),
+            // The words of a session are not the user's to change (`089`).
+            Some(row) if row.sending || row.message.from.is_some() => Err(Busy),
             Some(row) => {
                 row.message.text = text;
                 Ok(())
@@ -131,7 +146,11 @@ impl MessageQueue {
     }
 
     pub fn set_kind(&mut self, id: u32, kind: QueueKind) {
-        if let Some(row) = self.rows.iter_mut().find(|r| r.id == id && !r.sending) {
+        let mut rows = self.rows.iter_mut();
+        // A message of a session never goes into a running turn (`089`).
+        if let Some(row) = rows.find(|r| r.id == id && !r.sending)
+            && (kind == QueueKind::AfterTurn || row.message.from.is_none())
+        {
             row.kind = kind;
         }
     }
@@ -197,6 +216,7 @@ impl MessageQueue {
     fn take_next(&mut self) -> Option<QueuedMessage> {
         let row = self.rows.iter_mut().find(|r| !r.sending)?;
         row.sending = true;
+        row.kept = None;
         Some(row.clone())
     }
 
@@ -407,5 +427,37 @@ mod tests {
         q.after_turn(TurnOutcome::Stopped);
         q.clear();
         assert!(q.is_empty() && !q.paused());
+    }
+
+    /// `089`: what another session's agent wrote is not the user's to
+    /// change, never joins a turn, and may wait for the user to start it.
+    #[test]
+    fn a_message_of_a_session_keeps_its_words_and_its_turn() {
+        let from = |text: &str| OutgoingMessage {
+            from: Some(crate::between::FromSession {
+                peer: crate::between::Peer {
+                    id: crate::SessionId("a".into()),
+                    title: "API".into(),
+                    agent: "Claude Code".into(),
+                },
+                step: 1,
+            }),
+            ..message(text)
+        };
+        let mut q = MessageQueue::default();
+        let row = q.push(from("hi"), QueueKind::AfterTurn);
+        assert!(q.edit(row, "other".into()).is_err());
+        q.set_kind(row, QueueKind::Steer);
+        assert_eq!(q.rows()[0].kind, QueueKind::AfterTurn);
+        assert_eq!(texts(&q), ["hi"]);
+        q.remove(row);
+
+        let why = crate::between::KeptWhy::Closed;
+        let kept = q.keep(from("wait"), why.clone());
+        assert!(q.paused());
+        assert_eq!(q.rows()[0].kept, Some(why));
+        let json = serde_json::to_string(&q).unwrap();
+        assert_eq!(serde_json::from_str::<MessageQueue>(&json).unwrap(), q);
+        assert_eq!(q.rows()[0].id, kept);
     }
 }

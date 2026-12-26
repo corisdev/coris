@@ -417,6 +417,11 @@ const SESSION: Menu = Menu {
             "menu::CheckInBrowser",
             "088-browser-check",
         ),
+        act(
+            "Send to Session\u{2026}",
+            "menu::SendToSession",
+            "089-session-messages",
+        ),
         SEP,
         sub("Mode", Contents::Off, SESSIONS),
         sub("Model", Contents::Off, SESSIONS),
@@ -739,7 +744,7 @@ mod tests {
             ),
             (
                 "Session",
-                "New Session|New Session in Folder ›|Session History…|---|Stop Turn|Clear Conversation…|Compact Conversation|---|Open Side Chat|Follow the Agent|Review Changes|Check in Browser|---|Mode ›|Model ›|Agent ›|---|Rename…|Mark as Done|Export as Markdown…|Copy Transcript|---|Show Usage|Agents and Usage…",
+                "New Session|New Session in Folder ›|Session History…|---|Stop Turn|Clear Conversation…|Compact Conversation|---|Open Side Chat|Follow the Agent|Review Changes|Check in Browser|Send to Session…|---|Mode ›|Model ›|Agent ›|---|Rename…|Mark as Done|Export as Markdown…|Copy Transcript|---|Show Usage|Agents and Usage…",
             ),
             (
                 "Git",

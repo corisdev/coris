@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use coris_agent::between::{By, How, SessionStep, StepState};
 use coris_agent::mcp::{Launch, LaunchServer, McpLaunch};
 use coris_agent::{
     AgentDefinition, AgentEvent, AgentProcess, Conversation, Entry, PermissionOptionKind,
@@ -272,6 +273,9 @@ fn record() {
     }
 }
 
+/// What the test answers to `list_sessions`.
+const SESSIONS: &str = r#"{ "sessions": [{ "id": "s-1", "name": "Walnut 41", "state": "idle" }] }"#;
+
 /// One prompt to a real Claude Code, allowing once whatever is asked.
 fn ask(version: u8, env: &[(&str, &str)], mcp: McpLaunch, dir: &Path, prompt: &str) -> Vec<Entry> {
     let mut agent = definition("claude-code", version);
@@ -322,6 +326,25 @@ fn ask(version: u8, env: &[(&str, &str)], mcp: McpLaunch, dir: &Path, prompt: &s
                     }
                     mirror.mirror(change, entry);
                 }
+            }
+            // The answer of the test for Coris's own tools (`089`).
+            SessionEvent::SessionCall {
+                request,
+                tool_call,
+                asked,
+            } => {
+                let step = SessionStep {
+                    id: request,
+                    at: 1,
+                    tool_call,
+                    call: asked.call,
+                    with: None,
+                    state: StepState::Done {
+                        by: By::Once,
+                        how: How::Listed(1),
+                    },
+                };
+                process.end_call(&id, step, SESSIONS.into(), false);
             }
             SessionEvent::TurnEnded(_) => break,
             _ => {}
@@ -456,5 +479,46 @@ fn a_tools_picture_comes_over() {
     std::thread::scope(|s| {
         s.spawn(|| look(1));
         s.spawn(|| look(2));
+    });
+}
+
+/// `089` R1, R5: Claude Code finds Coris's tools over the connection it has,
+/// calls one and reads its answer, over both versions; its own way to other
+/// sessions is gone.
+#[test]
+#[ignore = "uses the plan of whoever runs it"]
+fn a_session_lists_the_others() {
+    let list = |version: u8| {
+        let dir = tempfile::tempdir().unwrap();
+        let mcp = McpLaunch {
+            own: true,
+            ..McpLaunch::default()
+        };
+        let prompt = "List the other sessions with the tool list_sessions of the MCP server \
+                      coris. Then answer in two lines: the name of the session you found, and \
+                      yes or no: do you have a tool named exactly ListAgents, deferred or not?";
+        let entries = ask(version, &[], mcp, dir.path(), prompt);
+        let steps = entries.iter().filter(|e| matches!(e, Entry::Session(_)));
+        assert_eq!(steps.count(), 1, "version {version}: {entries:#?}");
+        let said: String = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Agent { text, .. } => Some(format!("{text}\n")),
+                _ => None,
+            })
+            .collect();
+        println!("version {version}: {said}");
+        assert!(said.contains("Walnut 41"), "version {version}: {said}");
+        let last = said
+            .trim()
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_lowercase();
+        assert!(last.contains("no"), "version {version}: {said}");
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| list(1));
+        s.spawn(|| list(2));
     });
 }

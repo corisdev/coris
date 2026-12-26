@@ -107,6 +107,7 @@ When the session's branch has been merged, the user cleans up in one step: the w
 - **FR-007**: A worktree session whose branch is merged into its base MUST offer Archive; Archive MUST offer removing the worktree, deleting the branch (merged only) and stopping running commands, then mark the session done.
 - **FR-008**: Archive MUST NOT delete the transcript, MUST NOT delete an unmerged branch, and MUST NOT remove uncommitted changes unless the user ticked it.
 - **FR-009**: Reopen of an archived session MUST recreate its worktree from its branch when the branch exists.
+- **FR-011**: When an agent asks to archive a session (`089` User Story 5), its card takes the place of the archive dialog: it says what would end or be lost, offers to remove the worktree, unticked, and never deletes the branch. The user MUST press for each one; Reopen MUST work as in FR-009.
 - **FR-010**: The file's format (`[setup].copy`, `[setup].run`, `[run].<name>`) and the trust rule MUST be described in the user documentation.
 
 ### Key Entities

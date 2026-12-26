@@ -336,8 +336,8 @@ which the Git Graph reads from the folder that holds the repository.
 `git.pull_request.*` (provider, source, destination, destination branch;
 `031`) is written only at a repository folder's scope, and
 `chat.draft_agent` (the agent for drafts) is user only.
-Settings › Permissions (`015`) writes `permissions` (mode, six actions,
-command rules) at the same scopes, but it does not merge like other keys:
+Settings › Permissions (`015`) writes `permissions` (mode, six actions, four
+between sessions (`089`), command rules) at the same scopes, but it does not merge like other keys:
 `coris_settings::SettingsStore::layer_value` hands each layer's raw value to
 `coris_agent::permissions`, where rules from every layer add up, and the
 workspace layer and an untrusted folder's layer can only make values stricter.
@@ -747,6 +747,30 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   window draws the card (`review_card`) and the marks beside the lines and
   the walk through them (`diff_comments`); where the lines are now is worked
   out off the UI thread (`agent_sessions::findings`).
+- **Between sessions** (`089`). An agent lists, reads, messages, renames and
+  archives the other sessions of its workspace, and suggests tasks, with tools
+  of Coris's own MCP server. It runs over the ACP connection that is already
+  open (`unstable_mcp_over_acp`; `mcp::own` answers `mcp/message`): no port, no
+  token, no helper program. Each opening of a session gives it a new random
+  `serverId`, kept in memory and out of the traffic log, and a call belongs to
+  the session whose id it came to, whatever it says. A folder that is not
+  trusted gets no tools. The agent's own question before one of these tools is
+  answered with "allow once", which allows nothing: `between::Between` decides
+  each call from the settings, the mode, what the user allowed for this window
+  and the ten messages two sessions may send each other without a word of the
+  user. While it asks, the agent's call stays open, so what the agent reads as
+  the answer is what happened. The driver only carries calls
+  (`SessionEvent::SessionCall`, `show_step`, `end_call`);
+  `agent_sessions::between` does what was decided, and `session_messages` draws
+  it. Each call is an `Entry::Session` in place of the agent's own report; a
+  message in the other session is an `Entry::User` whose `from` names the
+  sender, never the user's words, and goes to the agent with a line that says
+  so. One that cannot be delivered stays in that session's queue with its
+  reason (`QueuedMessage.kept`) until the user starts it. Archiving is measured
+  twice (`Loss`), when the card opens and when the user presses. Claude Code's
+  own messages between sessions would go around all this and are switched off
+  in every session request. "Send to Session…" (`send_to_session`) needs none
+  of it: it puts a quote with its source into another message box.
 - **Questions and forms** (`040`). Coris announces ACP form and url
   elicitation, so the Claude adapter sends AskUserQuestion as a form. The
   `acp/question.rs` module turns `elicitation/create` into a

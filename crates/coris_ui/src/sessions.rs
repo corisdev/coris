@@ -123,6 +123,8 @@ struct Row {
     /// It is about a plan (`069`).
     plan: bool,
     running_since: Option<std::time::Instant>,
+    /// Text of another session waits in its message box (`089`).
+    handed: bool,
     /// How many sub-agents the session started, and those that run or wait
     /// (`049` US5).
     subagents: usize,
@@ -193,7 +195,8 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                 .map(|s| Row {
                     info: s.info.clone(),
                     pending: s.conversation.pending_permissions()
-                        + s.conversation.pending_questions(),
+                        + s.conversation.pending_questions()
+                        + usize::from(agents.waiting_call(&s.info.id).is_some()),
                     asks: match (s.pending_request(), s.pending_question()) {
                         (Some(p), Some(q)) => q.id < p.id,
                         (None, Some(_)) => true,
@@ -201,6 +204,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                     },
                     plan: plan_waits(s),
                     running_since: s.running_since,
+                    handed: s.handed,
                     fork: s.info.parent.as_ref().is_some_and(|p| {
                         agents.sessions().iter().any(|o| {
                             o.info.id == *p && !o.info.closed && o.info.folder == s.info.folder
@@ -669,6 +673,16 @@ fn session_row(
                         }),
                 )
                 .children(tasks(session))
+                .children(session.handed.then(|| {
+                    // Text of another session waits in its message box (`089`).
+                    div()
+                        .id(row_id("session-handed", &session.info.id))
+                        .flex_shrink_0()
+                        .text_size(theme::text(theme::TEXT_SM))
+                        .text_color(color(theme::MUTED))
+                        .child("Draft")
+                        .test_support()
+                }))
                 .child(state(session)),
         )
         .child(detail(session, mono))

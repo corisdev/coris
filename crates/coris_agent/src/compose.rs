@@ -150,6 +150,9 @@ pub struct OutgoingMessage {
     /// The findings of a code review it asks to fix (`087`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<crate::findings::ToFix>,
+    /// The session whose agent wrote it: not the user's word (`089`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::between::FromSession>,
 }
 
 /// A summary of another session, sent as context.
@@ -586,6 +589,7 @@ pub fn freeze(draft: &Draft) -> OutgoingMessage {
     let mut tokens: Vec<&DraftToken> = draft.tokens.iter().collect();
     tokens.sort_by_key(|t| t.range.start);
     OutgoingMessage {
+        from: None,
         text: draft.text.clone(),
         quotes: draft.quotes.clone(),
         attachments: draft.attachments.clone(),
@@ -646,8 +650,13 @@ fn block_quote(text: &str) -> String {
         .join("\n")
 }
 
-/// The text of a prompt: quotes as block quotes, then the typed text.
+/// The text of a prompt: quotes as block quotes, then the typed text. A
+/// message of a session begins with where it is from, and its text is as it
+/// was written (`089`).
 pub fn prompt_text(msg: &OutgoingMessage) -> String {
+    if let Some(from) = &msg.from {
+        return format!("{}\n\n{}", crate::between::source_line(from), msg.text);
+    }
     let mut blocks: Vec<String> = msg.quotes.iter().map(|q| block_quote(&q.text)).collect();
     if !msg.text.trim().is_empty() {
         blocks.push(crate::lists::to_markdown(&msg.text));

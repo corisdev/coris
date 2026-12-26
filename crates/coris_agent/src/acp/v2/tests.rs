@@ -265,7 +265,10 @@ fn the_requests() {
     assert_eq!(new["mcpServers"].as_array().unwrap().len(), 1, "no SSE");
     assert_eq!(new["mcpServers"][0]["type"], "stdio");
     let options = &new["_meta"]["claudeCode"]["options"];
-    assert_eq!(options["disallowedTools"], json!(["mcp__gh__drop"]));
+    assert_eq!(
+        options["disallowedTools"],
+        json!(["mcp__gh__drop", "ListAgents"])
+    );
     assert_eq!(options["promptSuggestions"], false);
     assert!(new["_meta"]["claudeCode"]["emitRawSDKMessages"].is_null());
     let resumed = of("session/resume");

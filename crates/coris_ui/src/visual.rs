@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|sessions[=picker|ask|read|rename|archive|paused|received|queue|kept|tasks|task|draft|narrow]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -55,6 +55,13 @@
 //! `=starting` the chip of the app, `=offer`, `=choose`, `=add` and `=trust`
 //! the way to a browser, and `=untrusted`, `=failed`, `=stopped`, `=ended` and
 //! `=silent` what stands over the message box when it does not work.
+//!
+//! `sessions` shows two sessions whose agents write to each other, as
+//! `SessionMessages.dc.html` draws them (`089`): `sessions` the steps,
+//! `=picker` "Send to Session…", `=ask`, `=read`, `=rename`, `=archive` and
+//! `=paused` the cards that ask, `=received`, `=queue` and `=kept` the other
+//! session, `=tasks` and `=task` suggestions, `=draft` the draft of one, and
+//! `=narrow` a card in a narrow window.
 //!
 //! `diagrams` shows Mermaid diagrams in a message, as `Diagrams.dc.html`
 //! draws them (`079`); `diagrams=mistakes` ones that cannot be drawn,
@@ -679,6 +686,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let sample = match view {
         "findings" => Some(findings_folder()),
         "browser" => Some(browser_folder()),
+        "sessions" => Some(sessions_folder()),
         _ => None,
     };
     let folder = sample.as_deref().unwrap_or(folder);
@@ -702,6 +710,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             | "plan"
             | "findings"
             | "browser"
+            | "sessions"
             | "diagrams"
             | "tasks-running"
             | "task-output"
@@ -724,6 +733,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
                 script.to_file(&file).expect("the script is written");
                 file.display().to_string()
             }
+            // Written once the other session has its id.
+            "sessions" => sessions_file(&user_dir, "claude"),
             _ => "demo".to_owned(),
         };
         let servers = match (view, query) {
@@ -737,14 +748,17 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             ]),
             _ => serde_json::json!([]),
         };
+        let agent = |name: &str, script: String| serde_json::json!({ "name": name, "acp": { "program": fake, "args": ["--script", script] } });
+        let mut agents = serde_json::json!({ "fake": agent("Fake", script.clone()) });
+        if view == "sessions" {
+            agents = serde_json::json!({
+                "fake": agent("Claude Code", script),
+                "other": agent("Codex", sessions_file(&user_dir, "codex")),
+            });
+        }
         std::fs::write(
             &settings,
-            format!(
-                r#"{{ "agents": {{ "fake": {{ "name": "Fake", "acp": {{ "program": {}, "args": ["--script", {}] }} }} }}, "mcp": {{ "servers": {} }} }}"#,
-                serde_json::Value::from(fake.display().to_string()),
-                serde_json::Value::from(script),
-                servers
-            ),
+            serde_json::json!({ "agents": agents, "mcp": { "servers": servers } }).to_string(),
         )
         .expect("the shot's settings");
     } else if matches!(
@@ -776,7 +790,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .open_offscreen_window(
             size(
                 px(match (view, query) {
-                    ("findings" | "browser", "narrow") => NARROW_WINDOW,
+                    ("findings" | "browser" | "sessions", "narrow") => NARROW_WINDOW,
                     _ => theme::WINDOW_WIDTH,
                 }),
                 px(theme::WINDOW_HEIGHT),
@@ -1930,6 +1944,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     if view == "browser" {
         sample_browser(&mut cx, window.into(), &shell, query, folder);
     }
+    if view == "sessions" {
+        sample_sessions(&mut cx, window.into(), &shell, query, folder);
+    }
     if view == "diagrams" {
         let folder = folder.canonicalize().expect("the folder exists");
         cx.update_window(window.into(), |_, window, cx| {
@@ -2662,6 +2679,234 @@ fn sample_browser(
                     _ => {}
                 }
             }
+        })
+    })
+    .expect("the window is open");
+}
+
+/// A folder with a second one beside it, to suggest a task for.
+fn sessions_folder() -> std::path::PathBuf {
+    let top = std::env::temp_dir().join("coris-shot").join("shop");
+    std::fs::create_dir_all(&top).expect("the sample's folder");
+    top.canonicalize().expect("the folder exists")
+}
+
+fn sessions_file(user_dir: &Path, agent: &str) -> String {
+    let file = user_dir.join(format!("sessions-{agent}.json"));
+    file.display().to_string()
+}
+
+/// What the agent of "Add refund endpoint" does with session `to`.
+fn sessions_script(query: &str, to: &str) -> coris_agent::testing::Script {
+    use coris_agent::testing::{Script, Step};
+    use serde_json::json;
+    let call = |n: usize, tool: &str, arguments: serde_json::Value| {
+        Step::own_tool(&format!("t{n}"), tool, arguments, None)
+    };
+    let text = "The order now has a field refunded, a number in cents. Your cart test compares the whole order, so it needs the new field in its sample.\n\nThe sample stands in tests/fixtures/order.json:\n- add \"refunded\": 0 after \"total\"\n- keep the order of the other fields\n\nThe API answers with it since this morning, for every order.\nOld orders have 0.\nNothing else changed.\nThe schema is in docs/orders.md.\nTell me when your test passes.";
+    let message =
+        |n: usize, text: &str| call(n, "send_message", json!({ "session": to, "text": text }));
+    let task = |n: usize, title: &str, reason: &str, prompt: &str| {
+        call(
+            n,
+            "suggest_task",
+            json!({ "title": title, "reason": reason, "prompt": prompt }),
+        )
+    };
+    let update = task(
+        1,
+        "Update payments-sdk to 3.2",
+        "3.1 rounds partial refunds down. It is not part of this task.",
+        "Update payments-sdk in api from 3.1 to 3.2, run the tests, and list every call that changed.",
+    );
+    let mut steps = vec![Step::say(
+        "",
+        &["The endpoint is there. Another session tests the cart, so I look at it first."],
+    )];
+    steps.extend(match query {
+        "ask" | "narrow" | "received" | "queue" | "kept" => message(1, text),
+        "read" => call(1, "read_session", json!({ "session": to })),
+        "rename" => call(
+            1,
+            "rename_session",
+            json!({ "session": to, "name": "Cart test: order sample" }),
+        ),
+        "archive" => call(1, "archive_session", json!({ "session": to })),
+        "paused" => (1..=11)
+            .flat_map(|n| message(n, &format!("Message {n}: the sample has the field now.")))
+            .collect(),
+        "task" | "draft" => update,
+        "tasks" => [
+            update,
+            task(
+                2,
+                "Remove the old refund flag",
+                "Nothing reads it any more.",
+                "Remove it.",
+            ),
+            task(
+                3,
+                "Document the refund field",
+                "The page still shows the old order.",
+                "Add it.",
+            ),
+        ]
+        .concat(),
+        _ => [
+            call(1, "list_sessions", json!({})),
+            call(2, "read_session", json!({ "session": to })),
+            message(3, text),
+            call(
+                4,
+                "rename_session",
+                json!({ "session": to, "name": "Cart test: order sample" }),
+            ),
+            message(5, "One more thing: the field is never negative."),
+        ]
+        .concat(),
+    });
+    steps.push(Step::say("", &["I go on with the refund endpoint."]));
+    let mut script = Script::new().on_prompt("*", steps);
+    script.mcp_acp = true;
+    script
+}
+
+/// The cards of `SessionMessages.dc.html`, by two sessions of the fake agent.
+fn sample_sessions(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    query: &str,
+    folder: &Path,
+) {
+    use coris_agent::between::Answer;
+    use coris_agent::testing::{Script, Step};
+    use coris_agent::{SessionId, SessionState};
+    let user_dir = std::env::temp_dir().join("coris-shot");
+    let write = |agent: &str, script: Script| {
+        let file = sessions_file(&user_dir, agent);
+        script
+            .to_file(file.as_ref())
+            .expect("the script is written");
+    };
+    let mut answer = vec![Step::say("", &["The cart test passes again."])];
+    if query == "queue" {
+        answer.push(Step::WaitCancel);
+    }
+    write("codex", Script::new().on_prompt("*", answer));
+    let start = |cx: &mut VisualTestAppContext, agent: &str, name: &str, task: &str| {
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let composer = shell.new_composer(name, window, cx);
+                let start = crate::agent_sessions::StartSession {
+                    agent_id: agent.into(),
+                    folder: folder.into(),
+                    workdir: coris_agent::SessionWorkdir::Project(folder.into()),
+                    run_mode: coris_agent::RunMode::Chat,
+                    task: task.into(),
+                    attachments: Vec::new(),
+                    setup: None,
+                    attempt: None,
+                    choices: Vec::new(),
+                    folders: Vec::new(),
+                };
+                shell
+                    .agents
+                    .update(cx, |a, cx| a.start(start, composer, cx))
+            })
+        })
+        .expect("the window is open")
+        .expect("the fake agent starts")
+    };
+    let agents = cx.update(|cx| shell.read(cx).agents.clone());
+    let wait = |cx: &mut VisualTestAppContext,
+                done: &dyn Fn(&crate::agent_sessions::AgentSessions) -> bool| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(50));
+            if cx.update(|cx| done(agents.read(cx))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the sample of {query:?} did not get there");
+    };
+    let is = |a: &crate::agent_sessions::AgentSessions, id: &SessionId, state: SessionState| {
+        a.session(id).is_some_and(|s| s.info.state == state)
+    };
+    // Only a trusted folder gives its sessions the tools.
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            let root = shell.workspace.projects[0].root.clone();
+            shell.state.set_trusted(&root, true).expect("it is trusted");
+            shell.refresh_policies(cx);
+        })
+    });
+    let cart = start(cx, "other", "Codex", "Fix flaky cart test");
+    let busy = match query {
+        "queue" => SessionState::Running,
+        _ => SessionState::Idle,
+    };
+    wait(cx, &|a| {
+        let answered = a
+            .session(&cart)
+            .is_some_and(|s| s.conversation.entries().len() > 1);
+        answered && is(a, &cart, busy.clone())
+    });
+    if query == "kept" {
+        cx.update(|cx| agents.update(cx, |a, cx| a.close(&cart, cx)));
+    }
+    write("claude", sessions_script(query, &cart.0));
+    let refund = start(cx, "fake", "Claude Code", "Add refund endpoint");
+    let asks = matches!(query, "ask" | "narrow" | "read" | "rename" | "archive");
+    // Answers what is asked until the turn ends, or the card to show is up.
+    let ended = |a: &crate::agent_sessions::AgentSessions| {
+        let step = |e: &coris_agent::Entry| matches!(e, coris_agent::Entry::Session(_));
+        let session = a.session(&refund);
+        is(a, &refund, SessionState::Idle)
+            && session.is_some_and(|s| s.conversation.entries().iter().any(step))
+    };
+    loop {
+        let shown = |a: &crate::agent_sessions::AgentSessions| {
+            let call = a.waiting_call(&refund)?;
+            Some((
+                call.step.id,
+                call.step.state.clone(),
+                call.archive.loss.is_some(),
+            ))
+        };
+        wait(cx, &|a| ended(a) || shown(a).is_some());
+        let Some((request, state, _)) = cx.update(|cx| shown(agents.read(cx))) else {
+            break;
+        };
+        if asks || state == coris_agent::between::StepState::Held {
+            if query == "archive" {
+                wait(cx, &|a| shown(a).is_some_and(|(.., measured)| measured));
+            }
+            return;
+        }
+        let answer = match query {
+            "paused" => Answer::Pair,
+            _ => Answer::Once,
+        };
+        cx.update(|cx| agents.update(cx, |a, cx| a.answer_call(&refund, request, answer, cx)));
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| match query {
+            "picker" => shell.send_last_answer(&refund, window, cx),
+            "received" | "queue" | "kept" => shell.select_session(&cart, window, cx),
+            "draft" => {
+                let step = agents.read(cx).session(&refund).and_then(|s| {
+                    s.conversation.entries().iter().find_map(|e| match e {
+                        coris_agent::Entry::Session(step) => Some(step.at),
+                        _ => None,
+                    })
+                });
+                let to = coris_agent::between::TaskState::Draft(0);
+                shell.do_task(&refund, step.expect("a task"), to, window, cx);
+            }
+            _ => {}
         })
     })
     .expect("the window is open");

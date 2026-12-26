@@ -19,6 +19,19 @@ Open **Settings → Permissions**. Each kind of action is Allow, Ask or Deny. A 
 | Push to a remote | `git_push` | Ask |
 | Read or write outside the workspace | `outside_workspace` | Deny |
 
+Four more are about [other sessions](/docs/agents/parallel#sessions-that-talk-to-each-other). All start
+with Ask:
+
+| Action | Key | Can be Allow |
+| --- | --- | --- |
+| List and read sessions | `session_read` | Yes |
+| Send messages to sessions | `session_message` | No |
+| Rename sessions | `session_rename` | Yes |
+| Archive sessions | `session_archive` | No |
+
+Sending a message and archiving always ask, in Auto too. A message can be allowed for two sessions until you
+close Coris.
+
 A folder you [add to a session](/docs/agents/chat#work-in-more-folders) counts as the workspace for that
 session. Its own settings can only make the session's permissions stricter.
 
@@ -30,7 +43,7 @@ The mode, on the same page, sits on top of the actions.
 | --- | --- |
 | **Ask** | Edits, commands and pushes always ask |
 | **Accept edits** | Edits are allowed; the rest follows its own setting |
-| **Auto** | Everything not set to Deny is allowed |
+| **Auto** | Everything not set to Deny is allowed, except messages to sessions and archiving them |
 
 ### The agent's own mode
 
@@ -39,7 +52,8 @@ example), and <kbd>Shift Tab</kbd> switches it. It decides what the agent asks C
 
 <Callout type="warn" title="Modes that skip permissions">
   Coris can only decide what the agent asks. In an agent mode that skips permissions, the agent does not
-  ask, so the settings on this page cannot stop it. Coris shows such a mode in red and has you confirm it
+  ask, so the settings on this page cannot stop it. The actions on other sessions are the exception: they go
+  through Coris in every mode. Coris shows such a mode in red and has you confirm it
   once per session.
 </Callout>
 

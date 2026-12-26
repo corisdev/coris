@@ -431,8 +431,20 @@ impl Shell {
 
         let mode = self.mode_row(values.mode, inherited.as_ref().map(|v| v.mode), cx);
         let mut actions = card();
-        for (i, action) in Action::ALL.into_iter().enumerate() {
+        let mut sessions = card();
+        let (between, own): (Vec<_>, Vec<_>) =
+            Action::ALL.into_iter().partition(|a| a.between_sessions());
+        for (i, action) in own.into_iter().enumerate() {
             actions = actions.child(self.action_row(
+                action,
+                values.level(action),
+                inherited.as_ref().map(|v| v.level(action)),
+                i == 0,
+                cx,
+            ));
+        }
+        for (i, action) in between.into_iter().enumerate() {
+            sessions = sessions.child(self.action_row(
                 action,
                 values.level(action),
                 inherited.as_ref().map(|v| v.level(action)),
@@ -450,6 +462,10 @@ impl Shell {
             .child(section(
                 "ACTIONS",
                 actions.id("perm-actions").test_support(),
+            ))
+            .child(section(
+                "OTHER SESSIONS",
+                sessions.id("perm-sessions").test_support(),
             ))
             .child(section("TRUSTED FOLDERS", self.trust_card(cx)));
 
@@ -634,6 +650,7 @@ impl Shell {
         let (here, from, reset) = self.marks(key);
         let options: Vec<Segment> = Level::ALL
             .into_iter()
+            .filter(|l| *l != Level::Allow || !action.never_allow())
             .map(|l| Segment {
                 id: format!("perm-action-{}-{}", action.key(), l.key()),
                 text: level_label(l),
@@ -1066,6 +1083,10 @@ fn action_key(action: Action) -> &'static str {
         Action::Network => "permissions.network",
         Action::OutsideWorkspace => "permissions.outside_workspace",
         Action::GitPush => "permissions.git_push",
+        Action::SessionRead => "permissions.session_read",
+        Action::SessionMessage => "permissions.session_message",
+        Action::SessionRename => "permissions.session_rename",
+        Action::SessionArchive => "permissions.session_archive",
     }
 }
 
@@ -1226,6 +1247,26 @@ mod tests {
         let policy = policy_of(cx, &o);
         assert_eq!(policy.values.mode, Mode::Auto);
         assert_eq!(policy.values.level(Action::GitPush), Level::Deny);
+    }
+
+    /// `089` FR-007: the four actions between sessions stand apart, and the
+    /// two that always ask have no Allow.
+    #[gpui_kit::test]
+    fn messages_and_archiving_cannot_be_allowed(cx: &mut TestAppContext) {
+        let o = open_two(cx, "", json!({}), "");
+        open_page(cx, &o);
+        assert!(present(cx, o.window, "perm-sessions"));
+        for key in ["session_read", "session_rename"] {
+            assert!(present(cx, o.window, &format!("perm-action-{key}-allow")));
+        }
+        for key in ["session_message", "session_archive"] {
+            assert!(!present(cx, o.window, &format!("perm-action-{key}-allow")));
+            assert!(present(cx, o.window, &format!("perm-action-{key}-ask")));
+        }
+        click(cx, o.window, "perm-action-session_message-deny");
+        assert!(read(&user_file(&o)).contains("\"session_message\": \"deny\""));
+        let policy = policy_of(cx, &o);
+        assert_eq!(policy.values.level(Action::SessionMessage), Level::Deny);
     }
 
     #[gpui_kit::test]

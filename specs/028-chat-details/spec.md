@@ -196,6 +196,7 @@ From a "⋯" menu at the end of the session header the developer renames the ses
 - **FR-002**: During a turn, a new message MUST be queued, not refused; Coris MUST send one queued message per normally finished turn, in queue order, and MUST pause the queue when the turn is stopped, cancelled or fails.
 - **FR-003**: Steer MUST be offered only when the agent advertises steering, and MUST NOT stop the running turn.
 - **FR-004**: The queue MUST belong to its session, kept like the draft, and saved with the session.
+- **FR-004a**: A message of another session (`089`) in the queue MUST carry an envelope and the sender's name, MUST NOT be editable or become a steer, and MUST be removable. One that came while the session was closed, or whose agent did not start, MUST wait for "Start Turn".
 
 **Messages and turns**
 
@@ -219,6 +220,7 @@ From a "⋯" menu at the end of the session header the developer renames the ses
 - **FR-015**: Clear MUST ask for confirmation, MUST keep files, branch and worktree, MUST start a new conversation with the same agent in the same working directory, and MUST keep the conversation before Clear as a read-only archived session; it MUST close, never delete, the agent's old conversation; "/clear" alone MUST do the same and MUST NOT reach the agent.
 - **FR-016**: Compact MUST be shown only when the agent offers a compact command, and MUST only send that command; "Context N% full" MUST be computed only from the context used and size the agent reports, from 85%; the compaction divider's counts MUST come only from context usage the agent reported around the compaction, and its summary only from the agent.
 - **FR-017**: Archive MUST be the "Close session" of `027-agent-sessions` with no other effect and MUST NOT call any agent extension; Unarchive MUST bring the session back to the sidebar; the history MUST label closed sessions "Archived".
+- **FR-017a**: "Send to Session…" (`089` User Story 1) MUST be in the "⋯" menu after Export as Markdown…, on a message's toolbar and in the menu of a selection.
 
 **Boundaries**
 

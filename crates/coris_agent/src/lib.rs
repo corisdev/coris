@@ -15,6 +15,7 @@
 mod acp;
 pub mod adapters;
 pub mod attempts;
+pub mod between;
 pub mod comments;
 pub mod compose;
 mod conversation;
@@ -95,7 +96,7 @@ pub use tasks::{
 };
 pub use transcript::{
     CacheClock, Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy,
-    cache_clock, collapse, context_fill, context_report, entry_markdown, fork_summary,
+    cache_clock, collapse, context_fill, context_report, entry_markdown, first_lines, fork_summary,
     reopen_notice, self_started_text, session_cache_clock, session_context, to_markdown,
 };
 pub use worktree::{expand_home, suggest_branch, without_accents, worktree_dir};
@@ -900,6 +901,9 @@ pub struct AgentCaps {
     /// MCP servers over HTTP and over SSE (`051`).
     pub mcp_http: bool,
     pub mcp_sse: bool,
+    /// The tools for other sessions, over the agent's own connection
+    /// (`089`).
+    pub sessions: bool,
 }
 
 /// A command the agent offers in a session with `available_commands_update`:

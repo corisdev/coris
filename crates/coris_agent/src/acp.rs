@@ -68,24 +68,26 @@ pub(crate) struct AgentInfo {
     /// `mcpCapabilities`: MCP servers over HTTP and over SSE (`051`).
     pub mcp_http: bool,
     pub mcp_sse: bool,
+    /// MCP servers of the client's own, over this connection (`089`).
+    pub mcp_acp: bool,
 }
 
 /// The options for Claude Code in a session request's `_meta`: the tools it
 /// hides (`051` R2) and, without `suggest`, no suggested next message (`059`
-/// R2). Other agents ignore them.
-fn claude_options(
-    launch: &McpLaunch,
-    suggest: bool,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let mut options = serde_json::Map::new();
-    let disallowed = launch.disallowed();
-    if !disallowed.is_empty() {
-        options.insert("disallowedTools".into(), disallowed.into());
-    }
+/// R2). Its own messages between sessions go around Coris: it lists no other
+/// session, and a text from one starts nothing (`089` R5). Other agents
+/// ignore them.
+fn claude_options(launch: &McpLaunch, suggest: bool) -> serde_json::Value {
+    let mut disallowed = launch.disallowed();
+    disallowed.push("ListAgents".into());
+    let mut options = serde_json::json!({
+        "disallowedTools": disallowed,
+        "settings": { "crossSessionInbound": "refuse" },
+    });
     if !suggest {
-        options.insert("promptSuggestions".into(), false.into());
+        options["promptSuggestions"] = false.into();
     }
-    (!options.is_empty()).then_some(options)
+    options
 }
 
 /// A session the agent opened, loaded or resumed.
@@ -255,6 +257,17 @@ pub(crate) enum Incoming {
         session: String,
         request: crate::QuestionRequest,
         reply: Reply<crate::FormReply>,
+        /// Completes when the agent sends `$/cancel_request` for it.
+        cancelled: BoxFuture<'static, ()>,
+    },
+    /// `mcp/message`: a request to Coris's own MCP server (`089`).
+    Mcp {
+        /// The id a session got for it.
+        server: String,
+        tool_call: Option<String>,
+        method: String,
+        params: serde_json::Value,
+        reply: Reply<Result<serde_json::Value, crate::mcp::own::Fault>>,
         /// Completes when the agent sends `$/cancel_request` for it.
         cancelled: BoxFuture<'static, ()>,
     },

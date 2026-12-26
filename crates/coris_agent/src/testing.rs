@@ -46,9 +46,10 @@ use agent_client_protocol::v1::schema::{
     CompactionSummaryChunk, CompactionUpdate, CursorAnchor as AcpCursorAnchor,
     CursorAnchorPosition, CursorCapabilities, CursorForkCapabilities, CursorMessageAnchor,
     CursorRewindCapabilities, CursorUpdate, DeleteSessionRequest, DeleteSessionResponse,
-    ForkSessionRequest, ForkSessionResponse, PromptCapabilities, RewindSessionRequest,
-    RewindSessionResponse, SessionAdditionalDirectoriesCapabilities, SessionCloseCapabilities,
-    SessionDeleteCapabilities, SessionForkCapabilities, SessionRewound,
+    ForkSessionRequest, ForkSessionResponse, MessageMcpNotification, MessageMcpRequest,
+    MessageMcpResponse, PromptCapabilities, RewindSessionRequest, RewindSessionResponse,
+    SessionAdditionalDirectoriesCapabilities, SessionCloseCapabilities, SessionDeleteCapabilities,
+    SessionForkCapabilities, SessionId as AcpSessionId, SessionRewound, ToolCallId,
 };
 use agent_client_protocol::{Client, Lines, UntypedMessage};
 use futures::StreamExt as _;
@@ -255,6 +256,13 @@ pub enum Step {
     /// The agent goes on by itself: these steps are a turn no prompt asked
     /// for. Version 1 does not say so: there only the steps show.
     SelfTurn(Vec<Step>),
+    /// See [`Step::own_tool`].
+    OwnTool {
+        id: String,
+        tool: String,
+        arguments: serde_json::Value,
+        gives_up: Option<Duration>,
+    },
     /// Waits for [`Script::release`] with this name.
     WaitFor(String),
     /// These steps this many times.
@@ -608,6 +616,35 @@ impl Step {
         ]
     }
 
+    /// A call of one of Coris's own tools (`089`), with the reports Claude
+    /// Code sends around it. The answer is recorded as
+    /// `told:<tool>:<ok or error>:<text>`. After `gives_up` the agent does
+    /// not wait any longer.
+    pub fn own_tool(
+        id: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+        gives_up: Option<Duration>,
+    ) -> Vec<Step> {
+        let name = format!("mcp__{}__{tool}", crate::between::SERVER);
+        let mut steps = Step::mcp_call(
+            id,
+            &name,
+            arguments.clone(),
+            ToolStatus::Completed,
+            "told",
+            None,
+        );
+        let call = Step::OwnTool {
+            id: id.into(),
+            tool: tool.into(),
+            arguments,
+            gives_up,
+        };
+        steps.insert(2, call);
+        steps
+    }
+
     /// Adds the steps played after an answer of `kind` (`None`: cancelled).
     pub fn then_on(mut self, kind: Option<PermissionOptionKind>, steps: Vec<Step>) -> Step {
         if let Step::AskPermission { branches, .. } = &mut self {
@@ -801,6 +838,8 @@ pub struct Script {
     pub mcp_http: bool,
     #[serde(default)]
     pub mcp_sse: bool,
+    /// MCP servers of the client's own, over this connection (`089`).
+    pub mcp_acp: bool,
     /// The servers Claude Code reports for a session (`052`): the fake then
     /// answers `/mcp`, `/mcp reconnect|enable|disable` like the adapter does.
     #[serde(default)]
@@ -912,6 +951,8 @@ impl FakeMcp {
 #[derive(Debug, Default)]
 struct LiveState {
     servers: Vec<FakeMcp>,
+    /// The id of Coris's own server in each session (`089`).
+    own: HashMap<String, String>,
     emit_init: bool,
     finished: Vec<String>,
     released: Vec<String>,
@@ -964,6 +1005,13 @@ fn rfc3339(millis: u64) -> String {
         rest / 60 % 60,
         rest % 60
     )
+}
+
+fn own_id(servers: &[McpServer]) -> Option<String> {
+    servers.iter().find_map(|s| match s {
+        McpServer::Acp(own) => Some(own.server_id.0.to_string()),
+        _ => None,
+    })
 }
 
 impl Script {
@@ -1029,6 +1077,26 @@ impl Script {
 
     fn record(&self, call: String) {
         self.log.lock().expect("script log").push(call);
+    }
+
+    fn own_server(&self, session: &str, id: Option<String>) {
+        let mut live = self.live.lock().expect("live state");
+        match id {
+            Some(id) => live.own.insert(session.to_owned(), id),
+            None => live.own.remove(session),
+        };
+    }
+
+    /// The agent's session `session` calls with this id from now on.
+    #[cfg(test)]
+    pub(crate) fn give_own(&self, session: &str, id: &str) {
+        self.own_server(session, Some(id.to_owned()));
+    }
+
+    /// The id of Coris's own server in the agent's session `session`.
+    pub fn own_id(&self, session: &str) -> Option<String> {
+        let live = self.live.lock().expect("live state");
+        live.own.get(session).cloned()
     }
 
     /// Records the MCP servers and `_meta` a session request carried, as
@@ -1529,6 +1597,7 @@ async fn run_fake(
     transport: impl agent_client_protocol::ConnectTo<agent_client_protocol::Agent> + 'static,
 ) -> Result<(), agent_client_protocol::Error> {
     let fq = fake.clone();
+    let notes = fake.script.clone();
     let (f11, f12, f13) = (fake.clone(), fake.clone(), fake.clone());
     let (f14, f15, f16, f17) = (fake.clone(), fake.clone(), fake.clone(), fake.clone());
     let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) = (
@@ -1614,7 +1683,8 @@ async fn run_fake(
                     .mcp_capabilities(
                         McpCapabilities::new()
                             .http(f1.script.mcp_http)
-                            .sse(f1.script.mcp_sse),
+                            .sse(f1.script.mcp_sse)
+                            .acp(f1.script.mcp_acp),
                     );
                 let mut auth = AgentAuthCapabilities::new();
                 if f1.script.accounts.is_some() {
@@ -1681,6 +1751,7 @@ async fn run_fake(
             async move |r: NewSessionRequest, responder, cx| {
                 f3.script.record("session/new".into());
                 f3.script.record_mcp("new", &r.mcp_servers, r.meta.as_ref());
+                let own = own_id(&r.mcp_servers);
                 if let Err(error) = f3.script.take_folders("new", &r.additional_directories) {
                     return responder.respond_with_error(error);
                 }
@@ -1691,6 +1762,7 @@ async fn run_fake(
                 }
                 let n = f3.next_session.fetch_add(1, Ordering::Relaxed) + 1;
                 let id = format!("fake-{n}");
+                f3.script.own_server(&id, own);
                 let f = f3.clone();
                 let sid = id.clone();
                 let early = f3.script.before_new.clone();
@@ -1718,6 +1790,7 @@ async fn run_fake(
                 let id = r.session_id.0.to_string();
                 f4.script.record(format!("session/load:{id}"));
                 f4.script.record_mcp("load", &r.mcp_servers, r.meta.as_ref());
+                f4.script.own_server(&id, own_id(&r.mcp_servers));
                 if let Err(error) = f4.script.take_folders("load", &r.additional_directories) {
                     return responder.respond_with_error(error);
                 }
@@ -1746,6 +1819,7 @@ async fn run_fake(
             async move |r: ResumeSessionRequest, responder, _cx| {
                 f5.script.record(format!("session/resume:{}", r.session_id.0));
                 f5.script.record_mcp("resume", &r.mcp_servers, r.meta.as_ref());
+                f5.script.own_server(&r.session_id.0, own_id(&r.mcp_servers));
                 if let Err(error) = f5.script.take_folders("resume", &r.additional_directories) {
                     return responder.respond_with_error(error);
                 }
@@ -1903,6 +1977,13 @@ async fn run_fake(
             },
             agent_client_protocol::on_receive_request!(),
         )
+        .on_receive_notification(
+            async move |n: MessageMcpNotification, _cx| {
+                notes.record(format!("mcp/message:{}", n.method));
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
         .on_receive_request(
             async move |r: ForkSessionRequest, responder, _cx| {
                 let cursor = r.cursor_id.as_ref().map(|c| c.0.to_string()).unwrap_or_default();
@@ -1916,7 +1997,9 @@ async fn run_fake(
                     return responder.respond_with_error(agent_client_protocol::Error::method_not_found());
                 }
                 let n = f11.next_session.fetch_add(1, Ordering::Relaxed) + 1;
-                responder.respond(ForkSessionResponse::new(format!("fake-{n}")))
+                let id = format!("fake-{n}");
+                f11.script.own_server(&id, own_id(&r.mcp_servers));
+                responder.respond(ForkSessionResponse::new(id))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -2417,6 +2500,21 @@ impl Fake {
                     });
                 }
                 Step::SignIn { server, url } => self.sign_in(cx, session, &server, &url).await,
+                Step::OwnTool {
+                    id,
+                    tool,
+                    arguments,
+                    gives_up,
+                } => {
+                    let call = self.own_tool(cx, session, (&id, &tool), arguments, gives_up);
+                    let stopped = self.cancelled(session);
+                    let (call, stopped) = (std::pin::pin!(call), std::pin::pin!(stopped));
+                    if let futures::future::Either::Right(_) =
+                        futures::future::select(call, stopped).await
+                    {
+                        return Ok(AcpStopReason::Cancelled);
+                    }
+                }
                 Step::Exit(code) => {
                     (self.wire.exit)(code);
                     return Ok(AcpStopReason::EndTurn);
@@ -2425,6 +2523,58 @@ impl Fake {
             }
         }
         Ok(AcpStopReason::EndTurn)
+    }
+
+    /// Calls a tool of the server this session was given.
+    async fn own_tool(
+        &self,
+        cx: &ConnectionTo<Client>,
+        session: &str,
+        (id, tool): (&str, &str),
+        arguments: serde_json::Value,
+        gives_up: Option<Duration>,
+    ) {
+        let Some(server) = self.script.own_id(session) else {
+            return self.script.record(format!("told:{tool}:no server"));
+        };
+        let serde_json::Value::Object(params) =
+            serde_json::json!({ "name": tool, "arguments": arguments })
+        else {
+            unreachable!("an object");
+        };
+        let request = MessageMcpRequest::new(server, id.to_owned(), "tools/call")
+            .params(params)
+            .session_id(AcpSessionId::new(session.to_owned()))
+            .tool_call_id(ToolCallId::new(id.to_owned()));
+        let sent = cx.send_request(request);
+        let handle = sent.cancellation_handle();
+        let answer = sent.block_task();
+        let limit = async move {
+            let _ = match gives_up {
+                Some(after) => crate::sleep(after).await,
+                None => futures::future::pending().await,
+            };
+        };
+        let (answer, limit) = (std::pin::pin!(answer), std::pin::pin!(limit));
+        let told = match futures::future::select(answer, limit).await {
+            futures::future::Either::Left((answer, _)) => match answer {
+                Ok(MessageMcpResponse::Result { result, .. }) => format!(
+                    "{}:{}",
+                    if result["isError"] == true {
+                        "error"
+                    } else {
+                        "ok"
+                    },
+                    result["content"][0]["text"].as_str().unwrap_or_default()
+                ),
+                other => format!("fault:{other:?}"),
+            },
+            futures::future::Either::Right(_) => {
+                let _ = handle.cancel();
+                "gave up".to_owned()
+            }
+        };
+        self.script.record(format!("told:{tool}:{told}"));
     }
 
     /// One step that needs no answer from the turn's flow.
@@ -2808,6 +2958,7 @@ impl Fake {
             | Step::Ask { .. }
             | Step::Elicit(_)
             | Step::SignIn { .. }
+            | Step::OwnTool { .. }
             | Step::AskPermission { .. } => {}
         }
     }

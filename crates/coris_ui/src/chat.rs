@@ -760,6 +760,7 @@ struct Item {
     plan_menu: bool,
     /// For a code review: what its card shows (`087`).
     review: Option<crate::review_card::CardState>,
+    session: Option<crate::session_messages::CardState>,
     /// The room for an entry, across (`088`).
     column: Pixels,
 }
@@ -1284,7 +1285,9 @@ fn chat_view(
             let plan_calls = coris_agent::plan::plan_calls(entries);
             let hidden = |i: usize| match entries.get(i) {
                 Some(Entry::Tool(t)) => {
+                    // A call of Coris's own tools is drawn as its step.
                     plan_calls.contains(&t.id.as_str())
+                        || conversation.is_step(&t.id)
                         || t.parent
                             .as_deref()
                             .is_some_and(|p| subagent_ids.contains(p))
@@ -1295,6 +1298,11 @@ fn chat_view(
             if hidden(ix) || crate::review_card::says_stopped(entries, ix) {
                 return None;
             }
+            let session = match crate::session_messages::CardState::of(a, s, ix, cx) {
+                // Another row draws it.
+                Some(None) => return None,
+                state => state.flatten(),
+            };
             // A command in the background has its own card, out of the groups
             // and of a folded turn (`073`).
             let is_card = |i: usize| {
@@ -1464,6 +1472,7 @@ fn chat_view(
                 plan: crate::plan_card::CardState::of(s, ix, font),
                 plan_menu: asked.is_some() && s.plans.menu == asked,
                 review: crate::review_card::CardState::of(s, ix, window, cx),
+                session,
                 column,
                 actions,
                 task,
@@ -1815,6 +1824,7 @@ fn chat_view(
                 .children(servers_notice(&agents, &info.id, cx))
                 .children(crate::mcp_popover::mcp_notice_card(&agents, &info.id, cx))
                 .children(crate::browser_check::notes(&agents, &info.id, cx))
+                .children(crate::session_messages::notes(&agents, &info.id, cx))
                 .children(
                     refused
                         .filter(|_| !side)
@@ -2736,6 +2746,35 @@ fn entry_element(
                 return inline_editor(ix, edit, checkpoint.map(|c| c.at), shell, sid, font);
             }
             let group: SharedString = format!("message-{ix}").into();
+            if let Some(from) = &message.from {
+                let place = crate::session_messages::Place { ix, sid, shell };
+                let tools = (state == SendState::Sent).then(|| {
+                    let none = MessageActions::default();
+                    toolbar(ix, at, none, None, &item, shell, sid, group.clone())
+                });
+                return crate::session_messages::received(
+                    &place,
+                    from,
+                    &message.text,
+                    at,
+                    &state,
+                    item.expanded,
+                    font,
+                    tools.map(IntoElement::into_any_element),
+                )
+                .group(group)
+                .on_mouse_down(gpui_kit::MouseButton::Left, selection_press(sid, shell))
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Right,
+                    selection_menu_on(sid, false, line_height, shell),
+                )
+                .on_mouse_up(
+                    gpui_kit::MouseButton::Left,
+                    selection_menu_on_release(sid, false, line_height, shell),
+                )
+                .test_support()
+                .into_any_element();
+            }
             // A failed message keeps Copy, so its text is not lost.
             let tools = (state != SendState::Sending).then(|| {
                 toolbar(
@@ -3046,6 +3085,13 @@ fn entry_element(
                     line_height,
                 };
                 crate::review_card::card(&place, &review, state)
+            }
+            None => div().into_any_element(),
+        },
+        Entry::Session(step) => match item.session {
+            Some(state) => {
+                let place = crate::session_messages::Place { ix, sid, shell };
+                crate::session_messages::step(&place, &step, item.expanded, state)
             }
             None => div().into_any_element(),
         },
@@ -3411,6 +3457,18 @@ fn selection_overlay(
                 .test_support(),
         );
     }
+    if !side {
+        let (sid, text) = (sid.clone(), menu.text.clone());
+        frame = frame.child(
+            selection_button("selection-send", "Send to Session\u{2026}")
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.agents
+                        .update(cx, |a, cx| a.close_selection_menu(&sid, cx));
+                    this.send_to_session(&sid, &text, window, cx);
+                }))
+                .test_support(),
+        );
+    }
     frame = frame.child(
         selection_button("selection-copy", "Copy")
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -3604,6 +3662,17 @@ fn toolbar(
                     }))
                     .test_support(),
                 )
+                .when(!item.side, |b| {
+                    let sid = sid.clone();
+                    b.child(
+                        button("send-message", Codicon::Send)
+                            .tooltip(tip("Send to Session\u{2026}"))
+                            .on_click(act(shell, move |this, window, cx| {
+                                this.send_entry(&sid, ix, window, cx);
+                            }))
+                            .test_support(),
+                    )
+                })
                 .when(
                     item.side && matches!(item.entry, Entry::Agent { .. }),
                     |b| {

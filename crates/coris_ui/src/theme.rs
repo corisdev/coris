@@ -151,6 +151,8 @@ pub const SPACE_16: f32 = 16.;
 pub const SPACE_18: f32 = 18.;
 pub const SPACE_20: f32 = 20.;
 pub const SPACE_24: f32 = 24.;
+/// "From" and "To" of a message between sessions (`089`).
+pub const MESSAGE_WHO_WIDTH: f32 = 36.;
 
 // Sizes of small parts.
 /// The macOS window buttons, from the window's top-left corner, centred in the title bar.

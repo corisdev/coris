@@ -87,7 +87,8 @@ impl Level {
     }
 }
 
-/// The six kinds of action of the page (US1.3).
+/// The kinds of action of the page (US1.3): six an agent asks for, and four
+/// between sessions, which Coris decides itself (`089`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Read,
@@ -96,17 +97,44 @@ pub enum Action {
     Network,
     OutsideWorkspace,
     GitPush,
+    SessionRead,
+    SessionMessage,
+    SessionRename,
+    SessionArchive,
 }
 
 impl Action {
-    pub const ALL: [Action; 6] = [
+    pub const COUNT: usize = 10;
+
+    pub const ALL: [Action; Action::COUNT] = [
         Action::Read,
         Action::Edit,
         Action::RunCommand,
         Action::Network,
         Action::OutsideWorkspace,
         Action::GitPush,
+        Action::SessionRead,
+        Action::SessionMessage,
+        Action::SessionRename,
+        Action::SessionArchive,
     ];
+
+    /// About other sessions, not about files and commands.
+    pub fn between_sessions(self) -> bool {
+        matches!(
+            self,
+            Action::SessionRead
+                | Action::SessionMessage
+                | Action::SessionRename
+                | Action::SessionArchive
+        )
+    }
+
+    /// Asks each time: Allow cannot be set, and no mode turns it on (`089`
+    /// FR-007).
+    pub fn never_allow(self) -> bool {
+        matches!(self, Action::SessionMessage | Action::SessionArchive)
+    }
 
     pub fn key(self) -> &'static str {
         match self {
@@ -116,6 +144,10 @@ impl Action {
             Action::Network => "network",
             Action::OutsideWorkspace => "outside_workspace",
             Action::GitPush => "git_push",
+            Action::SessionRead => "session_read",
+            Action::SessionMessage => "session_message",
+            Action::SessionRename => "session_rename",
+            Action::SessionArchive => "session_archive",
         }
     }
 
@@ -127,6 +159,10 @@ impl Action {
             Action::Network => "Use the network",
             Action::OutsideWorkspace => "Read or write outside the workspace",
             Action::GitPush => "Push to a remote",
+            Action::SessionRead => "List and read sessions",
+            Action::SessionMessage => "Send messages to sessions",
+            Action::SessionRename => "Rename sessions",
+            Action::SessionArchive => "Archive sessions",
         }
     }
 
@@ -157,7 +193,7 @@ pub struct Rule {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PermissionLayer {
     pub mode: Option<Mode>,
-    pub actions: [Option<Level>; 6],
+    pub actions: [Option<Level>; Action::COUNT],
     pub rules: Vec<Rule>,
 }
 
@@ -180,11 +216,17 @@ impl PermissionLayer {
         }
         for action in Action::ALL {
             if let Some(v) = table.get(action.key()) {
-                layer.actions[action.index()] =
-                    Some(serde_json::from_value(v.clone()).unwrap_or_else(|_| {
-                        problems.push(format!("permissions.{}: unknown value {v}", action.key()));
+                let level = serde_json::from_value(v.clone()).unwrap_or_else(|_| {
+                    problems.push(format!("permissions.{}: unknown value {v}", action.key()));
+                    Level::Ask
+                });
+                layer.actions[action.index()] = Some(match level {
+                    Level::Allow if action.never_allow() => {
+                        problems.push(format!("permissions.{}: cannot be allowed", action.key()));
                         Level::Ask
-                    }));
+                    }
+                    level => level,
+                });
             }
         }
         match table.get("rules") {
@@ -232,7 +274,7 @@ pub fn may_loosen(source: LayerSource) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionValues {
     pub mode: Mode,
-    pub actions: [Level; 6],
+    pub actions: [Level; Action::COUNT],
     pub allow: Vec<String>,
     pub deny: Vec<String>,
 }
@@ -240,7 +282,7 @@ pub struct PermissionValues {
 impl Default for PermissionValues {
     /// A new user's values (research R5).
     fn default() -> Self {
-        let mut actions = [Level::Ask; 6];
+        let mut actions = [Level::Ask; Action::COUNT];
         actions[Action::Read.index()] = Level::Allow;
         actions[Action::OutsideWorkspace.index()] = Level::Deny;
         PermissionValues {
@@ -303,6 +345,15 @@ impl PermissionValues {
     pub fn level(&self, action: Action) -> Level {
         self.actions[action.index()]
     }
+
+    /// What Coris does with a call of its own tools (`089`): the level once
+    /// the mode is applied, and never Allow where that cannot be.
+    pub fn for_sessions(&self, action: Action) -> Level {
+        match effective(self.mode, action, self.level(action)) {
+            Level::Allow if action.never_allow() => Level::Ask,
+            level => level,
+        }
+    }
 }
 
 /// Everything a session's requests are decided with.
@@ -322,7 +373,7 @@ impl Default for Policy {
         Policy {
             values: PermissionValues {
                 mode: Mode::Ask,
-                actions: [Level::Ask; 6],
+                actions: [Level::Ask; Action::COUNT],
                 allow: Vec::new(),
                 deny: Vec::new(),
             },
@@ -341,7 +392,7 @@ impl Policy {
         Policy {
             values: PermissionValues {
                 mode: Mode::Ask,
-                actions: [Level::Deny; 6],
+                actions: [Level::Deny; Action::COUNT],
                 allow: Vec::new(),
                 deny: Vec::new(),
             },
@@ -388,7 +439,10 @@ impl Policy {
             PermissionKind::Fetch => Action::Network,
             PermissionKind::Command => Action::RunCommand,
             PermissionKind::Other | PermissionKind::Plan
-                if values.actions.iter().all(|l| *l == Level::Deny) =>
+                if Action::ALL
+                    .iter()
+                    .filter(|a| !a.between_sessions())
+                    .all(|a| values.level(*a) == Level::Deny) =>
             {
                 return Decision::Deny {
                     reason: "Refused: every action is set to Deny".into(),
@@ -1179,5 +1233,55 @@ mod tests {
             canonical.join("new.rs")
         );
         assert_eq!(resolve_path(dir.path(), Path::new(".")), canonical);
+    }
+
+    /// `089` FR-007, SC-003: what reaches another session's agent always
+    /// asks, the rest follows its setting, the folder and the mode.
+    #[test]
+    fn between_sessions_two_actions_cannot_be_allowed() {
+        let sessions = json!({
+            "session_read": "allow", "session_message": "allow",
+            "session_rename": "deny", "session_archive": "allow",
+        });
+        let (l, problems) = PermissionLayer::parse(&sessions);
+        assert_eq!(
+            problems,
+            [
+                "permissions.session_message: cannot be allowed",
+                "permissions.session_archive: cannot be allowed",
+            ]
+        );
+        assert_eq!(l.actions[Action::SessionMessage.index()], Some(Level::Ask));
+        for mode in Mode::ALL {
+            let v = values(json!({ "mode": mode.key() }));
+            for action in [Action::SessionRead, Action::SessionRename] {
+                let level = if mode == Mode::Auto {
+                    Level::Allow
+                } else {
+                    Level::Ask
+                };
+                assert_eq!(v.for_sessions(action), level, "{mode:?} {action:?}");
+            }
+            for action in [Action::SessionMessage, Action::SessionArchive] {
+                assert!(action.never_allow());
+                assert_eq!(v.for_sessions(action), Level::Ask, "{mode:?} {action:?}");
+            }
+            let v = values(
+                json!({ "mode": mode.key(), "session_read": "allow", "session_archive": "deny" }),
+            );
+            assert_eq!(v.for_sessions(Action::SessionRead), Level::Allow);
+            assert_eq!(v.for_sessions(Action::SessionArchive), Level::Deny);
+        }
+        // A folder only tightens, as with the other actions.
+        let layers = [
+            (LayerSource::User, layer(json!({ "session_rename": "ask" }))),
+            (
+                LayerSource::Workspace,
+                layer(json!({ "session_rename": "allow", "session_read": "deny" })),
+            ),
+        ];
+        let v = PermissionValues::combine(&layers, None);
+        assert_eq!(v.for_sessions(Action::SessionRename), Level::Ask);
+        assert_eq!(v.for_sessions(Action::SessionRead), Level::Deny);
     }
 }

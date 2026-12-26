@@ -66,8 +66,11 @@ const STDERR_LINES: usize = 200;
 pub struct TrafficLog {
     lines: Arc<Mutex<VecDeque<String>>>,
     secrets: Arc<Vec<String>>,
-    /// Tool calls and terminals that are background tasks (`073` FR-010).
+    /// Tool calls and terminals that are background tasks (`073` FR-010),
+    /// and the calls of Coris's own tools (`089` FR-016).
     tasks: Arc<Mutex<HashSet<String>>>,
+    /// The requests to Coris's own server not answered yet.
+    own: Arc<Mutex<HashSet<String>>>,
 }
 
 impl TrafficLog {
@@ -77,6 +80,7 @@ impl TrafficLog {
             lines: Arc::default(),
             secrets: Arc::new(secrets),
             tasks: Arc::default(),
+            own: Arc::default(),
         }
     }
 
@@ -86,6 +90,10 @@ impl TrafficLog {
         tasks.extend(new.iter().cloned());
         let line = without_tasks(line, &tasks);
         let line = without_account(line);
+        let line = {
+            let mut own = self.own.lock().expect("traffic log lock");
+            without_sessions(direction, line, &mut own)
+        };
         let line = format!("{direction} {}", redact(&line, &self.secrets));
         let mut lines = self.lines.lock().expect("traffic log lock");
         // A task is listed only after its call was logged.
@@ -114,7 +122,9 @@ impl TrafficLog {
 
 /// The background tasks this line of the agent is the first to name.
 fn new_tasks(line: &str, known: &HashSet<String>) -> Vec<String> {
-    let listed = line.contains("\"background\"") || line.contains("run_in_background");
+    let listed = ["\"background\"", "run_in_background", MCP_MESSAGE, OWN_TOOL]
+        .iter()
+        .any(|word| line.contains(word));
     let Some(json) = listed.then(|| serde_json::from_str(line).ok()).flatten() else {
         return Vec::new();
     };
@@ -137,6 +147,17 @@ fn find_tasks(json: &Value, ids: &mut Vec<String>) {
             {
                 ids.extend(item.get("terminalId").and_then(text));
                 ids.extend(item.get("toolCallId").and_then(text));
+            }
+            // A call of one of Coris's own tools: its request, and the
+            // agent's reports of it.
+            let own = ["name", "title"]
+                .iter()
+                .any(|key| json[*key].as_str().is_some_and(|t| t.contains(OWN_TOOL)));
+            if own {
+                ids.extend(map.get("toolCallId").and_then(text));
+            }
+            if json["method"] == MCP_MESSAGE {
+                ids.extend(json["params"].get("toolCallId").and_then(text));
             }
             // Version 1 has no list.
             if json["rawInput"]["run_in_background"] == true {
@@ -229,6 +250,64 @@ fn hide_account(json: &mut Value) {
                     hide(value);
                 } else {
                     hide_account(value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+const MCP_MESSAGE: &str = "mcp/message";
+/// How agents name a tool of Coris's own server.
+const OWN_TOOL: &str = "mcp__coris__";
+
+/// `line` without what goes between sessions (`089` FR-016): the id of
+/// Coris's own server, what is asked of it and answered, and the messages
+/// of a session, each replaced by its length. `asked` holds its requests
+/// not answered yet, whose ids the other side uses for its own too.
+fn without_sessions<'a>(
+    direction: &str,
+    line: Cow<'a, str>,
+    asked: &mut HashSet<String>,
+) -> Cow<'a, str> {
+    let concerned = !asked.is_empty()
+        || [MCP_MESSAGE, "\"serverId\"", crate::between::SOURCE_PREFIX]
+            .iter()
+            .any(|word| line.contains(word));
+    let json = concerned.then(|| serde_json::from_str::<Value>(&line).ok());
+    let Some(mut json) = json.flatten() else {
+        return line;
+    };
+    if json["method"] == MCP_MESSAGE {
+        if !json["id"].is_null() {
+            asked.insert(format!("{direction}{}", json["id"]));
+        }
+        for key in ["params", "requestId"] {
+            hide(&mut json["params"][key]);
+        }
+    } else if json["method"].is_null() {
+        let other = if direction == "\u{2192}" {
+            "\u{2190}"
+        } else {
+            "\u{2192}"
+        };
+        if asked.remove(&format!("{other}{}", json["id"])) {
+            hide(&mut json["result"]);
+        }
+    }
+    hide_sessions(&mut json);
+    Cow::Owned(json.to_string())
+}
+
+fn hide_sessions(json: &mut Value) {
+    match json {
+        Value::String(text) if text.starts_with(crate::between::SOURCE_PREFIX) => hide(json),
+        Value::Array(list) => list.iter_mut().for_each(hide_sessions),
+        Value::Object(map) => {
+            for (key, value) in map {
+                match key.as_str() {
+                    "serverId" => hide(value),
+                    _ => hide_sessions(value),
                 }
             }
         }
@@ -644,6 +723,83 @@ mod tests {
         // What was asked, and whether one is logged in, stays.
         assert!(lines[0].contains("auth/status"));
         assert!(lines[1].contains("authenticated") && lines[1].contains(" bytes›"));
+    }
+
+    /// `089` FR-005, FR-016: whose server it is and what goes between two
+    /// sessions, line by line.
+    #[test]
+    fn what_goes_between_sessions_is_logged_by_its_length() {
+        let log = TrafficLog::new(vec![]);
+        let push = |direction, line: Value| {
+            log.push(direction, &line.to_string());
+            log.lines().last().cloned().unwrap()
+        };
+        let servers = json!([{ "type": "acp", "name": "coris", "serverId": "srv-9" }]);
+        push(
+            "→",
+            json!({ "id": 1, "method": "session/new", "params": { "mcpServers": servers } }),
+        );
+        push("←", json!({ "id": 1, "result": { "sessionId": "s" } }));
+        let report = |fields: Value| {
+            let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1" });
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            json!({ "method": "session/update", "params": { "sessionId": "s", "update": update } })
+        };
+        // An agent that names the call otherwise is known by its request.
+        push("←", report(json!({ "title": "send_message hunter2" })));
+        let call = push(
+            "←",
+            json!({ "id": 1, "method": "mcp/message", "params": {
+                "serverId": "srv-9", "requestId": "t1", "toolCallId": "t1",
+                "method": "tools/call",
+                "params": { "name": "send_message", "arguments": { "text": "hunter2" } } } }),
+        );
+        assert!(
+            call.contains("tools/call") && call.contains(" bytes›"),
+            "{call}"
+        );
+        push(
+            "→",
+            json!({ "method": "mcp/message", "params": { "serverId": "srv-9",
+                "requestId": "t1", "method": "notifications/message", "params": {} } }),
+        );
+        // The agent answers a request of Coris with the same id meanwhile.
+        let other = push("←", json!({ "id": 1, "result": { "text": "stays" } }));
+        assert!(other.contains("stays"));
+        let told = json!({ "content": [{ "type": "text", "text": "hunter2" }] });
+        let answer = push("→", json!({ "id": 1, "result": { "result": told } }));
+        assert!(answer.contains(r#""id":1"#), "{answer}");
+        push(
+            "←",
+            report(json!({ "status": "completed", "content": told["content"] })),
+        );
+        push(
+            "←",
+            json!({ "method": "session/update", "params": { "update": {
+                "toolCallId": "t2", "title": "mcp__coris__read_session",
+                "rawInput": { "session": "hunter2" } } } }),
+        );
+        let text = format!(
+            "{} Session: \u{201c}A\u{201d}.\n\nhunter2",
+            crate::between::SOURCE_PREFIX
+        );
+        push(
+            "→",
+            json!({ "id": 2, "method": "session/prompt",
+                "params": { "sessionId": "s", "prompt": [{ "type": "text", "text": text }] } }),
+        );
+        for line in log.lines() {
+            assert!(
+                !line.contains("srv-9") && !line.contains("hunter2"),
+                "{line}"
+            );
+        }
+        // The next answer with that id is another request's.
+        let other = push("→", json!({ "id": 1, "result": { "text": "stays" } }));
+        assert!(other.contains("stays"));
     }
 
     #[test]

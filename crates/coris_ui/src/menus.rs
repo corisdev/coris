@@ -36,6 +36,7 @@ actions!(
         AgentsAndUsage,
         CheckForUpdates,
         CheckInBrowser,
+        SendToSession,
         CheckoutTo,
         ClearConversation,
         ClearTerminal,
@@ -774,6 +775,13 @@ impl Shell {
                 el.on_action(cx.listener(|this, _: &ReviewChanges, window, cx| {
                     if let Some(id) = this.agents.read(cx).selected_id().cloned() {
                         this.open_review(&id, window, cx);
+                    }
+                }))
+            })
+            .when(selected_chat, |el| {
+                el.on_action(cx.listener(|this, _: &SendToSession, window, cx| {
+                    if let Some(id) = this.agents.read(cx).selected_id().cloned() {
+                        this.send_last_answer(&id, window, cx);
                     }
                 }))
             })

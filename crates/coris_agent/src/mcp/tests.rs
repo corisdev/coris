@@ -361,9 +361,9 @@ fn launch_passes_trusted_enabled_servers() {
     );
     assert_eq!(launched.disallowed(), ["mcp__a__rm", "mcp__a__x_y"]);
     assert_eq!(launched.record.len(), 4);
-    let stdio_only = launched.for_agent(false, false);
+    let stdio_only = launched.for_agent(false, false, true);
     assert_eq!(stdio_only.servers.len(), 2);
-    assert_eq!(launched.for_agent(true, false).servers.len(), 3);
+    assert_eq!(launched.for_agent(true, false, false).servers.len(), 3);
 }
 
 /// T024 (research R3): the title forms of a turned-off tool.

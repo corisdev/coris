@@ -30,6 +30,26 @@ the attempts side by side.
 - The other branches stay.
 - A worktree with uncommitted changes stays too.
 
+## Sessions that talk to each other
+
+In a trusted folder an agent can work with the other sessions of the workspace: list and read them, send one
+a message, rename or archive one. Ask for it in your own words: "Tell the other session what you changed."
+
+- **Coris asks you first.** The card shows the whole text, who sends it and who gets it. **Allow for these
+  two sessions** lets the two go on until you close Coris.
+- **A message starts a turn** in the other session and uses that agent's plan. If the other session is
+  working, the message waits in its queue. It never answers a question or a permission for you.
+- **After ten messages without a word from you** the two pause. **Continue** or **Stop Messages** in either
+  of them. The line over the message box counts along.
+- **Archiving** always asks and shows what would be lost, such as files that are not committed.
+- **A closed session** is not opened. The message waits there until you open it and press **Start Turn**.
+
+An agent can also suggest a task that does not belong to its work. **Start Session** opens a draft with the
+prompt; nothing runs before you send it.
+
+This needs an agent that takes tools from Coris. Claude Code does. If an agent does not, its **⋯** menu says
+so, and you can still use [Send to Session…](/docs/agents/chat#send-to-another-session).
+
 ## When a branch is merged
 
 Coris removes a session's worktree once its branch is merged and it has no uncommitted changes. The
