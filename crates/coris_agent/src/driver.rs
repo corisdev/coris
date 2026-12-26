@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use futures::future::{AbortHandle, BoxFuture, abortable};
+use futures::future::{AbortHandle, BoxFuture, Shared, abortable};
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, StreamExt as _};
 
@@ -1460,6 +1460,8 @@ struct PendingCall {
     session: SessionId,
     reply: Reply<Result<serde_json::Value, own::Fault>>,
     abort: AbortHandle,
+    /// The agent does not wait for it any more.
+    given_up: Shared<BoxFuture<'static, ()>>,
 }
 
 struct PendingRead {
@@ -4892,7 +4894,8 @@ impl Driver {
             Err(why) => return reply(Ok(own::told(&why, true))),
         };
         let request = self.request_id();
-        let (cancelled, abort) = abortable(cancelled);
+        let given_up = cancelled.shared();
+        let (cancelled, abort) = abortable(given_up.clone());
         self.pending.push(
             cancelled
                 .map(move |r| match r {
@@ -4907,6 +4910,7 @@ impl Driver {
                 session: id.clone(),
                 reply,
                 abort,
+                given_up,
             },
         );
         self.emit(
@@ -4943,7 +4947,13 @@ impl Driver {
     fn end_calls(&mut self, id: &SessionId) {
         let waiting = self.calls.extract_if(|_, c| c.session == *id);
         for (request, call) in waiting.collect::<Vec<_>>() {
-            self.end_call_unanswered(request, call, Why::TurnEnded);
+            // The agent can give up and end its turn at once, and the turn's
+            // end can be read first.
+            let why = match call.given_up.clone().now_or_never() {
+                Some(()) => Why::TimeOut,
+                None => Why::TurnEnded,
+            };
+            self.end_call_unanswered(request, call, why);
         }
     }
 
