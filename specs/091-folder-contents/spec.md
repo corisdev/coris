@@ -12,6 +12,7 @@
 
 - The switch in Settings trusts without allowing what runs (FR-006); card 10 says it allows what the page shows.
 - No "Allowed. Takes effect after a reload." (card 7): open sessions follow by themselves (FR-010).
+- In Settings a restricted folder shows its counts, such as "2 hooks, 1 server" (US3.1); card 10 shows "Not reviewed" there, which is kept for trusted folders.
 - MCP servers of Coris's own list and commands of `.coris/worktree.toml` are not listed: `051` and `065` ask for them. No line "Looking…": reading takes milliseconds.
 - "programs and settings" instead of "programs", since unknown settings stand there too, and "rules that let agents do more" where not all of them are commands. A rule is shown as it stands in the file, such as `Bash(npm run *)`.
 - Hidden characters are shown as `⟨U+200B⟩`. The length of a very long command stands in the text where it is cut.
