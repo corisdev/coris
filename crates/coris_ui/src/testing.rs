@@ -1102,7 +1102,9 @@ pub(crate) mod tests {
     pub(crate) fn cargo(o: &Opened, out: &str, more: &str) {
         let bin = o.dir.path().join("bin");
         write(&bin, "out", out);
-        let script = format!("#!/bin/sh\necho \"$*\" >> \"$0.log\"\ncat \"$0/../out\"\n{more}\n")
+        // Logged after `cat`: a shell that is interrupted while a command ends
+        // by itself goes on, and a test stops it once the line is there.
+        let script = format!("#!/bin/sh\ncat \"$0/../out\"\necho \"$*\" >> \"$0.log\"\n{more}\n")
             .replace("\"$0/../out\"", &format!("'{}'", bin.join("out").display()));
         program_file(&bin.join("cargo"), &script);
     }
