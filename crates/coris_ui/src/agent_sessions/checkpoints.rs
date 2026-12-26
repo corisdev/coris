@@ -212,7 +212,7 @@ impl AgentSessions {
                     }
                     Then::Draft(message) => cx.emit(AgentSessionsEvent::Draft {
                         id: id.clone(),
-                        message,
+                        message: Box::new(message),
                     }),
                 }
                 cx.notify();

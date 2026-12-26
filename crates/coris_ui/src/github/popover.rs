@@ -3,13 +3,14 @@
 //! last; the only thing it reads itself is the end of a log.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use coris_agent::pull_request::check_message;
 use coris_agent::{Attachment, SessionId, SessionInfo};
 use coris_git::github::{Check, CheckState, Decision, PrState, PullRequest, Trouble};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, FontWeight,
+    AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Role, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     WeakEntity, Window, div,
@@ -41,6 +42,10 @@ pub struct Open {
     /// Shown in place of the body.
     pub(super) comments: Option<Comments>,
     scroll: ScrollHandle,
+    pub(super) agents: Entity<AgentSessions>,
+    pub(super) git: Entity<crate::git_panel::GitPanel>,
+    /// The session's working copy, as the git panel names it.
+    pub(super) root: Option<PathBuf>,
 }
 
 impl Open {
@@ -61,7 +66,14 @@ impl Shell {
     ) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let (agents, git) = (self.agents.clone(), self.git.clone());
         self.agents.update(cx, |a, cx| {
+            let session = a.session_mut(id);
+            let root = session.and_then(|session| {
+                // The user looks at it now.
+                session.pull_waits = false;
+                std::fs::canonicalize(session.info.workdir.dir()).ok()
+            });
             a.pull = Some(Open {
                 session: id.clone(),
                 focus,
@@ -70,6 +82,9 @@ impl Shell {
                 adding: None,
                 comments: None,
                 scroll: ScrollHandle::new(),
+                agents,
+                git,
+                root,
             });
             cx.notify();
         });
@@ -106,6 +121,10 @@ impl Shell {
         {
             window.focus(&open.back, cx);
         }
+        let session = self.agents.read(cx).session(id).filter(|_| open.is_some());
+        if let Some(dir) = session.map(|s| s.info.workdir.dir().to_path_buf()) {
+            super::forget_refusal(&dir, cx);
+        }
         open.is_some()
     }
 
@@ -136,7 +155,7 @@ impl Shell {
 
     /// "Add to message" of a failed check: its log is read, then all of it
     /// is put in the message box. Nothing is sent (FR-007).
-    fn add_check(
+    pub(super) fn add_check(
         &mut self,
         id: &SessionId,
         pr: &PullRequest,
@@ -338,7 +357,7 @@ pub(crate) fn popover(
     let open = open.filter(|o| o.session == info.id)?;
     let content = match &open.comments {
         Some(comments) => super::comments::page(info, &pr, comments, &open.scroll, &shell, cx),
-        None => page(info, &shown, &pr, open, &shell),
+        None => page(info, &shown, &pr, open, &shell, cx),
     };
     let (focus, id) = (open.focus.clone(), info.id.clone());
     let panel = div()
@@ -431,6 +450,7 @@ fn page(
     pr: &PullRequest,
     open: &Open,
     shell: &WeakEntity<Shell>,
+    cx: &App,
 ) -> Vec<AnyElement> {
     let id = &info.id;
     let into = format!("{} into {}", pr.head.branch, pr.base);
@@ -487,6 +507,21 @@ fn page(
     );
     let mut body = scrolled("pr-body", &open.scroll)
         .child(row("pr-title".into(), None, pr.title.clone(), Some(size_of)).test_support());
+    if let Some(on) = super::switches::on_line(pr) {
+        body = body.child(
+            div()
+                .id("pr-merge-on")
+                .aria_label(on.clone())
+                .px(size(theme::SPACE_12))
+                .pb(size(theme::SPACE_7))
+                .flex()
+                .items_start()
+                .gap(size(theme::SPACE_10))
+                .child(glyph(Codicon::GitMerge, theme::PURPLE))
+                .child(div().min_w_0().child(on))
+                .test_support(),
+        );
+    }
     if let Some(trouble) = &shown.trouble {
         let (title, note) = trouble_words(trouble, Some(pr));
         let icon = glyph(Codicon::Warning, theme::WARNING);
@@ -503,7 +538,8 @@ fn page(
         body = checks(body, id, pr, open, shell);
         body = body
             .child(caption("REVIEW".into()))
-            .child(review(id, pr, shell));
+            .child(review(id, pr, shell))
+            .children(super::switches::switches(info, shown, pr, open, shell, cx));
     }
     vec![
         head.into_any_element(),

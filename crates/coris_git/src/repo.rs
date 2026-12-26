@@ -1242,6 +1242,22 @@ impl Repository for GitRepository {
         self.merge(oid, name)
     }
 
+    fn merge_keeping_conflicts(&self, name: &str) -> Result<bool, GitError> {
+        let refuse = |text: &str| Err(GitError::Command(text.to_owned()));
+        if self.repo()?.state() != git2::RepositoryState::Clean {
+            return refuse("Another merge or rebase is not finished. Finish it first.");
+        }
+        let changes = self.status()?.changes;
+        if changes.iter().any(|c| c.kind != ChangeKind::Untracked) {
+            return refuse("Files are changed. Commit or stash them first.");
+        }
+        match self.run_git(&["merge", "--no-ff", "--no-edit", name], None) {
+            Ok(_) => Ok(false),
+            Err(_) if self.has_conflicts()? => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     fn drop_commit(&self, id: &CommitId) -> Result<(), GitError> {
         let refuse = |text: &str| Err(GitError::Command(text.to_owned()));
         if self.rebase_in_progress()? {

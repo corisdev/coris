@@ -79,7 +79,7 @@ crates/coris_settings/src/lib.rs           # two keys
 crates/coris_workspace/src/state.rs        # hint_closed, schema 18
 crates/coris_ui/src/
 ├── github.rs                              # NEW: the reader all windows share
-├── github/{chip,popover,comments,merge_dialogs,fixing,bars}.rs  # NEW
+├── github/{chip,popover,comments,switches,merge_dialogs,fixing,bars,news}.rs  # NEW
 ├── chat.rs, sessions.rs, composer.rs      # chip, line, attachment
 ├── worktree_run.rs, dialog.rs             # Archive with "Merged in #n"
 ├── general_view.rs, git_settings_view.rs  # notifications, the switch

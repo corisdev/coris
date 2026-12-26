@@ -559,8 +559,8 @@ already holds the branch; otherwise `git push -u <remote>
 refs/heads/<b>:refs/heads/<b>`, never forced, through the git panel. Then
 `coris_git::compare_url` builds the GitHub or GitLab compare page with the
 title and body (no user, password or token of the remote URL; a body past
-8,000 bytes goes to the clipboard), and the browser opens it. Coris calls no
-provider API itself and holds no token.
+8,000 bytes goes to the clipboard), and the browser opens it. Coris holds no
+token of a provider.
 
 **Pull request status (`074`).** `gh`, GitHub's own tool, is optional: with it
 Coris reads how the pull request of a session's branch stands, with the login
@@ -578,6 +578,21 @@ each host. What is told in the chat and by a notification is decided in
 `coris_agent::pull_request::told` and saved with the session, so nothing is told
 twice. Logs and comments are read when the user asks for them and reach an agent
 only in a message the user sends; they are marked there as other people's words.
+
+Two switches do more, and only the user's press turns them on. "Merge when
+ready" is GitHub's own auto-merge. `coris_git::github::merge` decides what the
+row shows and what the dialog asks; a `Change`, the only thing Coris changes on
+GitHub, has private fields and, but for turning it off, comes only from
+`Question::press` with a pull request that was read after the press. Each names
+the commit that was shown, so GitHub refuses another. Nothing is sent again when
+an answer is lost: the next read tells. "Open Merge Editor" fetches the base and
+merges it with `Repository::merge_keeping_conflicts` (`Op::MergeBase` of the git
+panel). "Fix failing checks" sends the message of a failed check by itself:
+`coris_agent::pull_request::Fixing` says when a try is due and when it is over
+(three tries, the same error, no new commit, a stopped turn), and
+`coris_ui::github::fixing` looks after each read and tick. It lives in memory, so
+it is off after a start. Its messages go through the same door as the user's and
+allow nothing by themselves.
 
 ### Commit graph
 

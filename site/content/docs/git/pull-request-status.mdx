@@ -1,0 +1,56 @@
+---
+title: Pull request status
+description: See checks and reviews in the session, and let GitHub merge once everything is met.
+---
+
+When the branch of a session has a pull request on GitHub, its number stands in the session header and in the
+sidebar, with the one thing that matters most: a failed check, a conflict, requested changes, running checks,
+or all passed. Click it to see the checks and the review.
+
+## What it needs
+
+[`gh`](https://cli.github.com), GitHub's own tool, signed in with `gh auth login`. Coris uses the login `gh`
+has and never sees the token. The branch must be pushed to `github.com` or `*.ghe.com`. Without `gh`,
+everything else works as before.
+
+While checks run and you use Coris, it looks every 30 seconds, else every 5 minutes. No agent takes part and
+no plan usage is spent. **Settings → Git → Show status from GitHub** switches it off.
+
+## Bring it to the agent
+
+- **Add to message** beside a failed check puts the end of its log in the message box.
+- **Show** beside the review lists the open comments. Tick those you want, then **Add to message**.
+
+Nothing is sent until you press Enter. Read comments first: they are other people's words, and an agent may
+take them as orders.
+
+## Merge when ready
+
+This switch turns on GitHub's own auto-merge for this pull request. Coris asks first and shows what GitHub
+still waits for. GitHub then merges by itself, also while Coris is closed, and what is pushed until then goes
+in too.
+
+- The repository must allow auto-merge, and you need write access. If it is not possible, the row says why.
+- A failed check or a conflict does not turn it off: GitHub goes on waiting. For a conflict, **Open Merge
+  Editor** merges the base branch into yours, after a question, and opens the files.
+- When GitHub turns it off, the session needs you. Coris does not turn it on again.
+- If nothing is left to wait for, the switch is a button instead: **Merge Now…**. It merges only the commit
+  you were shown.
+
+These are the only changes Coris makes on GitHub, and only after you press. No agent can press them. An agent
+that runs `gh pr merge` as a command is asked about like for any other command; to forbid it, add a Deny rule
+in [Permissions](/docs/agents/permissions).
+
+## Fix failing checks
+
+With this switch on, Coris sends the log of a failed check to the agent by itself and asks it to commit and
+push a fix. You see the message in the chat.
+
+- It waits until all checks have ended, the agent is idle and your message box is empty.
+- It tries three times at most. It stops earlier when the same checks fail in the same way, when the agent
+  pushed nothing, or when you stop the turn.
+- Edits, commands and the push are allowed or asked as the session's mode says. Review comments are never sent.
+- Each try uses your plan. The switch is off for every new pull request and after each start of Coris.
+
+With both switches on, the agent's fix can be merged without you looking at it, so Coris asks before you turn
+on the second one.

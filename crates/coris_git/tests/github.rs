@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::Fixture;
-use coris_git::github::{Found, Gh, Place, PrState, Trouble, is_of_branch, place};
+use coris_git::github::merge::{Press, Refused, ask};
+use coris_git::github::{Found, Gh, Place, PrState, Trouble, base_remote, is_of_branch, place};
 use tempfile::TempDir;
 
 struct Stand {
@@ -299,7 +300,60 @@ fn a_merged_one_of_an_older_branch_of_the_same_name_does_not_count() {
     assert!(is_of_branch(work, &tip, &read("MERGED", &tip)));
     assert!(!is_of_branch(work, &tip, &read("MERGED", &other)));
     assert!(is_of_branch(work, &tip, &read("OPEN", &other)));
+    // Where its base is fetched from.
+    let open = read("OPEN", &tip);
+    assert_eq!(base_remote(work, &open).as_deref(), Some("origin"));
+    f.git_in(
+        work,
+        &["remote", "set-url", "origin", "git@github.com:me/r"],
+    );
+    assert_eq!(base_remote(work, &open), None);
     // A commit that is not here cannot be told.
     let unknown = "1".repeat(40);
     assert!(is_of_branch(work, &tip, &read("MERGED", &unknown)));
+}
+
+/// One request for a press, and none again when no answer comes (FR-019).
+#[test]
+fn a_change_is_sent_once() {
+    let stand = Stand::new();
+    let answer = read_answer("OPEN", false).replace(
+        "\"repository\":{\"nameWithOwner\":\"o/r\"}",
+        "\"mergeStateStatus\":\"BLOCKED\",\"viewerCanEnableAutoMerge\":true,\"repository\":{\"nameWithOwner\":\"o/r\",\"autoMergeAllowed\":true,\"squashMergeAllowed\":true,\"viewerPermission\":\"WRITE\"}",
+    );
+    stand.answer("Read", &answer);
+    let gh = stand.gh();
+    let pr = gh
+        .read("github.com", &[found()])
+        .unwrap()
+        .remove(0)
+        .unwrap();
+    let question = ask(&pr, false).unwrap();
+    let Press::Go(change) = question.press(&pr, false) else {
+        panic!("nothing changed");
+    };
+    let sent = |stand: &Stand| stand.log().matches("RUN TurnOn\n").count();
+    assert_eq!(sent(&stand), 0);
+    stand
+        .answer("TurnOn.err", "gh: HTTP 502")
+        .answer("TurnOn.exit", "1");
+    assert_eq!(
+        gh.change(&change),
+        Err(Refused::Lost(Trouble::Failed("gh: HTTP 502".into())))
+    );
+    assert_eq!(sent(&stand), 1);
+    let said = r#"{"data":{"enablePullRequestAutoMerge":{"clientMutationId":null}}}"#;
+    fs::remove_file(stand.dir.path().join("TurnOn.exit")).unwrap();
+    stand.answer("TurnOn", said);
+    assert_eq!(gh.change(&change), Ok(()));
+    let log = stand.log();
+    let input = log
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("IN "))
+        .unwrap();
+    let input: serde_json::Value = serde_json::from_str(input).unwrap();
+    let sent = &input["variables"]["input"];
+    assert_eq!(sent["expectedHeadOid"], "HEAD_OID");
+    assert_eq!(sent["mergeMethod"], "SQUASH");
 }

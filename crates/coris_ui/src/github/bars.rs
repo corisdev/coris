@@ -1,9 +1,13 @@
 //! What stands over the message box about the branch's pull request
-//! (`074` US4, US6; `PullRequest.dc.html` cards 6 and 13): that it is over,
-//! or what is missing to see it. One at a time.
+//! (`074` US4, US6, US7; `PullRequest.dc.html` cards 6, 10 and 13): that
+//! GitHub turned "Merge when ready" off, that it is over, or what is missing
+//! to see it. One at a time.
+
+use std::rc::Rc;
 
 use coris_agent::pull_request::SavedState;
 use coris_agent::{SessionId, SessionInfo, SessionWorkdir};
+use coris_git::github::merge::{ask, who_turned_off};
 use coris_git::github::{PrState, PullRequest, Trouble};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -47,6 +51,18 @@ impl Shell {
         });
     }
 
+    /// × on the bar that GitHub turned "Merge when ready" off.
+    fn forget_turned_off(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.agents.update(cx, |a, cx| {
+            let session = a.session_mut(id);
+            if let Some(saved) = session.and_then(|s| s.info.pull_request.as_mut()) {
+                saved.went_off = false;
+                a.mark_dirty(id);
+                cx.notify();
+            }
+        });
+    }
+
     /// "Show": the commit graph on the session's branch.
     fn show_branch(&mut self, id: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(info) = self.agents.read(cx).session(id).map(|s| s.info.clone()) else {
@@ -71,7 +87,7 @@ pub(crate) fn bar(info: &SessionInfo, cx: &mut Context<Shell>) -> Option<AnyElem
     let shell = cx.entity().downgrade();
     let bar = match &shown.pr {
         Some(pr) if !pr.is_open() => over(info, &shown, pr, &shell)?,
-        Some(_) => return None,
+        Some(pr) => turned_off(info, pr, &shell)?,
         None => hint(shown.trouble.as_ref()?, &shell, cx)?,
     };
     Some(
@@ -108,6 +124,42 @@ fn row(icon: Codicon, token: u32, title: String, note: Option<String>) -> Div {
         .gap(size(theme::SPACE_10))
         .child(codicon(icon, theme::ICON_SIZE_SMALL, token).flex_shrink_0())
         .child(lines(title, note))
+}
+
+/// GitHub, not a person, turned "Merge when ready" off (US7.10).
+fn turned_off(
+    info: &SessionInfo,
+    pr: &Rc<PullRequest>,
+    shell: &WeakEntity<Shell>,
+) -> Option<AnyElement> {
+    info.pull_request.as_ref().filter(|s| s.went_off)?;
+    let why = who_turned_off(pr)?;
+    let title = format!("GitHub turned off Merge when ready for #{}", pr.number);
+    let (id, close, of) = (info.id.clone(), info.id.clone(), pr.clone());
+    // Only where there is something to turn on: the popover says the rest.
+    let on = ask(pr, false).map(|_| {
+        action("pr-turned-off-on", "Turn on\u{2026}")
+            .on_click(act(shell, move |this, window, cx| {
+                this.ask_merge(&id, &of, window, cx)
+            }))
+            .test_support()
+    });
+    Some(
+        card("pr-turned-off", format!("{title}. {why}"))
+            .child(
+                row(Codicon::Warning, theme::WARNING, title, Some(why))
+                    .children(on)
+                    .child(
+                        icon_button("pr-turned-off-close", "Close", Codicon::Close)
+                            .on_click(act(shell, move |this, _, cx| {
+                                this.forget_turned_off(&close, cx)
+                            }))
+                            .test_support(),
+                    ),
+            )
+            .test_support()
+            .into_any_element(),
+    )
 }
 
 fn over(

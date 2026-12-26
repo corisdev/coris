@@ -66,30 +66,30 @@
 
 **Independent test**: a pull request that waits for two checks: the dialog names both, Cancel sends nothing, the press sends one request, "On" only after the read says so.
 
-- [ ] T020 [US7] `row`, `ask`, `Question::press`, `Change` in new `crates/coris_git/src/github/merge.rs`: both tables of `data-model.md` "The switch"; the five requests in `gh.rs` (research R6, R7; FR-002, FR-016 to FR-021). Tests: both tables; the list of `contracts/gh.md` is all there is; no request names a branch to delete (depends on T004)
-- [ ] T021 [US7] The switch's row in `popover.rs` (US7.1, 7.5, 7.6, 7.8 to 7.11, 7.13). Window tests: each state; dimmed and reached with Tab; an answer that was lost is not sent again (depends on T010, T020)
-- [ ] T022 [US7] The two dialogs in new `crates/coris_ui/src/github/merge_dialogs.rs` (US7.2 to 7.4, 7.7; `contracts/ui.md` "Dialogs"). Window tests: by keyboard with the focus on Cancel; Cancel sends nothing; became ready; the head moved; one method; a queue; two windows (depends on T021)
-- [ ] T023 [P] [US7] `merge_keeping_conflicts` in `repo.rs`; "Open Merge Editor" in `git_panel.rs`, `popover.rs` (research R14). Tests: conflicts stay, uncommitted changes refuse; window test: it asks (depends on T021)
-- [ ] T024 [US7] Merged by GitHub also while Coris was closed, turned off with who or why, need you, the archive dialog's line in `bars.rs`, `agent_sessions.rs`, `worktree_run.rs` (US7.10, 7.12). Window tests: each (depends on T019, T021)
+- [x] T020 [US7] `row`, `ask`, `Question::press`, `Change` in new `crates/coris_git/src/github/merge.rs`: both tables of `data-model.md` "The switch"; the five requests in `gh.rs` (research R6, R7; FR-002, FR-016 to FR-021). Tests: both tables; the list of `contracts/gh.md` is all there is; no request names a branch to delete (depends on T004)
+- [x] T021 [US7] The switch's row in new `switches.rs` (US7.1, 7.5, 7.6, 7.8 to 7.11, 7.13). Window tests: each state; dimmed and reached with Tab; an answer that was lost is not sent again (depends on T010, T020)
+- [x] T022 [US7] The two dialogs in new `crates/coris_ui/src/github/merge_dialogs.rs` (US7.2 to 7.4, 7.7; `contracts/ui.md` "Dialogs"). Window tests: by keyboard with the focus on Cancel; Cancel sends nothing; became ready; the head moved; one method; a queue; two windows (depends on T021)
+- [x] T023 [P] [US7] `merge_keeping_conflicts` in `repo.rs`; "Open Merge Editor" in `git_panel.rs`, `popover.rs` (research R14). Tests: conflicts stay, uncommitted changes refuse; window test: it asks (depends on T021)
+- [x] T024 [US7] Merged by GitHub also while Coris was closed, turned off with who or why, need you, the archive dialog's line in `bars.rs`, `agent_sessions.rs`, `worktree_run.rs` (US7.10, 7.12). Window tests: each (depends on T019, T021)
 
 ## Phase 9: User Story 5 — Let the agent keep fixing (P3)
 
 **Independent test**: three failures with different errors: three messages, each after the turn and all checks have ended; no fourth.
 
-- [ ] T025 [US5] `Fixing`, `fix_message`, the sameness of errors in `pull_request.rs`; `OutgoingMessage.fixing` in `compose.rs`, `queue.rs`, `saved.rs` (`data-model.md` "In memory: `Fixing`"; research R11; FR-010 to FR-012). Tests: the table as it stands; no text of people in a message; a cancelled check (depends on T013, T017)
-- [ ] T026 [US5] The switch and its tries in new `crates/coris_ui/src/github/fixing.rs`, `popover.rs`, `chat.rs` (US5.1 to 5.8). Window tests: the independent test; a draft, a permission, a queue hold it; the turn stopped; two sessions on one branch; a restart; the mode still asks for the push (depends on T014, T024, T025)
+- [x] T025 [US5] `Fixing`, `fix_message`, the sameness of errors in `pull_request.rs`; `OutgoingMessage.fixing` in `compose.rs`, `queue.rs`, `saved.rs` (`data-model.md` "In memory: `Fixing`"; research R11; FR-010 to FR-012). Tests: the table as it stands; no text of people in a message; a cancelled check (depends on T013, T017)
+- [x] T026 [US5] The switch and its tries in new `crates/coris_ui/src/github/fixing.rs`, `popover.rs`, `chat.rs` (US5.1 to 5.8). Window tests: the independent test; a draft, a permission, a queue hold it; the turn stopped; two sessions on one branch; a restart; the mode still asks for the push (depends on T014, T024, T025)
 
 ## Phase 10: User Story 8 — Both switches on (P3)
 
 **Independent test**: one switch, then the other, in both orders: the second asks, Cancel leaves it off.
 
-- [ ] T027 [US8] The question, the sentence in the merge dialog, the yellow line, the order in the chat in `merge_dialogs.rs`, `popover.rs` (US8.1 to 8.5). Window tests: both orders; tries used up counts once (depends on T022, T026)
+- [x] T027 [US8] The question, the sentence in the merge dialog, the yellow line, the order in the chat in `merge_dialogs.rs`, `popover.rs` (US8.1 to 8.5). Window tests: both orders; tries used up counts once (depends on T022, T026)
 
 ## Phase 11: Polish
 
-- [ ] T028 [P] Documents: `docs/ARCHITECTURE.md` (`gh` as an optional tool, what it is run for and when: FR-015), specs 014, 023, 026, 027 (FR-018), 028, 065, the site's git, agents, privacy and planned pages
-- [ ] T029 The ignored test `crates/coris_git/tests/github_live.rs`, run once here, reading only; views `pr[=…]` in `visual.rs` and `examples/shot.rs`, compared with cards 1 to 14 (depends on T027)
-- [ ] T030 The gates: `fmt`, `clippy`, `test` for the workspace (depends on all)
+- [x] T028 [P] Documents: `docs/ARCHITECTURE.md` (`gh` as an optional tool, what it is run for and when: FR-015), specs 014, 023, 026, 027 (FR-018), 028, 065, the site's git, agents, privacy and planned pages
+- [x] T029 The ignored test `crates/coris_git/tests/github_live.rs`, run once here, reading only; views `pr[=…]` in `visual.rs` and `examples/shot.rs`, compared with cards 1 to 14 (depends on T027)
+- [x] T030 The gates: `fmt`, `clippy`, `test` for the workspace (depends on all)
 - [ ] T031 By hand, by the user: `quickstart.md` 1 to 8, 5 to 8 in a repository made for it
 
 ## Dependencies

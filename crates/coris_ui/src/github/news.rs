@@ -6,15 +6,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use coris_agent::pull_request::{News, told};
+use coris_agent::pull_request::{News, PrLine, PrLineKind, told};
 use coris_agent::{Entry, SessionId, SessionState};
 use coris_git::github::PullRequest;
-use coris_settings::Scope;
 use gpui_kit::{App, AppContext as _, Context, Window};
 
 use crate::Shell;
 use crate::agent_sessions::AgentSessions;
-use crate::general_view::Notice;
 use crate::windows::Windows;
 
 /// One pull request, as it was just read.
@@ -49,34 +47,21 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let news = self.agents.update(cx, |a, cx| a.pull_read(read, cx));
-        let settings = self.settings.resolve_at(Scope::User).notifications;
-        for (id, title, news) in news {
+        for (id, news) in news {
             let says: Vec<String> = news.iter().filter_map(News::notice).collect();
             if *called || says.is_empty() {
                 continue;
             }
             // Several sessions can share the branch: the first one calls.
             *called = true;
-            if settings.pull_request.allows(window.is_window_active()) {
-                (self.general.notifier)(Notice {
-                    title: says.join(". "),
-                    body: format!("#{} \u{b7} {title}", read.pr.number),
-                    sound: settings.sound,
-                    session: id,
-                    allow_once: None,
-                });
-            }
+            self.notify_pull(&id, read.pr.number, &says.join(". "), window, cx);
         }
     }
 }
 
 impl AgentSessions {
     /// Compares `read` with what its sessions were told, and tells them.
-    fn pull_read(
-        &mut self,
-        read: &Read,
-        cx: &mut Context<Self>,
-    ) -> Vec<(SessionId, String, Vec<News>)> {
+    fn pull_read(&mut self, read: &Read, cx: &mut Context<Self>) -> Vec<(SessionId, Vec<News>)> {
         let pr = &read.pr;
         let of: Vec<SessionId> = self
             .sessions()
@@ -93,27 +78,45 @@ impl AgentSessions {
             let Some(session) = self.session_mut(&id) else {
                 continue;
             };
-            let (saved, news) = told(session.info.pull_request.as_ref(), pr);
+            let on = session.fixing.as_mut();
+            let ran = on.and_then(|on| on.rules.ran_again(pr));
+            if let Some(ran) = ran {
+                self.pull_line(&id, pr.number, pr.read_at, ran);
+            }
+            let Some(session) = self.session_mut(&id) else {
+                continue;
+            };
+            let fixing = session.fixing.is_some();
+            let (saved, news) = told(session.info.pull_request.as_ref(), pr, fixing);
             if session.info.pull_request.as_ref() == Some(&saved) {
                 continue;
             }
             session.info.pull_request = Some(saved);
-            let (title, connected) = (session.info.title.clone(), session.info.connected);
+            session.pull_waits |= news.iter().any(|n| matches!(n, News::TurnedOff { .. }));
             let at = pr.ended_at.unwrap_or(pr.read_at);
             for line in news.iter().filter_map(|n| n.line(pr.number, at)) {
-                match self.process_of(&id).filter(|_| connected) {
-                    Some(process) => process.note(&id, line),
-                    None => {
-                        if let Some(session) = self.session_mut(&id) {
-                            session.push_local(Entry::PullRequest(line));
-                        }
-                    }
-                }
+                self.pull_line(&id, line.number, line.at, line.kind);
             }
             self.mark_dirty(&id);
             cx.notify();
-            all.push((id, title, news));
+            all.push((id, news));
         }
         all
+    }
+
+    /// Puts a line about the pull request into the chat of `id`. The
+    /// transcript is the driver's while the agent has the session.
+    pub(super) fn pull_line(&mut self, id: &SessionId, number: u64, at: u64, kind: PrLineKind) {
+        let line = PrLine { number, at, kind };
+        let connected = self.session(id).is_some_and(|s| s.info.connected);
+        match self.process_of(id).filter(|_| connected) {
+            Some(process) => process.note(id, line),
+            None => {
+                if let Some(session) = self.session_mut(id) {
+                    session.push_local(Entry::PullRequest(line));
+                }
+            }
+        }
+        self.mark_dirty(id);
     }
 }

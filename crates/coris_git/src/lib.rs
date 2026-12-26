@@ -782,6 +782,14 @@ pub trait Repository: Send + Sync {
         let _ = name;
         Err(GitError::Unsupported)
     }
+    /// Merges `name` into HEAD and leaves conflicts in the working copy for
+    /// the merge editor: `true` when there are some. Refused while files are
+    /// changed or another merge is not finished; nothing ran then (`074`
+    /// R14).
+    fn merge_keeping_conflicts(&self, name: &str) -> Result<bool, GitError> {
+        let _ = name;
+        Err(GitError::Unsupported)
+    }
     /// Removes commit `id` from the current branch: the commits after it are
     /// replayed on its parent. Only a commit with one parent that HEAD
     /// contains, with no merge between it and HEAD. A conflict is aborted and

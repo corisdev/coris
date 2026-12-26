@@ -117,7 +117,7 @@ pub enum AgentSessionsEvent {
     /// A restored message goes back into the session's composer (`064`).
     Draft {
         id: SessionId,
-        message: OutgoingMessage,
+        message: Box<OutgoingMessage>,
     },
     /// A draft's reply so far (`031`).
     DraftText { tag: DraftTag, text: String },
@@ -344,6 +344,12 @@ pub struct SessionView {
     /// Text of another session was put into the message box (`089`): its row
     /// says "Draft" until it is sent or the box is empty.
     pub handed: bool,
+    /// "Fix failing checks", while it is on (`074`). Not saved: it is off
+    /// after a start.
+    pub fixing: Option<crate::github::fixing::On>,
+    /// Its pull request needs the user, until they look at it or send a
+    /// message (`074`).
+    pub pull_waits: bool,
     /// What the session's next save needs (`070`).
     save: SaveState,
 }
@@ -430,6 +436,8 @@ impl SessionView {
             setup: None,
             check: Default::default(),
             handed: false,
+            fixing: None,
+            pull_waits: false,
             save: SaveState::default(),
         }
     }
@@ -1459,7 +1467,15 @@ impl AgentSessions {
             })
             .collect();
         waiting.sort_by_key(|(request, _)| *request);
-        waiting.into_iter().map(|(_, id)| id).collect()
+        let mut waiting: Vec<&SessionId> = waiting.into_iter().map(|(_, id)| id).collect();
+        // Then those whose pull request needs the user (`074`).
+        let pulls = self.sessions.iter().filter(|s| s.pull_waits);
+        for id in pulls.map(|s| &s.info.id) {
+            if !waiting.contains(&id) {
+                waiting.push(id);
+            }
+        }
+        waiting
     }
 
     /// The waiting session after `current` in [`Self::waiting`] order,
@@ -2051,6 +2067,9 @@ impl AgentSessions {
                 session.info.last_turn_ended_at = Some(now_millis());
                 session.follow.end_turn();
                 cx.emit(AgentSessionsEvent::Follow(id.clone(), None));
+                if let Some(on) = &mut session.fixing {
+                    on.end_turn(outcome == coris_agent::TurnOutcome::Stopped);
+                }
                 let next = session.info.queue.after_turn(outcome);
                 self.dirty.insert(id.clone());
                 if let Some(row) = next {
@@ -2232,6 +2251,7 @@ impl AgentSessions {
             return Err(CONTINUING_IN_TERMINAL.into());
         }
         session.check = Default::default();
+        session.pull_waits &= message.fixing.is_some();
         // While the worktree is set up, messages wait (`065` FR-003).
         if let Some(setup) = session.setup.as_mut().filter(|s| !s.setup.is_done()) {
             setup.held.push(message);
@@ -2262,8 +2282,8 @@ impl AgentSessions {
         let session = self.session_mut(id).expect("checked by reconnect");
         // Until the agent titles it, a session without a task is named by
         // its first message.
-        let retitled = message.from.is_none()
-            && [NEW_SESSION, UNTITLED].contains(&session.info.title.as_str());
+        let retitled =
+            message.is_users() && [NEW_SESSION, UNTITLED].contains(&session.info.title.as_str());
         if retitled {
             session.info.title = title_of(&message.text);
         }
@@ -4222,6 +4242,7 @@ impl crate::Shell {
                 .map(|s| s.review_views.edited.clone())
                 .unwrap_or_default(),
             from: None,
+            fixing: None,
         };
         let result = self.agents.update(cx, |agents, cx| {
             agents.ask_for_changes(&id, message, steer, cx)

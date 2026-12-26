@@ -1074,7 +1074,7 @@ impl Conversation {
             .rev()
             .filter_map(|e| match e {
                 Entry::User { message, .. }
-                    if !message.text.trim().is_empty() && message.from.is_none() =>
+                    if !message.text.trim().is_empty() && message.is_users() =>
                 {
                     Some(message.text.as_str())
                 }

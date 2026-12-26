@@ -59,6 +59,7 @@ remote-tracking one. None for a detached HEAD, a branch never pushed, a host of 
 | `SavedPullRequest.state` | `Open`, `Draft`, `Merged`, `Closed` |
 | `SavedPullRequest.told` | what was told already: `failed`, the commit whose checks failed; `changes`, when the changes were requested; `turned_off`, when it went off. Merged and closed follow from `state` |
 | `SavedPullRequest.awaited` | "Merge when ready" was on when it was last read |
+| `SavedPullRequest.went_off` | GitHub turned it off, and since then nobody turned it on or closed the bar |
 | `SavedPullRequest.put_away` | the `state` whose bar the user closed |
 
 Another branch, or another pull request for it, replaces it.
@@ -85,7 +86,8 @@ Settings, user only: `git.pull_request.status` (`true`), `notifications.pull_req
 
 ## In memory: `Fixing`, one for a pull request
 
-`{ session, tries, last: Option<Errors>, sent_for: Option<commit>, waiting_for_turn }`. Gone when Coris closes.
+`{ id, tries, last: Option<Errors>, sent_for: Option<commit>, turn, ran_for }`, held by the session it is on in; `coris_ui::github` knows that session for each pull request. Gone when Coris closes.
+`Seen { pr, read_since, logs, busy }` is what it looks at. The logs of the failed checks are asked for (`ReadLogs`) before step 7, and anew for each try.
 
 What happens next, in this order; the first that applies:
 
@@ -129,7 +131,7 @@ While "Fix failing checks" is on, "A check failed" is not told: a try follows. T
 | `ready` | "Merge Now…" |
 | else | Off |
 
-`Question { kind: WhenReady or Now, shown: PullRequest, method, fixing }` is what a dialog asks. `press(fresh)`:
+`Question { kind: WhenReady or Now, shown: PullRequest, method, fixing }` is what a dialog asks. `press(fresh, fixing)`; that "Fix failing checks" went on meanwhile is a difference too:
 
 | `kind` | The fresh read | Result |
 |---|---|---|

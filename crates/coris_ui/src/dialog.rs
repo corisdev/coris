@@ -52,7 +52,7 @@ pub type Confirmed = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 /// How long the agent permission dialog ignores Enter after it opens: it
 /// opens by itself, and a key typed for something else must not approve a
 /// request (`013` FR-011a).
-const PERMISSION_ENTER_DELAY: Duration = Duration::from_millis(500);
+pub(crate) const PERMISSION_ENTER_DELAY: Duration = Duration::from_millis(500);
 
 /// "Discard changes in 1 file?": the safe choice is the default.
 pub struct Destructive {
@@ -1373,7 +1373,7 @@ fn trust(
 
 /// A risk the user can accept: Cancel is the default and the accepting
 /// button is neutral.
-fn warning(
+pub(crate) fn warning(
     title: SharedString,
     names: Vec<SharedString>,
     text: SharedString,
@@ -2609,6 +2609,8 @@ pub struct ArchiveSession {
     pub merged: Option<SharedString>,
     /// The pull request that merged it (`074`).
     pub pull: Option<u64>,
+    /// The pull request GitHub merges by itself, also without the session.
+    pub awaited: Option<u64>,
     /// The commits a merged pull request did not take.
     pub left: usize,
     /// The worktree's path and size, when it is still there.
@@ -2630,6 +2632,7 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
         base,
         merged,
         pull,
+        awaited,
         left,
         worktree,
         changed,
@@ -2730,6 +2733,15 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
                     flag,
                 ));
             }
+            body = body.children(awaited.map(|n| {
+                let says =
+                    format!("Merge when ready stays on: GitHub merges #{n} without this session.");
+                div()
+                    .id("dialog-archive-awaited")
+                    .aria_label(says.clone())
+                    .child(says)
+                    .test_support()
+            }));
             body = body.children(tasks.as_ref().map(|tasks| tasks_line(tasks, cx)));
             let (click, enter) = (on_archive.clone(), on_archive.clone());
             let footer = vec![
@@ -3289,7 +3301,7 @@ pub fn pull_request(
 }
 
 #[derive(Clone, Copy)]
-enum Level {
+pub(crate) enum Level {
     Info,
     Confirm,
     Warning,
@@ -3301,16 +3313,16 @@ enum Level {
 }
 
 /// What `frame` lays out.
-struct Frame {
-    width: f32,
-    level: Level,
-    title: SharedString,
-    body: AnyElement,
+pub(crate) struct Frame {
+    pub width: f32,
+    pub level: Level,
+    pub title: SharedString,
+    pub body: AnyElement,
     /// What sits apart on the left of the footer: a check box, "Don't
     /// save", "Open session".
-    footer_left: Option<AnyElement>,
+    pub footer_left: Option<AnyElement>,
     /// The buttons on the right, each with the focus handle its ring follows.
-    footer: Vec<(FocusHandle, Button)>,
+    pub footer: Vec<(FocusHandle, Button)>,
 }
 
 /// Opens a dialog with the focus on its default button.
@@ -3337,7 +3349,7 @@ fn close(window: &mut Window, cx: &mut App) {
 
 /// After a dialog closed: a permission request that waited for it may open
 /// its own (`013` FR-008c).
-fn closed(window: &mut Window, cx: &mut App) {
+pub(crate) fn closed(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     window.defer(cx, move |window, cx| {
         let shell = crate::windows::Windows::shells(cx)
@@ -3349,7 +3361,7 @@ fn closed(window: &mut Window, cx: &mut App) {
     });
 }
 
-fn handles<const N: usize>(cx: &mut App) -> [FocusHandle; N] {
+pub(crate) fn handles<const N: usize>(cx: &mut App) -> [FocusHandle; N] {
     std::array::from_fn(|_| cx.focus_handle())
 }
 
@@ -3426,7 +3438,7 @@ fn check_box(flag: &Rc<Cell<bool>>, focus: &FocusHandle) -> AnyElement {
         .into_any_element()
 }
 
-fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
+pub(crate) fn frame(dialog: Dialog, frame: Frame, window: &Window) -> Dialog {
     let Frame {
         width,
         level,
@@ -3572,7 +3584,7 @@ fn cancel_button(label: &'static str, focus: &FocusHandle) -> (FocusHandle, Butt
     )
 }
 
-fn button(id: &'static str, label: SharedString, fill: u32) -> Button {
+pub(crate) fn button(id: &'static str, label: SharedString, fill: u32) -> Button {
     Button::new(id)
         .label(label)
         .cursor_pointer()

@@ -136,6 +136,10 @@ impl AgentSessions {
         let Some(session) = self.session_mut(id) else {
             return;
         };
+        // Not the user's words: they are not put in the message box (`074`).
+        if message.fixing.is_some() {
+            return;
+        }
         if let Some(refused) = &mut session.refused {
             refused.unsent = true;
         }
@@ -152,7 +156,7 @@ impl AgentSessions {
         session.fork_context = message.context.clone();
         cx.emit(AgentSessionsEvent::Draft {
             id: id.clone(),
-            message,
+            message: Box::new(message),
         });
     }
 }

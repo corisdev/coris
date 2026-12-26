@@ -176,6 +176,16 @@ pub fn sources(projects: &[(String, PathBuf)], trusted: impl Fn(&Path) -> bool) 
     all
 }
 
+/// The working copy a pull request's base would be merged into (`074`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BaseMerge {
+    Clean,
+    /// Files are changed: a merge is refused.
+    Changed,
+    /// A merge is under way and has conflicts to resolve.
+    Conflicts,
+}
+
 pub struct RepoBlock {
     /// The folder name, with `-2`, `-3` … when folders share a name.
     pub name: String,
@@ -544,6 +554,12 @@ enum Op {
         branch: String,
     },
     MergeBranch(String),
+    /// The base of a pull request into its branch, conflicts kept for the
+    /// merge editor (`074` US7.8).
+    MergeBase {
+        remote: String,
+        branch: String,
+    },
     Fetch,
     ApplyStash(StashRef),
     PopStash(StashRef),
@@ -628,6 +644,10 @@ impl Op {
             Op::ApplyStash(stash) => return stashed(repo.apply_stash(stash)),
             Op::PopStash(stash) => return stashed(repo.pop_stash(stash)),
             Op::StashBranch { stash, name } => return stashed(repo.branch_from_stash(stash, name)),
+            Op::MergeBase { remote, branch } => {
+                repo.fetch_remote(remote)?;
+                return repo.merge_keeping_conflicts(&format!("{remote}/{branch}"));
+            }
             _ => {}
         }
         match self {
@@ -679,6 +699,7 @@ impl Op {
             | Op::ApplyStash(_)
             | Op::PopStash(_)
             | Op::StashBranch { .. }
+            | Op::MergeBase { .. }
             | Op::StartRebase { .. }
             | Op::ContinueRebase
             | Op::AbortRebase => {
@@ -723,6 +744,7 @@ impl Op {
                 | Op::PushBranch(_)
                 | Op::PushTo { .. }
                 | Op::MergeBranch(_)
+                | Op::MergeBase { .. }
                 | Op::Fetch
                 | Op::Config(
                     ConfigOp::FetchRemote(_)
@@ -1336,7 +1358,20 @@ impl GitPanel {
                 }
             }
         }
-        if outcome.conflicts {
+        if let Op::MergeBase { branch, .. } = &op
+            && self.repos[ix].error.is_none()
+        {
+            let conflicted = self.first_conflict(ix);
+            match conflicted.filter(|_| outcome.conflicts) {
+                Some(path) => cx.emit(OpenMerge { repo: ix, path }),
+                None => crate::toast::show(
+                    crate::toast::Toast::note(format!("{branch} was merged without conflicts"))
+                        .detail("Push it to update the pull request."),
+                    window,
+                    cx,
+                ),
+            }
+        } else if outcome.conflicts {
             crate::toast::show(
                 crate::toast::Toast::note(if op.is_stash_op() {
                     "Stash applied with conflicts"
@@ -1498,6 +1533,60 @@ impl GitPanel {
             RefOp::Pull(name) => Op::PullBranch(name),
         };
         self.run(ix, op, window, cx);
+    }
+
+    /// The first file of block `ix` that is in conflict.
+    fn first_conflict(&self, ix: usize) -> Option<PathBuf> {
+        let status = self.repos.get(ix)?.status.as_ref()?;
+        let conflicted = |c: &&FileChange| c.kind == ChangeKind::Conflicted;
+        status
+            .changes
+            .iter()
+            .find(conflicted)
+            .map(|c| c.path.clone())
+    }
+
+    /// Whether the base of a pull request can be merged at `root`; none
+    /// where the panel has no repository.
+    pub(crate) fn base_merge(&self, root: &Path) -> Option<BaseMerge> {
+        let ix = self.repos.iter().position(|b| b.root == root)?;
+        let status = self.repos[ix].status.as_ref();
+        let changed = |c: &FileChange| c.kind != ChangeKind::Untracked;
+        Some(if self.first_conflict(ix).is_some() {
+            BaseMerge::Conflicts
+        } else if status.is_some_and(|s| s.changes.iter().any(changed)) {
+            BaseMerge::Changed
+        } else {
+            BaseMerge::Clean
+        })
+    }
+
+    /// The merge editor for the conflicts of the repository at `root`.
+    /// `false` when there are none yet.
+    pub(crate) fn open_conflicts(&mut self, root: &Path, cx: &mut Context<Self>) -> bool {
+        let repo = self.repos.iter().position(|b| b.root == root);
+        let open = repo.and_then(|repo| {
+            let path = self.first_conflict(repo)?;
+            Some(OpenMerge { repo, path })
+        });
+        let found = open.is_some();
+        open.into_iter().for_each(|open| cx.emit(open));
+        found
+    }
+
+    /// Merges the base of a pull request into the branch at `root`, once the
+    /// user agreed, and opens what conflicts.
+    pub(crate) fn merge_base(
+        &mut self,
+        root: &Path,
+        remote: String,
+        branch: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ix) = self.repos.iter().position(|b| b.root == root) {
+            self.run(ix, Op::MergeBase { remote, branch }, window, cx);
+        }
     }
 
     /// Create Archive, into the file the save dialog gave. `false` while the
@@ -1982,7 +2071,7 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
         Op::Archive { .. } => "Couldn\u{2019}t create the archive",
         Op::DeleteBranch { .. } => "Couldn\u{2019}t delete the branch",
         Op::PushBranch(_) | Op::PushTo { .. } => "Couldn\u{2019}t push the branch",
-        Op::MergeBranch(_) => "Couldn\u{2019}t merge the branch",
+        Op::MergeBranch(_) | Op::MergeBase { .. } => "Couldn\u{2019}t merge the branch",
         Op::Fetch => "Fetch failed",
         Op::ApplyStash(_) => "Could not apply the stash",
         Op::PopStash(_) => "Could not pop the stash",
@@ -2018,6 +2107,9 @@ fn failure(op: &Op, error: &GitError, branch: &str, retry: dialog::Action) -> Fa
             "The merge stopped on conflicts and was undone. Nothing changed.".to_owned()
         }
         GitError::StashMoved => stash_moved().to_owned(),
+        GitError::Command(said) if matches!(op, Op::MergeBase { .. }) && !said.contains('\n') => {
+            said.clone()
+        }
         GitError::AlreadyMerged if matches!(op, Op::MergeBranch(_)) => {
             format!("{branch} already contains that branch. Nothing was merged.")
         }

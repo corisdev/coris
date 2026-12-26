@@ -156,6 +156,16 @@ pub struct OutgoingMessage {
     /// The session whose agent wrote it: not the user's word (`089`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<crate::between::FromSession>,
+    /// "Fix failing checks" sent it, not the user (`074`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixing: Option<crate::pull_request::FixOf>,
+}
+
+impl OutgoingMessage {
+    /// The user wrote it or sent it.
+    pub fn is_users(&self) -> bool {
+        self.from.is_none() && self.fixing.is_none()
+    }
 }
 
 /// A summary of another session, sent as context.
@@ -595,6 +605,7 @@ pub fn freeze(draft: &Draft) -> OutgoingMessage {
     tokens.sort_by_key(|t| t.range.start);
     OutgoingMessage {
         from: None,
+        fixing: None,
         text: draft.text.clone(),
         quotes: draft.quotes.clone(),
         attachments: draft.attachments.clone(),

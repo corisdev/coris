@@ -200,6 +200,7 @@ From a "⋯" menu at the end of the session header the developer renames the ses
 
 **Messages and turns**
 
+- **FR-004b**: A message of "Fix failing checks" (`074` User Story 5) MUST say "Sent by Fix failing checks · 1 of 3" where the time stands and MUST NOT offer Edit or Fork; it is sent only while the queue and the message box are empty.
 - **FR-005**: Every message MUST carry its time; every finished turn MUST show its step count and duration at its start and its footer at its end; model and cost MUST be shown only as the agent reports them (`027-agent-sessions` FR-021).
 - **FR-006**: Copy MUST put the message's Markdown on the clipboard. Edit MUST create a new session by forking the agent's conversation at the fork-capable session cursor the agent announced just before the message, and MUST NOT change the original session; it MUST be hidden on any message without such a cursor.
 - **FR-007**: User messages longer than 6 lines MUST be collapsed as described in User Story 2, scenario 8; agent messages MUST NOT be collapsed.

@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|sessions[=picker|ask|read|rename|archive|paused|received|queue|kept|tasks|task|draft|narrow]|pull[=popover|passed|comments|message|old|merged|left|closed|hint|signin|narrow]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|sessions[=picker|ask|read|rename|archive|paused|received|queue|kept|tasks|task|draft|narrow]|pull[=popover|passed|comments|message|old|merged|left|closed|hint|signin|narrow|on|held|refused|went-off|ready|blocked|ask|now|now-failed|fix|narrow-ask]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -68,7 +68,10 @@
 //! `=passed` what it opens, `=comments` the list to pick from, `=message` a
 //! failed check in the message box, `=old` a read that failed, `=merged`,
 //! `=left` and `=closed` the bars, `=hint` and `=signin` what is missing,
-//! `=narrow` the popover in a narrow window.
+//! `=narrow` the popover in a narrow window; `=on` both switches on, `=held`
+//! what holds the merge, `=refused`, `=went-off`, `=ready` and `=blocked` the
+//! other states of "Merge when ready", `=ask`, `=now`, `=now-failed` and
+//! `=fix` the dialogs, `=narrow-ask` one in a narrow window.
 //!
 //! `diagrams` shows Mermaid diagrams in a message, as `Diagrams.dc.html`
 //! draws them (`079`); `diagrams=mistakes` ones that cannot be drawn,
@@ -799,7 +802,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .open_offscreen_window(
             size(
                 px(match (view, query) {
-                    ("findings" | "browser" | "sessions" | "pull", "narrow") => NARROW_WINDOW,
+                    ("findings" | "browser" | "sessions" | "pull", "narrow")
+                    | ("pull", "narrow-ask") => NARROW_WINDOW,
                     _ => theme::WINDOW_WIDTH,
                 }),
                 px(theme::WINDOW_HEIGHT),

@@ -121,6 +121,35 @@ fn a_conflicting_merge_is_undone() {
     assert_eq!(f.read("notes.txt"), "mine\n");
 }
 
+/// `074` R14: for the merge editor.
+#[test]
+fn a_merge_can_keep_its_conflicts() {
+    let f = branches();
+    let merge = |name: &str| f.repo.merge_keeping_conflicts(name);
+    let before = snapshot(&f);
+    f.write("t.txt", "new\n");
+    f.write("a.txt", "y\nlocal\n");
+    let Err(GitError::Command(said)) = merge("clash") else {
+        panic!("files are changed");
+    };
+    assert!(said.contains("Commit or stash"), "{said}");
+    assert_eq!(f.head(), before.0);
+    f.git(&["checkout", "-q", "a.txt"]);
+    std::fs::remove_file(f.work.join("t.txt")).unwrap();
+
+    assert_eq!(merge("topic"), Ok(false));
+    assert!(f.changes().is_empty());
+    assert_eq!(merge("clash"), Ok(true));
+    assert_eq!(
+        f.changes(),
+        [("a.txt".into(), ChangeKind::Conflicted, false)]
+    );
+    assert!(f.work.join(".git/MERGE_HEAD").exists());
+    // The one that is not finished stays as it is.
+    assert!(matches!(merge("topic"), Err(GitError::Command(_))));
+    assert!(f.work.join(".git/MERGE_HEAD").exists());
+}
+
 #[test]
 fn an_unrelated_local_change_survives_a_clean_merge() {
     let f = branches();

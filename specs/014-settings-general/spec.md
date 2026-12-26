@@ -109,7 +109,7 @@ The developer works in another app while an agent runs; the operating system tel
 
 **Acceptance Scenarios**:
 
-1. **Given** NOTIFICATIONS · USER ONLY, **When** it renders, **Then** it lists "Agent needs you", "Agent finished a turn" and "Agent failed", each with a chip Always / When Coris is in the background / Never (default: in the background, "Agent failed" drawn as Always in the sample), and "Play a sound" with Off (default) / On.
+1. **Given** NOTIFICATIONS · USER ONLY, **When** it renders, **Then** it lists "Agent needs you", "Agent finished a turn" and "Agent failed", each with a chip Always / When Coris is in the background / Never (default: in the background, "Agent failed" drawn as Always in the sample), and "Play a sound" with Off (default) / On. `074-pull-request-status` adds "Pull request needs you" with the same choices (`notifications.pull_request`).
 2. **Given** an event whose setting allows it, **When** a session asks for permission, asks a question, finishes a turn or fails, **Then** a system notification shows the agent, what happened and the session's title with what it wants ("Add refund endpoint · wants to run cargo test -p api refund").
 3. **Given** a notification, **When** the user clicks it, **Then** Coris comes to the front with that session selected.
 4. **Given** a permission notification on a system that allows buttons, **When** the user presses "Allow once", **Then** the request is answered with the agent's allow-once option, exactly as the card's button would, without opening Coris; "Open" brings Coris to the session. No other option (Always allow, Deny) is offered from the notification. A plan's notification has no "Allow once" (`069-plan-review`, User Story 2).

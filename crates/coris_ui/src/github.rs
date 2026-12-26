@@ -9,18 +9,24 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use coris_agent::CommandLookup;
-use coris_git::github::{self, Found, Gh, Place, PrState, PullRequest, Schedule, Trouble};
+use coris_agent::{CommandLookup, SessionId};
+use coris_git::github::merge::{Change, Refused, UnderWay};
+use coris_git::github::{
+    self, Check, Found, Gh, Log, Place, PrState, PullRequest, Schedule, Trouble,
+};
 use coris_settings::Scope;
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, Task};
 
 use crate::windows::Windows;
 
 pub(crate) mod bars;
 pub(crate) mod chip;
 mod comments;
+pub(crate) mod fixing;
+pub(crate) mod merge_dialogs;
 mod news;
 pub(crate) mod popover;
+mod switches;
 
 /// How often Coris looks whether something is due.
 const TICK: Duration = Duration::from_secs(5);
@@ -59,9 +65,42 @@ struct Branch {
     asked: bool,
     /// It was read since Coris started.
     seen: bool,
+    /// The step of the last read that brought something.
+    read_step: u64,
+    /// What the user asked GitHub for, until a read shows what came of it.
+    change: Option<Asked>,
+    /// What GitHub did not do, and why.
+    refused: Option<(UnderWay, String)>,
+}
+
+/// A change that was sent, once (FR-019).
+struct Asked {
+    what: UnderWay,
+    /// The step in which the request ended: a later read tells.
+    ended: Option<u64>,
+    /// No answer came.
+    lost: Option<Trouble>,
 }
 
 impl Branch {
+    /// The read of `step` brought `pr`: whether it shows what was asked for.
+    fn settle(&mut self, step: u64, pr: Option<&PullRequest>) {
+        let shows = |what| match (what, pr) {
+            (_, None) => true,
+            (UnderWay::TurningOn, Some(pr)) => pr.merge.on.is_some() || !pr.is_open(),
+            (UnderWay::TurningOff, Some(pr)) => pr.merge.on.is_none(),
+            (UnderWay::Merging, Some(pr)) => pr.merge.queued || !pr.is_open(),
+        };
+        let ended = |c: &Asked| c.ended.is_some_and(|at| step > at);
+        if let Some(asked) = self.change.take_if(|c| ended(c)) {
+            let lost = asked.lost.filter(|_| !shows(asked.what));
+            self.refused = lost.map(|why| (asked.what, words(&why)));
+        }
+        let other = self.pr.as_ref().map(|p| &p.id) != pr.map(|p| &p.id);
+        self.refused.take_if(|(what, _)| other || shows(*what));
+        self.read_step = step;
+    }
+
     fn move_at(&mut self, step: u64) {
         self.find.moved();
         self.read.moved();
@@ -92,6 +131,12 @@ pub(crate) struct GitHub {
     gh: Option<(PathBuf, Env, Arc<Gh>)>,
     /// The user closed the hint for good.
     hint_closed: bool,
+    /// The step in which it was looked where the branches are.
+    placed: u64,
+    /// The session that fixes a pull request's checks, by its id.
+    fixing: BTreeMap<String, SessionId>,
+    /// The dialog that asks about a merge, by the pull request's id.
+    asking: BTreeMap<String, merge_dialogs::Asking>,
 }
 
 type Env = Vec<(OsString, OsString)>;
@@ -107,6 +152,9 @@ pub(crate) struct Shown {
     pub trouble: Option<Trouble>,
     /// "Check now" was pressed and has not ended.
     pub checking: bool,
+    pub under_way: Option<UnderWay>,
+    /// What GitHub did not do, and why.
+    pub refused: Option<(UnderWay, String)>,
 }
 
 /// One branch of a request, and what the request brought for it.
@@ -133,6 +181,9 @@ pub(crate) fn start(dir: PathBuf, hint_closed: bool, cx: &mut App) {
         step: 0,
         gh: None,
         hint_closed,
+        placed: 0,
+        fixing: BTreeMap::new(),
+        asking: BTreeMap::new(),
     });
     cx.spawn(async move |cx| {
         loop {
@@ -146,32 +197,115 @@ pub(crate) fn start(dir: PathBuf, hint_closed: bool, cx: &mut App) {
 /// What was read for the branch checked out in `root`; none while its
 /// branch is not on GitHub or the status is switched off.
 pub(crate) fn shown(root: &Path, cx: &App) -> Option<Shown> {
-    let github = cx.try_global::<GitHub>()?;
-    let place = github.places.get(root)?.as_ref()?;
-    let branch = github.branches.get(&key(place))?;
+    let (_, branch) = cx.try_global::<GitHub>()?.at(root)?;
     Some(Shown {
         pr: branch.pr.clone(),
         left: branch.left,
         trouble: branch.trouble.clone(),
         checking: branch.asked,
+        under_way: branch.change.as_ref().map(|c| c.what),
+        refused: branch.refused.clone(),
     })
 }
 
 /// "Check now".
 pub(crate) fn check_now(root: &Path, cx: &mut App) {
-    if let Some(github) = github(cx)
-        && let Some(Some(place)) = github.places.get(root)
-    {
-        let key = key(place);
-        github.step += 1;
-        let step = github.step;
-        if let Some(branch) = github.branches.get_mut(&key) {
-            branch.asked = true;
-            branch.move_at(step);
-        }
-        cx.refresh_windows();
-        read_due(cx);
+    read_again(root, |branch| branch.asked = true, cx);
+}
+
+/// Reads the branch at `root` at once, after `change`. A read that began
+/// later has a higher step than the one this gives.
+fn read_again(root: &Path, change: impl FnOnce(&mut Branch), cx: &mut App) -> Option<u64> {
+    let github = github(cx)?;
+    github.step += 1;
+    let step = github.step;
+    let branch = github.at_mut(root)?;
+    change(branch);
+    branch.move_at(step);
+    cx.refresh_windows();
+    read_due(cx);
+    Some(step)
+}
+
+/// What `trouble` was, in a few words.
+fn words(trouble: &Trouble) -> String {
+    match trouble {
+        Trouble::Failed(line) => line.clone(),
+        _ => popover::trouble_words(trouble, None).0,
     }
+}
+
+/// Sends the change the user pressed for, once. What it brought is for the
+/// next read to say.
+pub(crate) fn change(root: &Path, change: Change, cx: &mut App) {
+    let what = change.under_way();
+    let gh = gh(cx);
+    let Some(branch) = github(cx).and_then(|g| g.at_mut(root)) else {
+        return;
+    };
+    if branch.change.is_some() {
+        return;
+    }
+    branch.refused = None;
+    if gh.is_some() {
+        branch.change = Some(Asked {
+            what,
+            ended: None,
+            lost: None,
+        });
+    } else {
+        branch.refused = Some((what, words(&Trouble::NoGh)));
+    }
+    cx.refresh_windows();
+    let Some(gh) = gh else {
+        return;
+    };
+    let request = cx
+        .background_executor()
+        .spawn(async move { gh.change(&change) });
+    let root = root.to_path_buf();
+    cx.spawn(async move |cx| {
+        let answer = request.await;
+        cx.update(|cx| {
+            let ended = github(cx).map_or(0, |g| g.step + 1);
+            let settle = |branch: &mut Branch| match answer {
+                Err(Refused::No(why)) => {
+                    branch.change = None;
+                    branch.refused = Some((what, words(&why)));
+                }
+                Ok(()) | Err(Refused::Lost(_)) => {
+                    if let Some(asked) = &mut branch.change {
+                        asked.ended = Some(ended);
+                        asked.lost = match answer {
+                            Err(Refused::Lost(why)) => Some(why),
+                            _ => None,
+                        };
+                    }
+                }
+            };
+            read_again(&root, settle, cx);
+        });
+    })
+    .detach();
+}
+
+/// The popover was closed: what did not work was seen.
+fn forget_refusal(root: &Path, cx: &mut App) {
+    if let Some(branch) = github(cx).and_then(|g| g.at_mut(root)) {
+        branch.refused = None;
+    }
+}
+
+/// The pull request of `root` as GitHub has it now, for a press in a
+/// dialog.
+fn fresh(root: &Path, cx: &mut App) -> Option<Task<Result<Option<PullRequest>, Trouble>>> {
+    let gh = gh(cx)?;
+    let (key, branch) = github(cx)?.at(root)?;
+    let (host, found) = (key.0, branch.found.clone()?);
+    Some(cx.background_executor().spawn(async move {
+        let mut read = gh.read(&host, std::slice::from_ref(&found))?;
+        Ok(read.pop().flatten())
+    }))
 }
 
 /// `gh` for a request the user makes, with its host.
@@ -258,6 +392,7 @@ fn tick(cx: &mut App) {
     let now = now(cx);
     let (roots, works) = wanted(cx);
     let watched = works || cx.active_window().is_some();
+    fixing::look(cx);
     // "Updated 20 s ago" of an open popover goes on.
     let open =
         |shell: &gpui_kit::Entity<crate::Shell>| shell.read(cx).agents.read(cx).pull.is_some();
@@ -305,10 +440,22 @@ fn tick(cx: &mut App) {
 }
 
 impl GitHub {
+    fn at(&self, root: &Path) -> Option<(Key, &Branch)> {
+        let key = key(self.places.get(root)?.as_ref()?);
+        let branch = self.branches.get(&key)?;
+        Some((key, branch))
+    }
+
+    fn at_mut(&mut self, root: &Path) -> Option<&mut Branch> {
+        let key = key(self.places.get(root)?.as_ref()?);
+        self.branches.get_mut(&key)
+    }
+
     /// Where the branches are now. One that was pushed is read at once.
     fn placed(&mut self, places: Vec<(PathBuf, Option<Place>)>) {
         self.placing = false;
         self.step += 1;
+        self.placed = self.step;
         for (root, place) in places {
             let before = self.places.insert(root, place.clone()).flatten();
             if let (Some(before), Some(now)) = (before, place)
@@ -446,6 +593,7 @@ fn answered(host: &str, step: u64, asked: &[Key], answer: Result<Vec<Job>, Troub
                     branch.looked = now;
                 }
                 branch.read.read(now, Ok(unknown));
+                branch.settle(step, job.pr.as_ref());
                 branch.found = job.found;
                 branch.pr = job.pr.map(Rc::new);
                 branch.left = job.left;
@@ -480,8 +628,23 @@ fn answered(host: &str, step: u64, asked: &[Key], answer: Result<Vec<Job>, Troub
         }
     }
     news::tell(&read, cx);
+    fixing::look(cx);
     cx.refresh_windows();
     read_due(cx);
+}
+
+/// The ends of the logs of `checks`, in their order.
+fn fresh_logs(
+    pr: &Rc<PullRequest>,
+    checks: Vec<Check>,
+    cx: &mut App,
+) -> Option<Task<Vec<Option<Log>>>> {
+    let gh = gh(cx)?;
+    let pr = PullRequest::clone(pr);
+    Some(cx.background_executor().spawn(async move {
+        let log = |check: &Check| check.log.as_ref().and_then(|_| gh.log(&pr, check).ok());
+        checks.iter().map(log).collect()
+    }))
 }
 
 /// How many commits of the branch at `tip` the merged `pr` did not have.
@@ -492,6 +655,10 @@ pub(crate) fn left_over(root: &Path, tip: &str, pr: &PullRequest) -> Option<usiz
     repo.left_over(tip, &merged).ok().flatten()
 }
 
+#[cfg(test)]
+mod fixing_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(feature = "visual-test")]
 pub(crate) mod sample;
 #[cfg(test)]

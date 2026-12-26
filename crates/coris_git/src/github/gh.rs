@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use super::merge::Refused;
+
 /// How long `gh` gets.
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -178,6 +180,26 @@ impl Gh {
         answer(host, &out, &ended, now())
     }
 
+    /// Sends a request that changes something, once. `field` is where its
+    /// answer stands.
+    pub(super) fn mutate(
+        &self,
+        host: &str,
+        query: &str,
+        field: &str,
+        variables: Value,
+    ) -> Result<(), Refused> {
+        let args = ["api", "-i", "--hostname", host, "graphql", "--input", "-"];
+        let input = json!({ "query": query, "variables": variables }).to_string();
+        let (out, ended) =
+            self.run(&args, Some(input.as_bytes()), read_all)
+                .map_err(|trouble| match trouble {
+                    Trouble::NoGh => Refused::No(trouble),
+                    _ => Refused::Lost(trouble),
+                })?;
+        changed(host, field, &out, &ended, now())
+    }
+
     /// Asks for `path` of GitHub's REST interface.
     pub(super) fn rest<T: Send + 'static>(
         &self,
@@ -270,6 +292,35 @@ fn answer(host: &str, out: &str, ended: &Ended, now: u64) -> Result<Value, Troub
         Some(message) => Err(Trouble::Failed(first_line(message))),
         None => Err(no_answer(host, ended)),
     }
+}
+
+/// What became of a change. Only what GitHub itself refuses is known not to
+/// have happened: without its word the change may have gone through.
+fn changed(host: &str, field: &str, out: &str, ended: &Ended, now: u64) -> Result<(), Refused> {
+    let (head, body) = split_head(out).unwrap_or_default();
+    let body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if !body["data"][field].is_null() {
+        return Ok(());
+    }
+    let error = body["errors"][0]["message"].as_str();
+    let client_error = head
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|s| s.starts_with('4'));
+    let trouble = match (answer(host, out, ended, now), error) {
+        // An answer with errors only, beside an empty field.
+        (Ok(_), Some(error)) => Trouble::Failed(first_line(error)),
+        (Ok(_), None) => return Err(Refused::Lost(Trouble::Failed("GitHub said nothing".into()))),
+        (Err(trouble), _) => trouble,
+    };
+    let known = error.is_some()
+        || client_error
+        || matches!(trouble, Trouble::NotSignedIn { .. } | Trouble::Limit { .. });
+    Err(if known {
+        Refused::No(trouble)
+    } else {
+        Refused::Lost(trouble)
+    })
 }
 
 /// The headers `-i` writes before the body.
@@ -365,6 +416,47 @@ mod tests {
         assert_eq!(
             read("HTTP/2.0 502 Bad Gateway\n\n<html>", 1, "gh: HTTP 502"),
             failed("gh: HTTP 502")
+        );
+    }
+
+    #[test]
+    fn a_change_is_refused_only_by_a_word_of_github() {
+        let end = |out: &str, code, stderr: &str| {
+            let ended = Ended {
+                code: Some(code),
+                stderr: stderr.into(),
+            };
+            changed("github.com", "merge", out, &ended, 1_000)
+        };
+        let no = |text: &str| Err(Refused::No(Trouble::Failed(text.into())));
+        let lost = |text: &str| Err(Refused::Lost(Trouble::Failed(text.into())));
+        let ok = "HTTP/2.0 200 OK\r\n\r\n";
+        assert_eq!(
+            end(&format!("{ok}{{\"data\":{{\"merge\":{{}}}}}}"), 0, ""),
+            Ok(())
+        );
+        let refused = "{\"data\":{\"merge\":null},\"errors\":[{\"message\":\"Pull request is in clean status\"}]}";
+        assert_eq!(
+            end(&format!("{ok}{refused}"), 1, "gh: Pull"),
+            no("Pull request is in clean status")
+        );
+        assert_eq!(
+            end("HTTP/2.0 403 Forbidden\r\n\r\n{\"message\":\"no\"}", 1, ""),
+            no("no")
+        );
+        assert!(matches!(end("", 4, ""), Err(Refused::No(_))));
+        // It may have gone through.
+        assert_eq!(
+            end("HTTP/2.0 502 Bad Gateway\r\n\r\n<html>", 1, "gh: HTTP 502"),
+            lost("gh: HTTP 502")
+        );
+        assert_eq!(
+            end("", 1, "error connecting to api.github.com"),
+            Err(Refused::Lost(Trouble::Offline))
+        );
+        assert_eq!(
+            end(&format!("{ok}{{\"data\":{{}}}}"), 0, ""),
+            lost("GitHub said nothing")
         );
     }
 

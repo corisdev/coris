@@ -4,7 +4,7 @@ use coris_git::github::{AutoMerge, CheckState, Head, Merging, Method, Review, Tu
 use crate::compose::{PromptPart, compose_prompt};
 use crate::{OutgoingMessage, PromptCaps};
 
-fn check(name: &str, state: CheckState) -> Check {
+pub(super) fn check(name: &str, state: CheckState) -> Check {
     Check {
         name: name.into(),
         workflow: None,
@@ -19,7 +19,7 @@ fn check(name: &str, state: CheckState) -> Check {
     }
 }
 
-fn pr(checks: Vec<Check>) -> PullRequest {
+pub(super) fn pr(checks: Vec<Check>) -> PullRequest {
     PullRequest {
         id: "PR_1".into(),
         host: "github.com".into(),
@@ -176,7 +176,7 @@ fn a_comments_line_is_followed_to_where_it_is_now() {
 
 /// Reads `now` after what is in `saved`, which it changes.
 fn read(saved: &mut Option<SavedPullRequest>, now: &PullRequest) -> Vec<News> {
-    let (next, news) = told(saved.as_ref(), now);
+    let (next, news) = told(saved.as_ref(), now, false);
     // As it comes back after a restart.
     let json = serde_json::to_string(&next).unwrap();
     *saved = Some(serde_json::from_str(&json).unwrap());
@@ -284,10 +284,13 @@ fn merge_when_ready_going_off_is_told_when_github_did_it() {
         }]
     );
     assert_eq!(read(&mut saved, &now), []);
+    assert!(saved.as_ref().unwrap().went_off, "until it is on again");
     on(&mut now);
     read(&mut saved, &now);
+    assert!(!saved.as_ref().unwrap().went_off);
     (now.merge.on, now.merge.turned_off) = (None, Some(off(3, Some("reviewer-a"))));
     assert_eq!(read(&mut saved, &now), [], "a person did");
+    assert!(!saved.as_ref().unwrap().went_off);
     assert_eq!(
         news[0].line(128, 7).unwrap().text(),
         "Merge when ready went off for #128: The base branch changed"

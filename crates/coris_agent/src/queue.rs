@@ -135,8 +135,8 @@ impl MessageQueue {
     /// Replaces the text of a row. Refused while the row is being sent.
     pub fn edit(&mut self, id: u32, text: String) -> Result<(), Busy> {
         match self.rows.iter_mut().find(|r| r.id == id) {
-            // The words of a session are not the user's to change (`089`).
-            Some(row) if row.sending || row.message.from.is_some() => Err(Busy),
+            // The words of a session or of Coris are not the user's to change (`089`).
+            Some(row) if row.sending || !row.message.is_users() => Err(Busy),
             Some(row) => {
                 row.message.text = text;
                 Ok(())

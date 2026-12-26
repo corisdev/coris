@@ -1444,15 +1444,18 @@ fn chat_view(
             }
             let actions = match &entry {
                 Entry::User {
+                    message,
                     rewind_cursor,
                     checkpoint,
                     ..
                 } if !side && !s.info.read_only => {
                     let rewind = rewind_cursor.is_some() && s.in_agent(ix);
+                    // A message of Coris is not the user's to change (`074`).
+                    let users = message.is_users();
                     MessageActions {
-                        edit: rewind,
+                        edit: rewind && users,
                         restore: rewind || checkpoint.is_some(),
-                        fork: checkpoint.is_some(),
+                        fork: checkpoint.is_some() && users,
                     }
                 }
                 _ => MessageActions::default(),
@@ -2800,6 +2803,15 @@ fn entry_element(
                     group.clone(),
                 )
             });
+            let fixing = message.fixing.as_ref().map(|fixing| {
+                div()
+                    .id(eid("sent-by-fixing", ix))
+                    .aria_label(fixing.text())
+                    .text_size(theme::text(theme::TEXT_SM))
+                    .text_color(color(theme::SUBTLE))
+                    .child(fixing.text())
+                    .test_support()
+            });
             let sending = state == SendState::Sending;
             let failed = match &state {
                 SendState::Failed { reason } => Some(reason.clone()),
@@ -2868,6 +2880,7 @@ fn entry_element(
                         ))
                         .test_support(),
                 )
+                .children(fixing)
                 .children(tools)
                 .when(sending, |b| {
                     b.child(
@@ -4265,7 +4278,11 @@ fn pull_request_element(ix: usize, line: &coris_agent::pull_request::PrLine) -> 
     let (icon, token) = match &line.kind {
         PrLineKind::Merged { .. } => (Codicon::GitMerge, theme::PURPLE),
         PrLineKind::Closed => (Codicon::GitPullRequestClosed, theme::DANGER),
-        PrLineKind::TurnedOff { .. } => (Codicon::Warning, theme::WARNING),
+        PrLineKind::TurnedOff { .. } | PrLineKind::FixingEnded(_) => {
+            (Codicon::Warning, theme::WARNING)
+        }
+        PrLineKind::Checks { failed: 0, .. } => (Codicon::Check, theme::SUCCESS),
+        PrLineKind::Checks { .. } => (Codicon::Error, theme::DANGER),
     };
     let time = turn_time(line.at, &jiff::tz::TimeZone::system()).0;
     let text = format!("{} \u{b7} {time}", line.text());

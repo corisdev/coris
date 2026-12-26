@@ -73,7 +73,7 @@ When the session's branch has been merged, the user cleans up in one step: the w
 
 **Acceptance Scenarios**:
 
-1. **Given** a worktree session whose branch is merged into its base (from Source Control, the Git Graph or a pull request, seen when Coris reads the branches), **When** the session renders, **Then** its header offers Archive.
+1. **Given** a worktree session whose branch is merged into its base (from Source Control, the Git Graph or a pull request, seen when Coris reads the branches), **When** the session renders, **Then** its header offers Archive. A pull request that GitHub says is merged counts too, also after a squash, and its bar over the message box offers it (`074` User Story 4).
 2. **Given** Archive, **When** chosen (from the header or the “⋯” menu), **Then** a dialog opens like `064`'s (460 wide): title “Archive “<title>”?”, the line “<branch> was merged into <base> <time> ago.” (branch and base in the code font), then ticks: “Remove the worktree” (“<path> · <size>”), “Delete the branch” (“Merged, so nothing is lost”), and “Stop <name> :<port>” for each running command; Cancel and Archive.
 3. **Given** a branch not merged, **When** Archive is chosen, **Then** the dialog says so first (“<branch> is not merged into <base>.”), “Delete the branch” is not offered, and the branch is kept.
 4. **Given** a worktree with uncommitted changes, **When** the dialog renders, **Then** “Remove the worktree” is unticked and says how many files would be lost; ticking it removes them.

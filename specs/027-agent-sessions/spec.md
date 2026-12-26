@@ -314,7 +314,7 @@ The developer marks a finished session as done; it leaves its folder group and w
 
 ### User Story 9 - See what runs and what needs you from the Sessions header (Priority: P2)
 
-*Design `dae88b2` (`Main.dc.html`, the Sessions header). Built. "Needs you" counts sessions with a permission request; questions join once `028-chat-details` adds them.*
+*Design `dae88b2` (`Main.dc.html`, the Sessions header). Built. "Needs you" counts sessions with a permission request; questions join once `028-chat-details` adds them. `074` adds sessions whose pull request stopped by itself: "Merge when ready" or "Fix failing checks" went off.*
 
 The developer glances at the Sessions header to see how many agents work and presses "1 needs you" to jump to the session that waits for them.
 
@@ -407,7 +407,7 @@ The developer sees, before typing, whether the next message will still use the a
 - **FR-015**: Coris MUST NOT ask for, store, log or send any credential of an agent (constitution IV); environment variables from an agent entry are passed to its process and never shown in logs.
 - **FR-016**: Protocol types MUST stay inside the agent crate (constitution V); the interface works with Coris's own session, message, tool call and permission types.
 - **FR-017**: Colors, sizes and fonts MUST come from `crates/coris_ui/src/theme.rs`. The agent sample data in `crates/coris_ui/src/sample.rs` that real sessions replace MUST be removed, except where window tests still need it.
-- **FR-018**: Coris MUST NOT spend agent tokens on its own behalf: no extra prompts for titles, branch names or summaries, no context attached to a prompt beyond what the user typed or attached, and no replay of past messages to the agent; restored chats are shown from Coris's own saved copy. A message that an agent sends to another session (`089`) starts a turn there only after the user allowed it, once or for those two sessions; the user's own "Send to Session…" sends nothing.
+- **FR-018**: Coris MUST NOT spend agent tokens on its own behalf: no extra prompts for titles, branch names or summaries, no context attached to a prompt beyond what the user typed or attached, and no replay of past messages to the agent; restored chats are shown from Coris's own saved copy. A message that an agent sends to another session (`089`) starts a turn there only after the user allowed it, once or for those two sessions; the user's own "Send to Session…" sends nothing. The one other exception is "Fix failing checks" (`074` User Story 5): off until the user turns it on for one pull request, and three messages at most.
 - **FR-019**: The chat MUST follow the Look and feel section where the screens do not decide.
 
 **History and usage**

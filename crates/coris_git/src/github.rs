@@ -7,6 +7,7 @@
 
 mod gh;
 mod log;
+pub mod merge;
 mod query;
 mod schedule;
 
@@ -93,6 +94,18 @@ pub fn place(root: &Path) -> Option<Place> {
         tip,
         pushed,
     })
+}
+
+/// The remote of `root` that holds the base of `pr`, if there is one.
+pub fn base_remote(root: &Path, pr: &PullRequest) -> Option<String> {
+    let repo = git2::Repository::discover(root).ok()?;
+    let remotes = crate::remote::remotes(&repo).ok()?;
+    let of_base = |url: &str| {
+        crate::remote::on_github(url)
+            .is_some_and(|(host, repo)| host == pr.host && repo.eq_ignore_ascii_case(&pr.repo))
+    };
+    let mut remotes = remotes.into_iter();
+    remotes.find(|r| of_base(&r.fetch_url)).map(|r| r.name)
 }
 
 /// Whether a pull request that is over is that of the branch at `tip`, and

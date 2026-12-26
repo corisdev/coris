@@ -801,6 +801,9 @@ impl Shell {
             worktree.clone(),
         );
         let pull = crate::github::shown(&worktree, cx).and_then(|s| s.pr);
+        // It is GitHub's: it goes on without the session (`074`).
+        let awaited = pull.as_ref().filter(|pr| pr.merge.on.is_some());
+        let awaited = awaited.map(|pr| pr.number);
         let pull = pull.filter(|pr| pr.state == coris_git::github::PrState::Merged);
         let (number, ended) = pull
             .as_ref()
@@ -850,6 +853,7 @@ impl Shell {
                         base: base.clone().into(),
                         merged: merged_text,
                         pull: number.filter(|_| by_pull),
+                        awaited,
                         left: left.unwrap_or(0),
                         worktree: size.map(|s| {
                             (

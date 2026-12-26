@@ -19,14 +19,14 @@ use crate::files::tests::{Opened, write};
 use crate::general_view::Notice;
 use crate::git_panel::tests::{click, label, present, with};
 
-const CHIP: &str = "pr-chip";
+pub(super) const CHIP: &str = "pr-chip";
 
-fn press(cx: &mut TestAppContext, o: &Opened, key: &'static str) {
+pub(super) fn press(cx: &mut TestAppContext, o: &Opened, key: &'static str) {
     with(cx, o.window, |w, cx| w.press(key, cx));
     cx.run_until_parked();
 }
 
-fn draft(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> String {
+pub(super) fn draft(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> String {
     let agents = agents(cx, o);
     cx.update(|cx| {
         let composer = agents.read(cx).session(id).unwrap().composer.clone();
@@ -35,7 +35,11 @@ fn draft(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> String {
 }
 
 /// The names and texts attached to the draft.
-fn attached(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> Vec<(String, String)> {
+pub(super) fn attached(
+    cx: &mut TestAppContext,
+    o: &Opened,
+    id: &SessionId,
+) -> Vec<(String, String)> {
     let agents = agents(cx, o);
     cx.update(|cx| {
         let session = agents.read(cx).session(id).unwrap();
@@ -48,13 +52,13 @@ fn attached(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> Vec<(String,
     })
 }
 
-fn sent(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> usize {
+pub(super) fn sent(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> usize {
     let entries = entries(cx, o, id);
     let user = |e: &&Entry| matches!(e, Entry::User { .. });
     entries.iter().filter(user).count()
 }
 
-fn merged() -> Value {
+pub(super) fn merged() -> Value {
     with_fields(
         pull(vec![check("test", "passed")]),
         json!({ "state": "MERGED", "mergedAt": "2026-12-26T12:00:00Z",
@@ -257,7 +261,7 @@ fn signed_out_offline_and_switched_off(cx: &mut TestAppContext) {
     assert!(!present(cx, o.window, "github-hint"));
 }
 
-fn with_log(stand: &Stand) {
+pub(super) fn with_log(stand: &Stand) {
     stand.answer(
         "job",
         &json!({ "steps": [{ "name": "Run tests", "conclusion": "failure",
@@ -457,7 +461,7 @@ fn the_place_of_a_comment_opens_or_says_it_is_gone(cx: &mut TestAppContext) {
     assert_eq!(front, Some(("orders.rs".into(), 3, 0)));
 }
 
-fn notices(cx: &mut TestAppContext, o: &Opened) -> Rc<RefCell<Vec<Notice>>> {
+pub(super) fn notices(cx: &mut TestAppContext, o: &Opened) -> Rc<RefCell<Vec<Notice>>> {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let log = sent.clone();
     cx.update(|cx| {
@@ -500,6 +504,7 @@ fn the_background_is_told_once_of_a_failed_check(cx: &mut TestAppContext) {
         };
         entries.iter().filter_map(line).collect::<Vec<_>>()
     };
+    wait_until(cx, "the line", |cx| !lines(cx).is_empty());
     assert_eq!(lines(cx), ["#128 was merged into trunk"]);
     // Nothing ends by itself (US4.6).
     assert_eq!(state(cx, &o, &id), SessionState::Idle);
@@ -552,7 +557,7 @@ fn what_stood_there_at_the_start_and_what_is_seen_calls_nobody(cx: &mut TestAppC
     assert!(told.borrow().is_empty());
 }
 
-fn commit(dir: &std::path::Path, name: &str) {
+pub(super) fn commit(dir: &std::path::Path, name: &str) {
     write(dir, name, "x\n");
     git(dir, &["add", "-A"]);
     let who = ["-c", "user.name=T", "-c", "user.email=t@e"];
@@ -646,7 +651,7 @@ fn a_restart_does_not_tell_again(cx: &mut TestAppContext) {
         let line = |e: &&Entry| matches!(e, Entry::PullRequest(_));
         entries.iter().filter(line).count()
     };
-    assert_eq!(count(cx), 1);
+    wait_until(cx, "the line", |cx| count(cx) == 1);
     forget_sessions(cx, &o);
     with(cx, o.window, |w, cx| {
         o.shell.update(cx, |s, cx| s.restore_sessions(w, cx))

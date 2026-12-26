@@ -38,7 +38,7 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 ## Requirements
 
 - **FR-001**: Every write MUST run through the git program after the trust check of `004-git-panel`, never through hooks the user did not expect (same rule as `005` FR on commit operations).
-- **FR-002**: A failed or conflicting Add Tag, Merge or Reset MUST leave the branch, index and working tree as they were. A failed Fetch MUST NOT change the branch, index or working tree; remote-tracking refs that git updated before the failure may stay updated.
+- **FR-002**: A failed or conflicting Add Tag, Merge or Reset MUST leave the branch, index and working tree as they were. A failed Fetch MUST NOT change the branch, index or working tree; remote-tracking refs that git updated before the failure may stay updated. (The merge of a pull request's base from "Open Merge Editor", `074` User Story 7, keeps its conflicts: they are what the user asked for.)
 - **FR-003**: Hard reset MUST say how many local changes it throws away before it runs.
 - **FR-004**: Fetch MUST NOT block the window; the walker is rebuilt when it ends.
 

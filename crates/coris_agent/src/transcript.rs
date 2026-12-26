@@ -486,12 +486,13 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
                 let text = entry_markdown(entry).unwrap_or_default();
                 let mentions: Vec<&str> =
                     message.mentions.iter().map(|m| m.label.as_str()).collect();
-                let who = match &message.from {
-                    Some(from) => format!(
+                let who = match (&message.from, &message.fixing) {
+                    (Some(from), _) => format!(
                         "Message from \u{201c}{}\u{201d} ({})",
                         from.peer.title, from.peer.agent
                     ),
-                    None => "You".to_owned(),
+                    (None, Some(fixing)) => fixing.text(),
+                    (None, None) => "You".to_owned(),
                 };
                 let mut block = format!("## {who}\n\n{text}");
                 if !mentions.is_empty() {
@@ -636,9 +637,12 @@ fn summary_with(title: &str, entries: &[Entry], reply_limit: usize) -> String {
             } => {}
             Entry::User { message, .. } => {
                 let text = entry_markdown(entry).unwrap_or_default();
-                let who = match &message.from {
-                    Some(from) => format!("Another session, \u{201c}{}\u{201d}", from.peer.title),
-                    None => "User".to_owned(),
+                let who = match (&message.from, &message.fixing) {
+                    (Some(from), _) => {
+                        format!("Another session, \u{201c}{}\u{201d}", from.peer.title)
+                    }
+                    (None, Some(fixing)) => fixing.text(),
+                    (None, None) => "User".to_owned(),
                 };
                 out.push_str(&format!("\n## {who}\n\n{}\n", text.trim()));
             }

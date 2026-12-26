@@ -93,6 +93,30 @@ impl Stand {
             .collect()
     }
 
+    /// What was asked for since the last call, but for reads: the name and
+    /// what went in.
+    pub fn changes(&self) -> Vec<(String, Value)> {
+        let log = self.dir.path().join("log");
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        fs::remove_file(log).ok();
+        let (mut name, mut all) = (String::new(), Vec::new());
+        for line in text.lines() {
+            if let Some(run) = line.strip_prefix("RUN ") {
+                name = run.to_owned();
+            }
+            let reads = [
+                "Find", "Read", "Checks", "Threads", "job", "logs", "version",
+            ];
+            if let Some(input) = line.strip_prefix("IN ")
+                && !reads.contains(&name.as_str())
+            {
+                let input: Value = serde_json::from_str(input).unwrap();
+                all.push((name.clone(), input["variables"]["input"].clone()));
+            }
+        }
+        all
+    }
+
     fn env(&self) -> Vec<(OsString, OsString)> {
         let path = format!("{}:/usr/bin:/bin", self.dir.path().display());
         vec![("PATH".into(), path.into())]

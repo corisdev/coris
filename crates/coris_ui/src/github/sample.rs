@@ -2,9 +2,12 @@
 
 use std::path::Path;
 
-use coris_agent::pull_request::check_message;
+use coris_agent::pull_request::{SavedPullRequest, check_message, told};
 use coris_agent::{SessionId, SessionWorkdir};
-use coris_git::github::{Check, CheckState, Decision, Head, Log, Merging, Review, Thread, Threads};
+use coris_git::github::{
+    AutoMerge, Check, CheckState, Decision, Head, Impossible, Log, Merging, Method, Review, Thread,
+    Threads, TurnedOff, Wait,
+};
 use gpui_kit::{Entity, Window};
 
 use super::*;
@@ -69,8 +72,76 @@ fn pull(state: PrState, now: u64) -> PullRequest {
             changes_at: Some(now),
             open_threads: 3,
         },
-        merge: Merging::default(),
+        merge: Merging {
+            methods: vec![Method::Squash, Method::Merge, Method::Rebase],
+            method: Some(Method::Squash),
+            ..Default::default()
+        },
         read_at: now - 20_000,
+    }
+}
+
+/// What the switch "Merge when ready" shows in the state `query`.
+fn switched(pr: &mut PullRequest, query: &str, now: u64) {
+    let running = |name: &str| Wait::Check(name.into(), CheckState::Running);
+    let none_failed = |pr: &mut PullRequest| {
+        pr.checks[0].state = CheckState::Running;
+        pr.review = Review {
+            decision: Decision::Required,
+            ..Review::default()
+        };
+    };
+    let on = Some(AutoMerge {
+        by: None,
+        by_you: true,
+        method: Method::Squash,
+    });
+    match query {
+        "on" | "ask" | "fix" => {
+            none_failed(pr);
+            pr.merge.waits = vec![
+                running("test (linux)"),
+                running("test (macos)"),
+                Wait::Approvals(1),
+            ];
+            pr.merge.on = on.filter(|_| query != "ask");
+        }
+        "narrow" | "narrow-ask" => {
+            none_failed(pr);
+            pr.head.branch = "agent/refund-partial-amounts-and-shipping-costs".into();
+            pr.checks[0].name = "integration-tests (ubuntu-24.04, postgres 16)".into();
+            pr.merge.waits = vec![running(&pr.checks[0].name), Wait::Approvals(2)];
+            pr.merge.on = on.filter(|_| query == "narrow");
+        }
+        "held" => {
+            pr.merge.waits = vec![
+                Wait::Check("test (linux)".into(), CheckState::Failed),
+                Wait::Conflict,
+                Wait::Changes,
+            ];
+            pr.merge.conflict = true;
+            pr.merge.on = on;
+        }
+        "went-off" => {
+            none_failed(pr);
+            pr.merge.turned_off = Some(TurnedOff {
+                at: now,
+                by: None,
+                by_you: false,
+                reason: Some("The base branch was changed".into()),
+            });
+        }
+        "ready" | "now" => {
+            none_failed(pr);
+            pr.checks[0].state = CheckState::Passed;
+            pr.checks[1].state = CheckState::Passed;
+            pr.review.decision = Decision::Approved;
+            pr.merge.ready = true;
+        }
+        // The base requires no checks.
+        "now-failed" => pr.merge.ready = true,
+        "blocked" => pr.merge.blocked = Some(Impossible::OffInRepository),
+        _ => {}
     }
 }
 
@@ -110,12 +181,15 @@ pub(crate) fn show(
 ) {
     let now = coris_agent::now_millis();
     let host = "github.com".to_owned();
-    let pr = match query {
+    let mut pr = match query {
         "hint" | "signin" => None,
         "merged" | "left" => Some(pull(PrState::Merged, now)),
         "closed" => Some(pull(PrState::Closed, now)),
         _ => Some(pull(PrState::Open, now)),
     };
+    if let Some(pr) = &mut pr {
+        switched(pr, query, now);
+    }
     let trouble = match query {
         "hint" => Some(Trouble::NoGh),
         "signin" => Some(Trouble::NotSignedIn { host: host.clone() }),
@@ -133,6 +207,10 @@ pub(crate) fn show(
         pr: pr.clone().map(Rc::new),
         left: (query == "left").then_some(2),
         trouble,
+        refused: (query == "refused").then(|| {
+            let why = "Could not reach GitHub.".to_owned();
+            (UnderWay::TurningOn, why)
+        }),
         ..Default::default()
     };
     cx.set_global(GitHub {
@@ -146,6 +224,9 @@ pub(crate) fn show(
         step: 0,
         gh: None,
         hint_closed: false,
+        placed: 0,
+        fixing: BTreeMap::new(),
+        asking: BTreeMap::new(),
     });
     shell.update(cx, |shell, cx| {
         shell.agents.update(cx, |a, _| {
@@ -156,10 +237,29 @@ pub(crate) fn show(
                     branch: "agent/refund".into(),
                     base: "main".into(),
                 };
+                if query == "went-off" {
+                    let saved = pr.as_ref().map(|pr| told(None, pr, false).0);
+                    session.info.pull_request = saved.map(|s| SavedPullRequest {
+                        went_off: true,
+                        ..s
+                    });
+                }
             }
         });
+        if let Some(pr) = pr.as_ref().filter(|_| matches!(query, "on" | "narrow")) {
+            shell.turn_on_fixing(id, pr, cx);
+        }
+        match (query, &pr) {
+            ("ask" | "narrow-ask" | "now" | "now-failed", Some(pr)) => {
+                return shell.ask_merge(id, pr, window, cx);
+            }
+            ("fix", Some(pr)) => return shell.ask_fixing(id, pr, window, cx),
+            _ => {}
+        }
         match query {
-            "popover" | "narrow" | "old" => shell.open_pull_of_row(id, window, cx),
+            "popover" | "narrow" | "old" | "on" | "held" | "refused" | "ready" | "blocked" => {
+                shell.open_pull_of_row(id, window, cx)
+            }
             "passed" => {
                 shell.open_pull_of_row(id, window, cx);
                 shell.in_pull(id, cx, |open| open.passed = true);

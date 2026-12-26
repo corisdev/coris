@@ -3,7 +3,8 @@
 # `log` beside it and answers from files there, named after what is asked:
 # `Find`, `Read`, `Checks`, `Threads`, `job`, `logs`, `version`. Beside an
 # answer, `<name>.exit`, `<name>.err` and `<name>.head` change how it ends,
-# what it complains and the headers. A file `hang` makes it never answer.
+# what it complains and the headers; `<name>.then` is run after it was asked,
+# to change the other answers. A file `hang` makes it never answer.
 here=$(dirname "$0")
 input=
 case " $* " in *" --input - "*) input=$(cat) ;; esac
@@ -31,6 +32,7 @@ case " $* " in
     ;;
 esac
 [ -f "$here/$name" ] && cat "$here/$name"
+[ -f "$here/$name.then" ] && . "$here/$name.then"
 [ -f "$here/$name.err" ] && cat "$here/$name.err" >&2
 [ -f "$here/$name.exit" ] && exit "$(cat "$here/$name.exit")"
 [ -f "$here/$name" ]

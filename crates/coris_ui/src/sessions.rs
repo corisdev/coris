@@ -118,6 +118,8 @@ pub(crate) fn group_key(roots: &[(String, PathBuf)], index: usize) -> String {
 struct Row {
     info: SessionInfo,
     pending: usize,
+    /// Its pull request needs the user (`074`).
+    pull_waits: bool,
     /// The oldest request that waits is a question, not a permission.
     asks: bool,
     /// It is about a plan (`069`).
@@ -197,6 +199,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                     pending: s.conversation.pending_permissions()
                         + s.conversation.pending_questions()
                         + usize::from(agents.waiting_call(&s.info.id).is_some()),
+                    pull_waits: s.pull_waits,
                     asks: match (s.pending_request(), s.pending_question()) {
                         (Some(p), Some(q)) => q.id < p.id,
                         (None, Some(_)) => true,
@@ -338,7 +341,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             let selected = selected_id.as_ref() == Some(&session.info.id);
             // A folded group still shows the selected session and those
             // waiting for an answer.
-            if folded && !selected && session.pending == 0 {
+            if folded && !selected && session.pending == 0 && !session.pull_waits {
                 continue;
             }
             if let Some(attempt) = &session.info.attempt
@@ -492,7 +495,10 @@ fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
         .map(|s| {
             let questions = s.conversation.pending_questions();
             let approval = if plan_waits(s) { "a plan" } else { "approval" };
+            let asked = s.conversation.pending_permissions() + questions;
+            let call = agents.waiting_call(&s.info.id).is_some();
             let why = match (questions, s.conversation.pending_permissions()) {
+                _ if s.pull_waits && asked == 0 && !call => "its pull request".to_owned(),
                 (0, _) => approval.to_owned(),
                 (1, 0) => "a question".to_owned(),
                 (n, 0) => format!("{n} questions"),
@@ -1011,6 +1017,9 @@ fn state(session: &Row) -> AnyElement {
             .child(label)
             .test_support()
             .into_any_element();
+    }
+    if session.pull_waits && !session.info.state.is_live_turn() {
+        return text("Needs you".into(), theme::AGENT);
     }
     if let Some((note, failed)) = &session.attempt_note {
         return div()

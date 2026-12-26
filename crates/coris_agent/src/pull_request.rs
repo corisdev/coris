@@ -8,6 +8,10 @@
 use coris_git::github::{Check, Decision, Log, PrState, PullRequest, Thread};
 use serde::{Deserialize, Serialize};
 
+pub use fixing::{FixOf, Fixing, Next, Seen, TRIES, Try, Why};
+
+mod fixing;
+
 use crate::{Attachment, AttachmentSource, AttachmentState, Quote};
 
 /// Text from GitHub on one line, for a sentence.
@@ -115,6 +119,10 @@ pub struct SavedPullRequest {
     /// "Merge when ready" was on when it was read last.
     #[serde(default)]
     pub awaited: bool,
+    /// GitHub turned it off, and nobody has turned it on since or closed
+    /// the bar that says so.
+    #[serde(default)]
+    pub went_off: bool,
     #[serde(default)]
     pub told: Told,
     /// The state whose bar over the message box the user closed.
@@ -202,8 +210,14 @@ impl News {
 }
 
 /// What is new in `now`, compared with what was `saved`, and what to save.
-/// A pull request seen for the first time that is over already is no news.
-pub fn told(saved: Option<&SavedPullRequest>, now: &PullRequest) -> (SavedPullRequest, Vec<News>) {
+/// A pull request seen for the first time that is over already is no news,
+/// and neither is a failed check while "Fix failing checks" is on: a try
+/// follows.
+pub fn told(
+    saved: Option<&SavedPullRequest>,
+    now: &PullRequest,
+    fixing: bool,
+) -> (SavedPullRequest, Vec<News>) {
     let saved = saved.filter(|s| s.repo == now.repo && s.number == now.number);
     let mut told = saved.map(|s| s.told.clone()).unwrap_or_default();
     let state = SavedState::from(now.state);
@@ -214,7 +228,9 @@ pub fn told(saved: Option<&SavedPullRequest>, now: &PullRequest) -> (SavedPullRe
             let failed = now.checks_ended() && now.failed().any(|c| !c.cancelled);
             if failed && told.failed.as_ref() != Some(&now.head.commit) {
                 told.failed = Some(now.head.commit.clone());
-                news.push(News::CheckFailed);
+                if !fixing {
+                    news.push(News::CheckFailed);
+                }
             }
             if now.review.decision == Decision::ChangesRequested
                 && now.review.changes_at > told.changes
@@ -240,7 +256,11 @@ pub fn told(saved: Option<&SavedPullRequest>, now: &PullRequest) -> (SavedPullRe
         PrState::Closed if saved.is_some_and(|s| s.state != state) => news.push(News::Closed),
         PrState::Merged | PrState::Closed => {}
     }
+    let went_off = news.iter().any(|n| matches!(n, News::TurnedOff { .. }));
     let to_save = SavedPullRequest {
+        went_off: now.is_open()
+            && now.merge.on.is_none()
+            && (went_off || saved.is_some_and(|s| s.went_off)),
         repo: now.repo.clone(),
         number: now.number,
         state,
@@ -263,9 +283,21 @@ pub struct PrLine {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrLineKind {
-    Merged { base: String, by_github: bool },
+    /// The checks ended for the commit a try of "Fix failing checks" pushed.
+    Checks {
+        failed: usize,
+        passed: usize,
+    },
+    Merged {
+        base: String,
+        by_github: bool,
+    },
     Closed,
-    TurnedOff { reason: Option<String> },
+    TurnedOff {
+        reason: Option<String>,
+    },
+    /// "Fix failing checks" switched itself off.
+    FixingEnded(Why),
 }
 
 impl PrLine {
@@ -284,6 +316,15 @@ impl PrLine {
                     "Merge when ready went off for #{n}{}",
                     reason.unwrap_or_default()
                 )
+            }
+            PrLineKind::Checks { failed, passed } => {
+                let counts = [(*failed, "failed"), (*passed, "passed")];
+                let counts = counts.iter().filter(|(n, _)| *n > 0);
+                let counts: Vec<String> = counts.map(|(n, what)| format!("{n} {what}")).collect();
+                format!("Checks run again \u{b7} {}", counts.join(", "))
+            }
+            PrLineKind::FixingEnded(why) => {
+                format!("Fix failing checks went off for #{n}: {}", why.text())
             }
         }
     }
