@@ -34,6 +34,7 @@ fn spawn(id: &str, program: &str, args: &[String], cwd: &Path) -> Spawn {
         env: std::env::vars_os().collect(),
         cwd: cwd.to_path_buf(),
         suggestions: true,
+        restricted: Default::default(),
     }
 }
 

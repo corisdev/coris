@@ -6,7 +6,7 @@
 //! line reader.
 
 use std::borrow::Cow;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::PathBuf;
@@ -32,6 +32,8 @@ pub struct Spawn {
     pub cwd: PathBuf,
     /// Declare that suggested next messages are taken (`059` R2).
     pub suggestions: bool,
+    /// The folders that are not trusted (`015` FR-017).
+    pub restricted: BTreeSet<PathBuf>,
 }
 
 impl Spawn {
@@ -53,8 +55,42 @@ impl Spawn {
         for (key, value) in &self.agent.env {
             set(key, value);
         }
+        if self.agent.id == "codex" && !self.restricted.is_empty() {
+            let own = env.iter().find(|(k, _)| k == CODEX_CONFIG);
+            let own = own.map(|(_, v)| v.to_string_lossy().into_owned());
+            if let Some(config) = restrict_codex(own.as_deref(), &self.restricted) {
+                env.retain(|(k, _)| k != CODEX_CONFIG);
+                env.push((CODEX_CONFIG.into(), config.into()));
+            }
+        }
         env
     }
+}
+
+const CODEX_CONFIG: &str = "CODEX_CONFIG";
+
+/// `CODEX_CONFIG` with `folders` as projects that are not trusted. Codex's
+/// adapter trusts every folder Codex has no word on, and Codex then starts
+/// the MCP servers of its `.codex/config.toml`; this wins over a word in the
+/// user's own Codex settings too. `None` when `own` does not read: the
+/// adapter then refuses to start and says so.
+fn restrict_codex(own: Option<&str>, folders: &BTreeSet<PathBuf>) -> Option<String> {
+    let mut config: Value = match own {
+        Some(own) if !own.is_empty() => serde_json::from_str(own).ok()?,
+        _ => serde_json::json!({}),
+    };
+    let projects = config
+        .as_object_mut()?
+        .entry("projects")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()?;
+    for folder in folders {
+        projects.insert(
+            folder.to_string_lossy().into_owned(),
+            serde_json::json!({ "trust_level": "untrusted" }),
+        );
+    }
+    Some(config.to_string())
 }
 
 const TRAFFIC_LINES: usize = 2_000;
@@ -891,6 +927,7 @@ mod tests {
             ],
             cwd: PathBuf::from("/"),
             suggestions: true,
+            restricted: BTreeSet::new(),
         }
     }
 
@@ -910,6 +947,34 @@ mod tests {
         assert_eq!(asked(spawn("mine", &[])), None);
         let off = [("CLAUDE_CODE_REPORT_FINDINGS", "0")];
         assert_eq!(asked(spawn("claude-code", &off)).unwrap(), "0");
+    }
+
+    /// `015` FR-017: only Codex is told, beside what `CODEX_CONFIG` holds.
+    #[test]
+    fn codex_is_told_which_folders_are_restricted() {
+        let config = |id: &str, own: &[(&str, &str)], folders: &[&str]| {
+            let mut spawn = spawn(id, own);
+            spawn.restricted = folders.iter().map(PathBuf::from).collect();
+            let found = (spawn.environment().into_iter()).filter(|(k, _)| k == CODEX_CONFIG);
+            let found: Vec<_> = found.map(|(_, v)| v.into_string().unwrap()).collect();
+            assert!(found.len() <= 1, "{found:?}");
+            found.first().cloned()
+        };
+        let json = |text: Option<String>| serde_json::from_str::<Value>(&text.unwrap()).unwrap();
+        let no = serde_json::json!({ "trust_level": "untrusted" });
+        assert_eq!(config("codex", &[], &[]), None);
+        assert_eq!(config("claude-code", &[], &["/w"]), None);
+        assert_eq!(
+            json(config("codex", &[], &["/w", "/x y"])),
+            serde_json::json!({ "projects": { "/w": no, "/x y": no } })
+        );
+        let own = r#"{"model":"m","projects":{"/w":{"trust_level":"trusted"},"/z":{}}}"#;
+        assert_eq!(
+            json(config("codex", &[(CODEX_CONFIG, own)], &["/w"])),
+            serde_json::json!({ "model": "m", "projects": { "/w": no, "/z": {} } })
+        );
+        let broken = config("codex", &[(CODEX_CONFIG, "{")], &["/w"]);
+        assert_eq!(broken.unwrap(), "{", "the adapter reports it");
     }
 
     #[test]

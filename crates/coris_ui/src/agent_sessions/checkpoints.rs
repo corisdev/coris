@@ -1023,7 +1023,7 @@ impl AgentSessions {
         // Neither the lead nor a part of the split (`090`).
         info.split = None;
         info.part = None;
-        self.ensure_process(&agent, workdir.dir(), cx)?;
+        self.process_for(&agent, &info.folder, workdir.dir(), cx)?;
         let continued = same && bring && (cursor.is_some() || agent_session.is_some());
         let shown = if continued {
             before.clone()

@@ -26,6 +26,10 @@ What Part B waited for now exists: the settings layers with scopes, dot, origin 
 - Q: How does an Allow rule match a line with several commands? → A: Allowed only if every command matches an Allow rule; substitution and subshells never match Allow; any Deny match denies the line.
 - Q: May workspace or folder layers loosen permissions? → A: Only tighten, except a trusted folder's layer; looser choices are disabled with a tooltip at those scopes.
 
+### Session 2026-12-26
+
+- Q: Does "nothing from it is executed" hold for the agent itself? → A: It did not. *Tried*: opening a session, with no message sent, ran a `SessionStart` hook and an `.mcp.json` server with Claude Code (adapter 0.119.2), and a server of `.codex/config.toml` with Codex (adapter 2.14.1, which trusts every folder that Codex has no word on). With `settingSources: ["user"]` and `trust_level = "untrusted"` neither ran. FR-017 and FR-018 are added.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Set what agents may do without asking (Priority: P1)
@@ -138,6 +142,8 @@ The saved mode, actions, rules and trust decide what each agent session may do, 
 
 - **FR-015**: A folder the user added to a session (`085` User Story 4) MUST count as the workspace for that session's actions, not as outside of it; the settings of that folder MUST only tighten the session's.
 - **FR-016**: Five actions about other sessions (`089`: list and read, send messages, rename, archive; `090`: split work into sessions) MUST stand in a section of their own, each at Ask by default. Sending messages, archiving and splitting work MUST NOT be allowed by any layer or mode; their row has no Allow, and `allow` in a file reads as Ask and is listed as a problem. Listing, reading and renaming follow Allow and mode Auto as the other actions do.
+- **FR-017**: An agent that starts in a restricted folder MUST NOT read the settings the folder brings for it, as they run code before any request reaches Coris: Claude Code gets the user's settings only (no hooks, `.mcp.json`, skills or `CLAUDE.md` of the folder), Codex is told that the folder is not trusted, whatever its own settings say. An agent the user added under `agents` follows its own rules. Codex is told when it starts: while it still trusts a folder that is restricted now and works in another session, nothing opens in that folder and the message says why.
+- **FR-018**: After a folder's trust changes, its sessions MUST be opened again with what holds now before their next message, a running turn ending first. An agent that cannot open a conversation again keeps the session as it is.
 
 ### Key Entities
 

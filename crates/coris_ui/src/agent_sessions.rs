@@ -54,6 +54,8 @@ pub(crate) mod split;
 mod split_tests;
 #[cfg(test)]
 mod suggestion_tests;
+#[cfg(test)]
+mod trust_tests;
 pub use checkpoints::{ForkFrom, InlineEdit};
 pub use drafts::{DraftRun, DraftTag};
 pub use side_chat::SideChat;
@@ -291,6 +293,8 @@ pub struct SessionView {
     pub own: Option<String>,
     /// The added folders once the change that waits is made (`085` US4).
     pub folders_waiting: Option<Vec<PathBuf>>,
+    /// Its folder was restricted when it was opened with its agent.
+    restricted: bool,
     /// The composer's row cap, from the chat's height (`COMPOSER_MAX_SHARE`).
     pub composer_rows: usize,
     /// The highlighted row of the commands menu, and its scroll.
@@ -422,6 +426,7 @@ impl SessionView {
             menu: None,
             unfolded: None,
             folders_waiting: None,
+            restricted: false,
             own: None,
             model_focus: None,
             refused: None,
@@ -863,6 +868,9 @@ pub struct AgentSessions {
     /// What each workspace folder's sessions are decided with (`015` R2);
     /// a folder missing here asks for everything.
     policies: BTreeMap<PathBuf, Policy>,
+    /// The folders each process was told are not trusted, as it started
+    /// (`015` FR-017).
+    told_restricted: HashMap<String, BTreeSet<PathBuf>>,
     /// What the window knows of the folders added to sessions (`085`).
     added: BTreeMap<PathBuf, AddedFolder>,
     /// The agents that said they work in one folder only.
@@ -952,6 +960,7 @@ impl AgentSessions {
             not_deleted: Vec::new(),
             listed: BTreeMap::new(),
             policies: BTreeMap::new(),
+            told_restricted: HashMap::new(),
             added: BTreeMap::new(),
             one_folder: BTreeSet::new(),
             mcp: BTreeMap::new(),
@@ -1117,10 +1126,65 @@ impl AgentSessions {
             .is_some_and(|((program, env), (acp, next))| *program != acp.program || env != next)
     }
 
-    /// Stops `id`'s process when it [is outdated](Self::is_outdated) and not
-    /// at work, so the session about to open gets a new one (`062` FR-006);
-    /// the others reconnect on their next message, as after the idle stop.
-    fn replace_outdated(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Whether `folder` is restricted. One the window knows nothing of is.
+    fn is_restricted(&self, folder: &Path) -> bool {
+        !self.policies.get(folder).is_some_and(|p| p.workdir_trusted)
+    }
+
+    /// The restricted folders, as opened and as the disk names them.
+    fn restricted_folders(&self) -> BTreeSet<PathBuf> {
+        self.policies
+            .iter()
+            .filter(|(_, p)| !p.workdir_trusted)
+            .flat_map(|(root, p)| [root.clone(), p.workdir.clone()])
+            .collect()
+    }
+
+    /// `id`'s process treats `folder` as its trust is now. Codex learns the
+    /// restricted folders when it starts; the others with each session.
+    fn knows_trust(&self, id: &str, folder: &Path) -> bool {
+        let told = self.told_restricted.get(id).filter(|_| id == CODEX);
+        !self.is_running(id)
+            || told.is_none_or(|told| told.contains(folder) == self.is_restricted(folder))
+    }
+
+    /// Lets go of a session opened before its folder's trust changed: it is
+    /// opened again, with what holds now, for its next message (`015`
+    /// FR-018). A running turn ends first.
+    fn close_after_trust_change(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.iter().find(|s| s.info.id == *id) else {
+            return;
+        };
+        let info = &session.info;
+        // A folder that left the window: its sessions stay as they are.
+        let Some(policy) = self.policies.get(&info.folder) else {
+            return;
+        };
+        let restricted = !policy.workdir_trusted;
+        if !info.connected
+            || !info.caps.reopen
+            || info.state == SessionState::Starting
+            || info.state.is_live_turn()
+            || session.restricted == restricted
+        {
+            return;
+        }
+        if restricted {
+            self.close_side_of(id, cx);
+        }
+        if let Some(process) = self.process_of(id) {
+            process.close(id);
+        }
+        if let Some(session) = self.session_mut(id) {
+            session.info.connected = false;
+        }
+    }
+
+    /// Stops `id`'s process when it [is outdated](Self::is_outdated) or does
+    /// not [know the trust](Self::knows_trust) of `folder`, and is not at
+    /// work, so the session about to open gets a new one (`062` FR-006); the
+    /// others reconnect on their next message, as after the idle stop.
+    fn replace_outdated(&mut self, id: &str, folder: &Path, cx: &mut Context<Self>) {
         let at_work = |s: &SessionView| {
             let state = &s.info.state;
             s.info.agent_id == id
@@ -1130,7 +1194,7 @@ impl AgentSessions {
         // The forks of side chats and resolvers live in the process only.
         let forks = self.side.values().map(|s| &s.view);
         let mut forks = forks.chain(self.resolvers.values().map(|r| &r.view));
-        if !self.is_outdated(id)
+        if !(self.is_outdated(id) || !self.knows_trust(id, folder))
             || self.sessions.iter().any(at_work)
             || forks.any(|v| v.info.agent_id == id)
             || self.drafts_on(id)
@@ -1165,10 +1229,17 @@ impl AgentSessions {
 
     /// Replaces the folders' policies and sends them to every session, so
     /// the next request of a running session follows (US4.7).
-    pub fn set_policies(&mut self, policies: BTreeMap<PathBuf, Policy>) {
+    pub fn set_policies(&mut self, policies: BTreeMap<PathBuf, Policy>, cx: &mut Context<Self>) {
         self.policies = policies;
         for session in &self.sessions {
             self.send_policy(&session.info);
+        }
+        let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.info.id.clone()).collect();
+        for id in ids {
+            self.close_after_trust_change(&id, cx);
+        }
+        if (self.warm.as_ref()).is_some_and(|w| self.is_restricted(&w.folder)) {
+            self.cool_down();
         }
     }
 
@@ -1205,6 +1276,8 @@ impl AgentSessions {
         let mut launch = self.mcp.get(&folder).cloned().unwrap_or_default();
         // Side chats and resolvers are not sessions of the list (`089`).
         launch.own = own && self.sessions.iter().any(|s| s.info.id == *id);
+        launch.restricted = self.is_restricted(&folder);
+        let restricted = launch.restricted;
         let Some(process) = self.process_of(id) else {
             return;
         };
@@ -1212,6 +1285,7 @@ impl AgentSessions {
         self.mcp_dismissed.remove(id);
         if let Some(session) = self.session_mut(id) {
             session.info.mcp = launch.record;
+            session.restricted = restricted;
         }
     }
 
@@ -1571,8 +1645,8 @@ impl AgentSessions {
             commands: Vec::new(),
         };
         if start.run_mode == RunMode::Chat {
-            self.replace_outdated(&entry.definition.id, cx);
-            self.ensure_process(&entry.definition.id, start.workdir.dir(), cx)?;
+            let dir = start.workdir.dir();
+            self.process_for(&entry.definition.id, &start.folder, dir, cx)?;
         }
         let mut view = SessionView::new(info, Vec::new(), composer);
         view.setup = start.setup;
@@ -1641,8 +1715,7 @@ impl AgentSessions {
             return;
         }
         self.cool_down();
-        self.replace_outdated(agent_id, cx);
-        if self.ensure_process(agent_id, folder, cx).is_err() {
+        if self.process_for(agent_id, folder, folder, cx).is_err() {
             return;
         }
         let id = SessionId::new();
@@ -1680,6 +1753,29 @@ impl AgentSessions {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The process a session in `folder` opens in, started in `dir` if none
+    /// runs. An error when it still trusts a folder that is restricted now
+    /// and cannot be replaced yet.
+    fn process_for(
+        &mut self,
+        agent_id: &str,
+        folder: &Path,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.replace_outdated(agent_id, folder, cx);
+        if self.is_restricted(folder) && !self.knows_trust(agent_id, folder) {
+            let name = self.registry.get(agent_id).map(|e| &e.definition.name);
+            return Err(format!(
+                "{} still treats {} as trusted while it works in another session. \
+                 Try again when that is done.",
+                name.map_or(agent_id, |n| n),
+                coris_agent::folders::name(folder),
+            ));
+        }
+        self.ensure_process(agent_id, dir, cx)
+    }
+
     fn ensure_process(
         &mut self,
         agent_id: &str,
@@ -1713,6 +1809,7 @@ impl AgentSessions {
                     env: self.env.clone(),
                     cwd: cwd.to_path_buf(),
                     suggestions: self.suggest,
+                    restricted: self.restricted_folders(),
                 })
             }
             #[cfg(test)]
@@ -1734,6 +1831,8 @@ impl AgentSessions {
             Some(program) => self.programs.insert(agent_id.to_owned(), program),
             None => self.programs.remove(agent_id),
         };
+        let restricted = self.restricted_folders();
+        self.told_restricted.insert(agent_id.to_owned(), restricted);
         // The process this one replaces may have run an older adapter.
         crate::adapter_updates::sweep_later(cx);
         self.pump(agent_id.to_owned(), generation, events, cx);
@@ -1972,6 +2071,7 @@ impl AgentSessions {
                         next: state,
                     });
                 }
+                self.close_after_trust_change(id, cx);
             }
             SessionEvent::Connected(connected) => {
                 session.info.connected = connected;
@@ -2645,13 +2745,15 @@ impl AgentSessions {
         if !dir.is_dir() {
             return Err("worktree removed".into());
         }
+        let folder = session.info.folder.clone();
+        self.close_after_trust_change(id, cx);
+        let session = self.session(id).expect("looked up above");
         let needs_open = force
             || !session.info.connected
             || session.info.state.is_ended()
             || !self.processes.contains_key(&agent);
         if needs_open {
-            self.replace_outdated(&agent, cx);
-            self.ensure_process(&agent, &dir, cx)?;
+            self.process_for(&agent, &folder, &dir, cx)?;
             let session = self.session_mut(id).expect("looked up above");
             session.rebase();
             // Used again: back to its folder group (`027` US8.5).
@@ -2714,11 +2816,12 @@ impl AgentSessions {
         }
         let agent = session.info.agent_id.clone();
         let dir = session.info.workdir.dir().to_path_buf();
+        let folder = session.info.folder.clone();
         let Some(resume) = session.info.agent_session_id.clone() else {
             cx.notify();
             return;
         };
-        if self.ensure_process(&agent, &dir, cx).is_err() {
+        if self.process_for(&agent, &folder, &dir, cx).is_err() {
             cx.notify();
             return;
         }
@@ -3940,6 +4043,9 @@ const TASK_REDRAW: Duration = Duration::from_millis(100);
 const SAVE_BUDGET: Duration = Duration::from_millis(1);
 /// Between two such steps, for the window to draw and take input.
 const SAVE_PAUSE: Duration = Duration::from_millis(1);
+/// The agent that learns the restricted folders when its process starts.
+const CODEX: &str = "codex";
+
 /// How often idle agents are looked at, and how long they may idle (US5.10).
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);

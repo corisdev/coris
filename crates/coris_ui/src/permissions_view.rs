@@ -250,7 +250,7 @@ impl Shell {
         let policies = self.permission_policies();
         self.refresh_added_folders(&[], cx);
         self.agents
-            .update(cx, |agents, _| agents.set_policies(policies));
+            .update(cx, |agents, cx| agents.set_policies(policies, cx));
         self.refresh_mcp(cx);
         self.refresh_lsp(cx);
     }

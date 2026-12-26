@@ -75,8 +75,10 @@ pub(crate) struct AgentInfo {
 /// The options for Claude Code in a session request's `_meta`: the tools it
 /// hides (`051` R2) and, without `suggest`, no suggested next message (`059`
 /// R2). Its own messages between sessions go around Coris: it lists no other
-/// session, and a text from one starts nothing (`089` R5). Other agents
-/// ignore them.
+/// session, and a text from one starts nothing (`089` R5). In a restricted
+/// folder it reads the user's settings only, as those of the folder run hooks
+/// and MCP servers before any request reaches Coris (`015` FR-017). Other
+/// agents ignore them.
 fn claude_options(launch: &McpLaunch, suggest: bool) -> serde_json::Value {
     let mut disallowed = launch.disallowed();
     disallowed.push("ListAgents".into());
@@ -86,6 +88,9 @@ fn claude_options(launch: &McpLaunch, suggest: bool) -> serde_json::Value {
     });
     if !suggest {
         options["promptSuggestions"] = false.into();
+    }
+    if launch.restricted {
+        options["settingSources"] = serde_json::json!(["user"]);
     }
     options
 }

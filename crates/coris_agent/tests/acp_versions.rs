@@ -70,6 +70,7 @@ fn play(agent: &str, version: u8, program: &str, args: Vec<String>, dir: &Path) 
         env: std::env::vars_os().collect(),
         cwd: dir.to_path_buf(),
         suggestions: false,
+        restricted: Default::default(),
     });
     let id = SessionId::new();
     process.open(id.clone(), dir.to_path_buf(), None);
@@ -292,6 +293,7 @@ fn ask(version: u8, env: &[(&str, &str)], mcp: McpLaunch, dir: &Path, prompt: &s
         env: std::env::vars_os().collect(),
         cwd: dir.to_path_buf(),
         suggestions: false,
+        restricted: Default::default(),
     });
     let id = SessionId::new();
     process.set_mcp(&id, mcp);

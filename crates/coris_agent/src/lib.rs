@@ -908,6 +908,8 @@ pub struct AgentCaps {
     pub fork: bool,
     /// A session may work in more folders than its own (`085`).
     pub folders: bool,
+    /// An open conversation can be opened again where it was.
+    pub reopen: bool,
     /// `session/close`.
     pub close: bool,
     /// `session/delete`.

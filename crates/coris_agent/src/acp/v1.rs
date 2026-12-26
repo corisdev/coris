@@ -1748,6 +1748,15 @@ mod tests {
             options(&McpLaunch::default(), true).unwrap(),
             serde_json::json!({ "disallowedTools": ["ListAgents"], "settings": refuse })
         );
+        // A restricted folder's own settings are not read (`015` FR-017).
+        let restricted = McpLaunch {
+            restricted: true,
+            ..McpLaunch::default()
+        };
+        assert_eq!(
+            options(&restricted, true).unwrap()["settingSources"],
+            serde_json::json!(["user"])
+        );
     }
 
     /// The first plain-text suggestion, else a withdrawal (`059` contract).

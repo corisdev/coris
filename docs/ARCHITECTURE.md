@@ -748,6 +748,13 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   over the actions allow it with the agent's `AllowOnce`. Anything else, or
   anything uncertain, waits for the user's choice among the agent's own
   options. Answers from the settings are recorded with their reason.
+  A restricted folder's own agent settings are not read (`015` FR-017):
+  `McpLaunch::restricted` gives Claude Code `settingSources: ["user"]` with
+  each session, and `Spawn::restricted` puts the restricted folders into
+  Codex's `CODEX_CONFIG` as untrusted projects. Codex learns them only when it
+  starts, so `AgentSessions::process_for` replaces its process first, or opens
+  nothing while that process is at work. A trust change lets go of the
+  folder's idle sessions; their next message opens them again.
   "Allow always" adds Allow rules to the user's settings, pinned to the
   folder.
 - **Plan review** (`069`). Coris announces the ACP `plan` capability (version 2 has none: plans always come). A plan

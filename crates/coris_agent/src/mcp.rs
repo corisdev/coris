@@ -499,6 +499,10 @@ pub struct McpLaunch {
     pub own: bool,
     /// Its id for this opening of the session, set by the driver.
     pub own_id: Option<String>,
+    /// The session's folder is not trusted: Claude Code leaves out the
+    /// settings the folder brings, with their hooks and MCP servers (`015`
+    /// FR-017).
+    pub restricted: bool,
 }
 
 impl McpLaunch {

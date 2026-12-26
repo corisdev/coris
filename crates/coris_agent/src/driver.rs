@@ -2573,6 +2573,7 @@ impl Driver {
                     prompt: self.info.prompt,
                     fork: self.info.fork,
                     folders: self.info.folders,
+                    reopen: self.info.load_session || self.info.resume_session,
                     close: self.info.close,
                     delete: self.info.delete,
                     steering: self.info.steering,
