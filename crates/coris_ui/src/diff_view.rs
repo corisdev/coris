@@ -377,6 +377,12 @@ impl DiffData {
         })
     }
 
+    /// The row of the header of change `(file, hunk)`.
+    pub(crate) fn header_of(&self, file: usize, hunk: usize, mode: DiffMode) -> Option<usize> {
+        let mut rows = self.rows(mode).iter();
+        rows.position(|r| *r == DisplayRow::HunkHeader { file, hunk })
+    }
+
     /// The start of the line that `row` shows, if it shows one.
     fn place_of(&self, row: &DisplayRow) -> Option<CodePlace> {
         let (file, line, left) = match *row {
@@ -506,6 +512,18 @@ impl DiffTab {
 
     pub(crate) fn list(&self) -> &ListState {
         &self.list
+    }
+
+    /// Puts `row` at the top, also before the rows were ever drawn.
+    pub(crate) fn scroll_to_row(&self, row: usize, mode: DiffMode) {
+        let rows = self.data.rows(mode).len();
+        if self.list.item_count() != rows {
+            self.list.reset(rows);
+        }
+        self.list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        });
     }
 
     /// "<file> (Working Tree)", "<file> (Index)", "Changes", "Staged Changes".
@@ -920,16 +938,8 @@ impl Diffs {
             return;
         };
         tab.current = Some((file, hunk));
-        if let Some(row) = tab
-            .data
-            .unified
-            .iter()
-            .position(|r| *r == DisplayRow::HunkHeader { file, hunk })
-        {
-            tab.list.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: px(0.),
-            });
+        if let Some(row) = tab.data.header_of(file, hunk, DiffMode::Unified) {
+            tab.scroll_to_row(row, DiffMode::Unified);
         }
         cx.notify();
     }
@@ -1291,6 +1301,9 @@ pub(crate) struct RowContext {
     pub(crate) review: Option<Rc<ReviewRows>>,
     /// The owning session's comments, when the diff takes them (`030`).
     pub(crate) comments: Option<Rc<crate::diff_comments::CommentRows>>,
+    /// In a Review tab: the findings each change was made for, by its place
+    /// in the list (`087`).
+    pub(crate) fixes: Rc<std::collections::HashMap<usize, Vec<SharedString>>>,
     /// The character clicked, and what is said about it (`078`).
     place: Option<CodePlace>,
     note: Option<SharedString>,
@@ -1385,6 +1398,7 @@ impl Shell {
 
     pub(crate) fn close_diff(&mut self, id: DiffId, cx: &mut Context<Self>) {
         let was_active = self.center == CenterTab::Diff(id);
+        self.end_walk_in(id, cx);
         self.diffs.update(cx, |diffs, cx| diffs.close(id, cx));
         if was_active {
             self.center = self.live_tab(self.previous, cx);
@@ -1427,6 +1441,10 @@ impl Shell {
         };
         self.diffs
             .update(cx, |diffs, cx| diffs.reload_root(&root, cx));
+        // What is changed decides which findings stand in a diff (`087`).
+        if let Some(session) = self.agents.read(cx).owner_of(&root) {
+            self.follow_findings(&session, std::time::Duration::ZERO, cx);
+        }
     }
 
     /// Stage, Unstage or Discard on a hunk header.
@@ -1498,6 +1516,7 @@ impl Shell {
         });
         let foot =
             foot.map(|(s, drafts, agent)| crate::diff_comments::foot_bar(&s, drafts, &agent, cx));
+        let fixes = Rc::new(self.fixes_of(id, cx));
         let note = self.diff_note(id);
         let peek = self.peek_under_line(id, cx);
         let diffs = self.diffs.read(cx);
@@ -1624,6 +1643,7 @@ impl Shell {
             actions: !ignore_whitespace,
             review,
             comments,
+            fixes,
             place,
             note,
             peek,
@@ -1872,7 +1892,10 @@ fn render_row(c: &RowContext, mode: DiffMode, at: usize, cx: &mut Context<Shell>
                 .test_support()
                 .into_any_element()
         }
-        DisplayRow::HunkHeader { file, hunk } => hunk_header(c, mode, file, hunk, cx),
+        DisplayRow::HunkHeader { file, hunk } => {
+            let row = hunk_header(c, mode, file, hunk, cx);
+            crate::diff_comments::above(c, file, hunk, row, cx)
+        }
         DisplayRow::Gap { file, gap, open } => gap_row(c, mode, file, gap, open, cx),
         DisplayRow::Hidden { file, gap, line } => {
             let l = &c.data.gaps[file][gap].lines[line];

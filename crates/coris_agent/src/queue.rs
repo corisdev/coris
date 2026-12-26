@@ -65,6 +65,12 @@ impl MessageQueue {
         self.rows.is_empty()
     }
 
+    /// The findings its messages ask to fix (`087`).
+    pub fn findings(&self) -> Vec<crate::FindingRef> {
+        let findings = self.rows.iter().flat_map(|r| &r.message.findings);
+        findings.map(|f| f.finding.clone()).collect()
+    }
+
     pub fn paused(&self) -> bool {
         self.paused
     }

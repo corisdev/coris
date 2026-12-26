@@ -28,8 +28,9 @@ context. That costs context, and it is also why "Fix This" needs no long explana
 prose (FR-001), and at medium the last message is not even the JSON but a list in words. A tool of Coris's own over
 MCP: the command would not call it. Asking the maintainers for a `_meta` option: worth doing, not worth waiting for.
 
-An entry `env` of the user's own settings is laid over it, so `"CLAUDE_CODE_REPORT_FINDINGS": "0"` is a way out; that
-`0` turns it off was not tried.
+An entry `env` of the user's own settings is laid over it, so `"CLAUDE_CODE_REPORT_FINDINGS": "0"` is a way out: tried
+with T008 on 2026-12-26 over ACP 2, it gave no list. Such an entry replaces the built-in one (`Registry::new`), so it
+must name the commands as well.
 
 ## R2. How the call looks
 

@@ -46,6 +46,9 @@ impl Spawn {
         if self.agent.id == "claude-code" {
             // Use the `claude` CLI's login, not a key that happens to be set.
             set("ANTHROPIC_API_KEY", "");
+            // `/code-review` then hands its findings over as data, not as
+            // text (`087` R1).
+            set("CLAUDE_CODE_REPORT_FINDINGS", "1");
         }
         for (key, value) in &self.agent.env {
             set(key, value);
@@ -649,15 +652,17 @@ mod tests {
         assert_eq!(stderr_hint(&[]), None);
     }
 
-    #[test]
-    fn the_environment_is_layered() {
-        let spawn = Spawn {
+    fn spawn(id: &str, env: &[(&str, &str)]) -> Spawn {
+        Spawn {
             agent: AgentDefinition {
-                id: "claude-code".into(),
-                name: "Claude Code".into(),
+                id: id.into(),
+                name: id.into(),
                 acp: None,
                 cli: None,
-                env: [("NO_BROWSER".to_owned(), "0".to_owned())].into(),
+                env: env
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
                 install: None,
             },
             command: ResolvedCommand {
@@ -671,8 +676,30 @@ mod tests {
             ],
             cwd: PathBuf::from("/"),
             suggestions: true,
+        }
+    }
+
+    /// `087` R1: only Claude Code is asked for its findings, and the entry's
+    /// `env` can turn it off.
+    #[test]
+    fn claude_code_is_asked_for_its_findings() {
+        let asked = |spawn: Spawn| {
+            let env = spawn.environment();
+            let found = env
+                .into_iter()
+                .find(|(k, _)| k == "CLAUDE_CODE_REPORT_FINDINGS");
+            found.map(|(_, v)| v)
         };
-        let env = spawn.environment();
+        assert_eq!(asked(spawn("claude-code", &[])).unwrap(), "1");
+        assert_eq!(asked(spawn("codex", &[])), None);
+        assert_eq!(asked(spawn("mine", &[])), None);
+        let off = [("CLAUDE_CODE_REPORT_FINDINGS", "0")];
+        assert_eq!(asked(spawn("claude-code", &off)).unwrap(), "0");
+    }
+
+    #[test]
+    fn the_environment_is_layered() {
+        let env = spawn("claude-code", &[("NO_BROWSER", "0")]).environment();
         let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
         assert_eq!(get("PATH").unwrap(), "/bin");
         assert_eq!(get("ANTHROPIC_API_KEY").unwrap(), "");

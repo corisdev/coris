@@ -32,3 +32,56 @@ If the agent is working, the message waits in the queue. Drafts are saved with t
 
 You can comment in the Review diff, and in a Source Control diff when exactly one session works in that
 folder.
+
+## Results of a code review
+
+When Claude Code runs `/code-review`, its findings come as one card in the chat, the most severe first. Press a
+finding to read it, and its place to open the file at that line.
+
+- **Fix This** sends that finding to the agent as a message of yours. To send several, tick them and press
+  **Fix Selected**. If the agent is working, the message waits in the queue.
+- **Dismiss** takes a finding off your list. The agent is not told, and **Undo** brings it back.
+- **Show in Diff** opens the change with the finding beside its line. **Walk Through** goes through all the findings
+  in the diff, one after the other.
+
+After a fix each finding says what Coris saw:
+
+| State | What it means |
+| --- | --- |
+| Changed | The agent edited that file in the turn. **Review** opens the change, where you keep or reject it. |
+| The file changed in this turn | The file is not the same, but Coris did not see who changed it: a shell command, perhaps, or you. |
+| No edit to this file | The agent edited other files only. |
+| Could not fix | The turn ended without an edit, with the agent's last line. |
+
+None of them says that the problem is solved. Run your tests or a second review to know.
+
+When the code changes after the review, a finding moves with its line, or says that the line is gone.
+
+| Key, with the card in focus | Linux | macOS |
+| --- | --- | --- |
+| Next or previous finding | <kbd>↓</kbd> <kbd>↑</kbd> | <kbd>↓</kbd> <kbd>↑</kbd> |
+| Open or close it | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
+| Tick it | <kbd>Space</kbd> | <kbd>Space</kbd> |
+| Fix the ticked ones, or this one | <kbd>Ctrl Enter</kbd> | <kbd>⌘Enter</kbd> |
+| Dismiss it | <kbd>Delete</kbd> | <kbd>⌫</kbd> |
+| Undo the last Dismiss | <kbd>Ctrl Z</kbd> | <kbd>⌘Z</kbd> |
+
+For the card, Coris asks Claude Code to hand its findings over as data. The review then runs in the session itself
+and not in a subagent, so what it reads fills the session's context. To have it as before, as text, set the variable
+`CLAUDE_CODE_REPORT_FINDINGS` to `0`. An entry in your settings takes the place of the one Coris brings, so it needs
+the commands too, and Coris no longer updates the adapter for you:
+
+```json title="~/.config/coris/settings.json"
+{
+  "agents": {
+    "claude-code": {
+      "name": "Claude Code",
+      "acp": { "program": "npx", "args": ["-y", "@agentclientprotocol/claude-agent-acp"] },
+      "cli": { "program": "claude" },
+      "env": { "CLAUDE_CODE_REPORT_FINDINGS": "0" }
+    }
+  }
+}
+```
+
+An agent that answers a review in words, such as Codex, gives an ordinary message.

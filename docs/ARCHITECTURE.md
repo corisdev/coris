@@ -720,6 +720,23 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   transcript; the comments (`PlanComments`) are saved in the session's head,
   because the window's entries are a copy the driver replaces. The window
   draws the card (`plan_card`) and the tab with the comments (`plan_tab`).
+- **Code review results** (`087`). Coris starts Claude Code's adapter with
+  `CLAUDE_CODE_REPORT_FINDINGS=1` (`Spawn::environment`; the entry's own `env`
+  wins), so `/code-review` hands its findings over as the data of a tool call.
+  Only `acp` knows that call; `Conversation` puts one `Entry::CodeReview` in
+  its place. Prose is never read for findings. The driver gives each finding
+  its file, only inside the session's folders, and the lines around it, by
+  which `findings::place` follows it while the code moves. The state of a
+  finding is not stored but worked out (`findings::states`) from what the
+  user dismissed, the queue, the turns that got findings and the review
+  store, so that removing a queued message, rejecting a fix or restoring a
+  checkpoint needs nothing more. A turn that was asked to fix compares the
+  files of its findings before and after (`SessionEvent::FixEnded`): an edit
+  Coris did not record is said as such, and no state says "solved". The
+  dismissals and turns (`Findings`) are saved in the session's head. The
+  window draws the card (`review_card`) and the marks beside the lines and
+  the walk through them (`diff_comments`); where the lines are now is worked
+  out off the UI thread (`agent_sessions::findings`).
 - **Questions and forms** (`040`). Coris announces ACP form and url
   elicitation, so the Claude adapter sends AskUserQuestion as a form. The
   `acp/question.rs` module turns `elicitation/create` into a

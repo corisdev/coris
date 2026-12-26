@@ -10,21 +10,34 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use coris_agent::{Comment, CommentSide, CommentState, OutgoingMessage, SessionId};
+use coris_agent::findings::{Level, State};
+use coris_agent::{
+    Comment, CommentSide, CommentState, Finding, FindingRef, OutgoingMessage, SessionId,
+};
 use coris_git::{DiffLine, FileDiff, LineKind};
 use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div,
 };
 
-use crate::Shell;
-use crate::diff_view::{DiffId, DiffKey, RowContext};
+use crate::agent_sessions::findings::{Walk, can_fix, shows_line};
+use crate::diff_view::{CodePlace, DiffId, DiffKey, RowContext};
+use crate::git_panel::OpenDiff;
 use crate::icons::{Codicon, codicon};
+use crate::review_card::{Look, button, level_color, level_mark};
 use crate::theme::{self, color, size};
 use crate::widgets::chip;
+use crate::{CenterTab, Shell};
+
+/// The focus of the header a walk is at, among those of the cards.
+const WALK: &str = "walk";
+/// The rows left above a line that is brought into view.
+const LINES_BEFORE: usize = 4;
 
 /// The comment being written or edited, under its last line.
 pub(crate) struct CommentField {
@@ -58,6 +71,7 @@ pub(crate) struct CommentRows {
     field: Option<((usize, CommentSide, u32), Entity<TextareaState>)>,
     /// The range being dragged.
     drag: Option<(usize, CommentSide, RangeInclusive<u32>)>,
+    marks: Marks,
     /// Changes when anything drawn changes, so rows are measured again.
     pub(crate) signature: u64,
 }
@@ -183,12 +197,23 @@ pub(crate) fn under(
     let Some(rows) = &c.comments else {
         return row;
     };
-    let places: Vec<(CommentSide, u32)> = lines.iter().filter_map(|l| place(l)).collect();
+    let mut places: Vec<(CommentSide, u32)> = lines.iter().filter_map(|l| place(l)).collect();
+    // Split has an unchanged line in both halves.
+    places.dedup();
     let dragged = rows.drag.as_ref().is_some_and(|(f, side, range)| {
         *f == file && places.iter().any(|(s, n)| s == side && range.contains(n))
     });
     let mut cards: Vec<AnyElement> = Vec::new();
+    let mut folded: Vec<&Mark> = Vec::new();
     for (side, n) in &places {
+        if *side == CommentSide::New {
+            for mark in rows.marks.lines.get(&(file, *n)).into_iter().flatten() {
+                match mark.open {
+                    true => cards.push(finding_card(c.tab, mark, file, cx)),
+                    false => folded.push(mark),
+                }
+            }
+        }
         for comment in rows.cards.get(&(file, *side, *n)).into_iter().flatten() {
             cards.push(card(c.tab, comment, file, cx));
         }
@@ -198,19 +223,37 @@ pub(crate) fn under(
             cards.push(field(input, cx));
         }
     }
-    if cards.is_empty() && !dragged {
+    if cards.is_empty() && folded.is_empty() && !dragged {
         return row;
     }
+    let split = lines.len() > 1;
+    let folded = folded.into_iter().enumerate();
+    let folded: Vec<AnyElement> = folded.map(|(n, m)| folded_mark(m, n, split, cx)).collect();
     div()
+        .w_full()
         .flex()
         .flex_col()
         .child(
             div()
+                .relative()
                 .when(dragged, |d| d.bg(color(theme::PRIMARY_TINT)))
-                .child(row),
+                .child(row)
+                .children(folded),
         )
         .children(cards)
         .into_any_element()
+}
+
+/// The colored edge that tells whose card it is: the user's blue, the
+/// agent's orange.
+fn edge(token: u32) -> impl IntoElement {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(size(theme::REVIEW_EDGE))
+        .bg(color(token))
 }
 
 fn card(tab: DiffId, comment: &Comment, file: usize, cx: &mut Context<Shell>) -> AnyElement {
@@ -218,6 +261,8 @@ fn card(tab: DiffId, comment: &Comment, file: usize, cx: &mut Context<Shell>) ->
     let cid = comment.id;
     div()
         .id(id(format!("comment-{cid}")))
+        .relative()
+        .child(edge(theme::PRIMARY))
         .mx(size(theme::SPACE_14))
         .my(size(theme::SPACE_6))
         .p(size(theme::SPACE_10))
@@ -391,7 +436,565 @@ pub(crate) fn foot_bar(
         .into_any_element()
 }
 
+/// A finding of a code review where its line is in a diff (`087`).
+struct Mark {
+    session: SessionId,
+    at: FindingRef,
+    title: String,
+    level: Option<Level>,
+    /// `None` when it stands above the file's first change.
+    line: Option<u32>,
+    state: State,
+    can_fix: bool,
+    open: bool,
+    agent: String,
+    walk: Option<WalkAt>,
+}
+
+/// The header of the finding a walk is at.
+struct WalkAt {
+    /// "1 of 3"; `None` for one that no longer counts.
+    place: Option<(usize, usize)>,
+    back: bool,
+    on: bool,
+    focus: FocusHandle,
+}
+
+impl std::hash::Hash for Mark {
+    fn hash<H: std::hash::Hasher>(&self, to: &mut H) {
+        (&self.at, self.open, self.state.text()).hash(to);
+        let walk = self.walk.as_ref();
+        walk.map(|w| (w.place, w.back, w.on)).hash(to);
+    }
+}
+
+impl Mark {
+    fn name(&self, part: &str) -> ElementId {
+        id(format!(
+            "mark-{part}-{}-{}",
+            self.at.review, self.at.finding
+        ))
+    }
+}
+
+/// `row`, the header of a change, with the findings of the file as a whole
+/// above it.
+pub(crate) fn above(
+    c: &RowContext,
+    file: usize,
+    hunk: usize,
+    row: AnyElement,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let marks = c
+        .comments
+        .as_ref()
+        .and_then(|r| r.marks.tops.get(&(file, hunk)));
+    let Some(marks) = marks else { return row };
+    let (open, folded): (Vec<&Mark>, Vec<&Mark>) = marks.iter().partition(|m| m.open);
+    let folded = folded.into_iter().enumerate();
+    let folded: Vec<AnyElement> = folded.map(|(n, m)| folded_mark(m, n, false, cx)).collect();
+    let open: Vec<AnyElement> = open
+        .into_iter()
+        .map(|m| finding_card(c.tab, m, file, cx))
+        .collect();
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .children(open)
+        .child(div().relative().child(row).children(folded))
+        .into_any_element()
+}
+
+/// The mark beside a line; a click opens the finding.
+fn folded_mark(mark: &Mark, n: usize, split: bool, cx: &mut Context<Shell>) -> AnyElement {
+    let (session, at) = (mark.session.clone(), mark.at.clone());
+    let title: SharedString = mark.title.clone().into();
+    let level = mark.level.map_or("", Level::word);
+    div()
+        .id(mark.name("folded"))
+        .aria_label(format!("Code review, {level}: {title}"))
+        .absolute()
+        .top(size(theme::SPACE_2))
+        // Beside the numbers of the new side.
+        .when(split, |d| d.left(gpui_kit::relative(0.5)))
+        .ml(size(n as f32 * theme::SPACE_14))
+        .cursor_pointer()
+        .child(level_mark(mark.level, theme::REVIEW_CHEVRON))
+        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.open_mark(&session, &at, true, cx)),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+fn finding_card(tab: DiffId, mark: &Mark, file: usize, cx: &mut Context<Shell>) -> AnyElement {
+    let (fold, at) = (mark.session.clone(), mark.at.clone());
+    let state = mark.state.text();
+    let walk = mark.walk.as_ref();
+    let header = div()
+        .id(mark.name("header"))
+        .when_some(walk, |h, walk| h.track_focus(&walk.focus))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .cursor_pointer()
+        .child(codicon(
+            Codicon::CodeReview,
+            theme::REVIEW_CHEVRON,
+            theme::AGENT,
+        ))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .child("Code review"),
+        )
+        .children(mark.level.map(|level| {
+            div()
+                .text_color(color(level_color(Some(level))))
+                .child(level.word())
+        }))
+        .child(
+            div()
+                .text_color(color(theme::MUTED))
+                .child(mark.agent.clone()),
+        )
+        .children(state.map(|said| {
+            div()
+                .id(mark.name("state"))
+                .aria_label(said.clone())
+                .text_color(color(theme::MUTED))
+                .child(said)
+                .test_support()
+        }))
+        .child(div().flex_1())
+        .children(walk.map(|walk| walk_steps(mark, walk, cx)))
+        .child(codicon(
+            Codicon::ChevronDown,
+            theme::REVIEW_CHEVRON,
+            theme::SUBTLE,
+        ))
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.open_mark(&fold, &at, false, cx)),
+        )
+        .test_support();
+    let ids = || (mark.session.clone(), mark.at.clone());
+    let fix = mark.can_fix.then(|| {
+        let (session, at) = ids();
+        let label = match mark.state {
+            State::Open(_) => "Fix This",
+            _ => "Try again",
+        };
+        button(mark.name("fix"), label, Look::Fix)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.fix_findings(&session, &at.review, &[at.finding], window, cx)
+            }))
+            .test_support()
+    });
+    let comment = mark.line.map(|line| {
+        button(mark.name("comment"), "Comment", Look::Plain)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let side = CommentSide::New;
+                this.comment_field_at(tab, file, side, line..=line, None, "", window, cx)
+            }))
+            .test_support()
+    });
+    let dismiss = mark.state.can_dismiss().then(|| {
+        let (session, at) = ids();
+        button(mark.name("dismiss"), "Dismiss", Look::Plain)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.dismiss_findings(&session, &at.review, &[at.finding], cx)
+            }))
+            .test_support()
+    });
+    div()
+        .id(mark.name("card"))
+        .relative()
+        .child(edge(theme::AGENT))
+        .ml(size(theme::REVIEW_MARK_INSET))
+        .mr(size(theme::SPACE_14))
+        .mt(size(theme::SPACE_4))
+        .mb(size(theme::SPACE_6))
+        .py(size(theme::SPACE_8))
+        .px(size(theme::SPACE_10))
+        .flex()
+        .flex_col()
+        .gap(size(theme::SPACE_6))
+        .rounded(size(theme::RADIUS_BUTTON))
+        .overflow_hidden()
+        .border_1()
+        .border_color(color(theme::BORDER_STRONG))
+        .bg(color(theme::PANEL))
+        .text_size(theme::text(theme::TEXT_SM))
+        .child(header)
+        .child(
+            div()
+                .id(mark.name("title"))
+                .aria_label(mark.title.clone())
+                .text_size(theme::text(theme::TEXT_BASE))
+                .text_color(color(theme::FOREGROUND_BRIGHT))
+                .when(mark.state == State::Dismissed, |d| d.line_through())
+                .child(mark.title.clone())
+                .test_support(),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(size(theme::SPACE_6))
+                .children(fix)
+                .children(comment)
+                .children(dismiss),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// "1 of 3", Previous and Next.
+fn walk_steps(mark: &Mark, walk: &WalkAt, cx: &mut Context<Shell>) -> AnyElement {
+    let step =
+        |name: &str, label: &'static str, can: bool, forward: bool, cx: &mut Context<Shell>| {
+            let session = mark.session.clone();
+            div()
+                .id(mark.name(name))
+                .role(gpui_kit::Role::Button)
+                .aria_label(label)
+                .text_color(color(theme::PRIMARY))
+                .child(label)
+                // Also when it leads nowhere, the header does not get the click.
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if can {
+                        this.step_walk(&session, forward, window, cx);
+                    }
+                }))
+                .map(|b| match can {
+                    true => b.cursor_pointer(),
+                    false => b.opacity(theme::REVIEW_NONE_OPACITY),
+                })
+                .test_support()
+        };
+    let place = walk.place.map(|(n, of)| {
+        let said = format!("{n} of {of}");
+        div()
+            .id(mark.name("walk"))
+            .aria_label(said.clone())
+            .text_color(color(theme::MUTED))
+            .child(said)
+            .test_support()
+    });
+    div()
+        .flex()
+        .gap(size(theme::SPACE_8))
+        .children(place)
+        .child(step("previous", "Previous", walk.back, false, cx))
+        .child(step("next", "Next", walk.on, true, cx))
+        .into_any_element()
+}
+
+/// A finding to show once its diff is read.
+pub(crate) struct Reveal {
+    tab: DiffId,
+    session: SessionId,
+    at: FindingRef,
+    walk: bool,
+}
+
+/// The findings that stand in a diff.
+#[derive(Default)]
+struct Marks {
+    /// By file and line of the new side.
+    lines: HashMap<(usize, u32), Vec<Mark>>,
+    /// Those without a line, by the change they stand above.
+    tops: HashMap<(usize, usize), Vec<Mark>>,
+}
+
 impl Shell {
+    /// The findings of session `session` that stand in tab `tab`.
+    fn finding_marks(&self, tab: DiffId, session: &SessionId, cx: &App) -> Marks {
+        let mut marks = Marks::default();
+        let agents = self.agents.read(cx);
+        let (Some(t), Some(s)) = (self.diffs.read(cx).tab(tab), agents.session(session)) else {
+            return marks;
+        };
+        if s.reviews().next().is_none() {
+            return marks;
+        }
+        let review = matches!(t.key, DiffKey::Review { .. });
+        let root = std::fs::canonicalize(t.key.root()).unwrap_or_else(|_| t.key.root().into());
+        let diffs = &t.data.diffs;
+        // The newest change that shows it, among those not decided on.
+        let in_review = |finding: &Finding, line: Option<u32>| {
+            let mut items = t.review.iter().rev().filter(|i| {
+                i.state == coris_agent::HunkState::Pending
+                    && Some(&i.at.path) == finding.path.as_ref()
+            });
+            match line {
+                Some(line) => items
+                    .find(|i| {
+                        let hunk = &diffs[i.file].hunks[i.hunk];
+                        hunk.lines.iter().any(|l| l.new_no == Some(line))
+                            && shows_line(&diffs[i.file], finding, line)
+                    })
+                    .map(|i| (i.file, i.hunk)),
+                None => {
+                    let file = items.next()?.file;
+                    let first = items.take_while(|i| i.file == file).last();
+                    let of_file = t.review.iter().find(|i| i.file == file);
+                    first.or(of_file).map(|i| (i.file, i.hunk))
+                }
+            }
+        };
+        let in_changes = |finding: &Finding, line: Option<u32>| {
+            let path = finding.path.as_ref()?;
+            let file = diffs.iter().position(|d| root.join(&d.path) == *path)?;
+            let shows = match line {
+                Some(line) => shows_line(&diffs[file], finding, line),
+                None => !diffs[file].hunks.is_empty(),
+            };
+            shows.then_some((file, 0))
+        };
+        for (_, r) in s.reviews() {
+            let states = s.finding_states(r);
+            let walk = s.review_views.walk.as_ref();
+            let walked = walk.filter(|w| w.at.review == r.call).map(|_| s.walk_of(r));
+            for (finding, state) in r.findings.iter().zip(states.iter()) {
+                let at = r.reference(finding);
+                let here = walk.is_some_and(|w| w.at == at);
+                let spot = s.review_views.spot(&at, finding);
+                if (*state == State::Dismissed && !here) || !spot.stands() {
+                    continue;
+                }
+                let line = spot.line(finding);
+                let place = match review {
+                    true => in_review(finding, line),
+                    false if spot.side == Some(t.key.side()) => in_changes(finding, line),
+                    false => None,
+                };
+                let Some((file, hunk)) = place else { continue };
+                let toggled = s.review_views.marks.get(&at).copied();
+                let mark = Mark {
+                    session: session.clone(),
+                    title: finding.title.clone(),
+                    level: finding.level,
+                    line,
+                    can_fix: can_fix(state, &spot.now),
+                    state: state.clone(),
+                    open: toggled.unwrap_or(finding.level == Some(Level::Important)),
+                    agent: s.info.agent_name.clone(),
+                    walk: walked.as_ref().filter(|_| here).map(|walked| WalkAt {
+                        place: walked
+                            .iter()
+                            .position(|id| *id == finding.id)
+                            .map(|n| (n + 1, walked.len())),
+                        back: s.walk_step(false).is_some(),
+                        on: s.walk_step(true).is_some(),
+                        focus: s.review_views.focus(WALK, cx),
+                    }),
+                    at,
+                };
+                match line {
+                    Some(line) => marks.lines.entry((file, line)).or_default().push(mark),
+                    None => marks.tops.entry((file, hunk)).or_default().push(mark),
+                }
+            }
+        }
+        marks
+    }
+
+    /// Opens or folds the mark of a finding.
+    fn open_mark(
+        &mut self,
+        session: &SessionId,
+        at: &FindingRef,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.update(cx, |a, cx| {
+            if let Some(s) = a.session_mut(session) {
+                s.review_views.marks.insert(at.clone(), open);
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    /// "Show in Diff": the Changes diff at the finding's line, or the file
+    /// when no diff has it (`087` US4.4).
+    pub(crate) fn show_finding(
+        &mut self,
+        session: &SessionId,
+        call: &str,
+        finding: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = FindingRef {
+            review: call.to_owned(),
+            finding,
+        };
+        if self.open_finding_diff(session, &at, false, window, cx) {
+            return;
+        }
+        let found = self.finding_at(session, &at, cx);
+        if let Some((finding, spot)) = found
+            && let Some(path) = &finding.path
+        {
+            self.open_finding_file(path, spot.line(&finding), window, cx);
+        }
+    }
+
+    /// False when no Changes diff has the finding.
+    fn open_finding_diff(
+        &mut self,
+        session: &SessionId,
+        at: &FindingRef,
+        walk: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((finding, spot)) = self.finding_at(session, at, cx) else {
+            return false;
+        };
+        let (Some(side), Some(path)) = (spot.side, &finding.path) else {
+            return false;
+        };
+        let agents = self.agents.read(cx);
+        let mut repos = self.git.read(cx).repos.iter().enumerate();
+        let found = repos.find_map(|(repo, b)| {
+            let root = std::fs::canonicalize(&b.root).ok()?;
+            let owned = agents.owner_of(&b.root).as_ref() == Some(session);
+            let rel = path.strip_prefix(&root).ok()?.to_path_buf();
+            owned.then_some((repo, rel))
+        });
+        let Some((repo, rel)) = found else {
+            return false;
+        };
+        self.open_mark(session, at, true, cx);
+        let open = OpenDiff {
+            repo,
+            path: Some(rel),
+            side,
+        };
+        self.open_diff(open, cx);
+        let CenterTab::Diff(tab) = self.center else {
+            return false;
+        };
+        if walk {
+            self.agents.update(cx, |a, _| {
+                if let Some(s) = a.session_mut(session) {
+                    s.review_views.walk = Some(Walk {
+                        at: at.clone(),
+                        tab,
+                    });
+                }
+            });
+        }
+        self.finding_reveal = Some(Reveal {
+            tab,
+            session: session.clone(),
+            at: at.clone(),
+            walk,
+        });
+        self.reveal_finding(window, cx);
+        true
+    }
+
+    /// The finding that waits for its diff: scrolls to it once it is read.
+    pub(crate) fn reveal_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reveal) = &self.finding_reveal else {
+            return;
+        };
+        let diffs = self.diffs.read(cx);
+        let tab = diffs.tab(reveal.tab);
+        if tab.is_some_and(|t| t.busy) {
+            return;
+        }
+        let Some(reveal) = self.finding_reveal.take() else {
+            return;
+        };
+        let Some(tab) = tab else { return };
+        let mode = diffs.mode_of(tab);
+        let found = self.finding_at(&reveal.session, &reveal.at, cx);
+        let line = found.and_then(|(f, spot)| spot.line(&f));
+        let row = match (line, tab.data.diffs.first()) {
+            (Some(line), Some(diff)) => tab.data.row_of(
+                &CodePlace {
+                    turn: None,
+                    path: diff.path.clone(),
+                    old_side: false,
+                    line,
+                    at: 0,
+                    under: gpui_kit::Point::default(),
+                },
+                mode,
+            ),
+            _ => tab.data.header_of(0, 0, mode),
+        };
+        if let Some(row) = row {
+            // Some lines before it give it its place.
+            tab.scroll_to_row(row.saturating_sub(LINES_BEFORE), mode);
+        }
+        let focus = match reveal.walk {
+            true => {
+                let s = self.agents.read(cx).session(&reveal.session);
+                s.map(|s| s.review_views.focus(WALK, cx))
+            }
+            false => Some(tab.focus.clone()),
+        };
+        if let Some(focus) = focus {
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// "Walk Through": the first finding of the card that is in a diff.
+    pub(crate) fn start_walk(
+        &mut self,
+        session: &SessionId,
+        call: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let first = self.agents.read(cx).session(session).and_then(|s| {
+            let (_, review) = s.code_review(call)?;
+            s.walk_of(review).first().copied()
+        });
+        if let Some(finding) = first {
+            let at = FindingRef {
+                review: call.to_owned(),
+                finding,
+            };
+            self.open_finding_diff(session, &at, true, window, cx);
+        }
+    }
+
+    fn step_walk(
+        &mut self,
+        session: &SessionId,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self.agents.read(cx).session(session);
+        if let Some(at) = next.and_then(|s| s.walk_step(forward)) {
+            self.open_finding_diff(session, &at, true, window, cx);
+        }
+    }
+
+    /// The diff a walk is in closes: the walk ends.
+    pub(crate) fn end_walk_in(&mut self, tab: DiffId, cx: &mut Context<Self>) {
+        self.agents.update(cx, |a, cx| {
+            if a.end_walks_in(tab) {
+                cx.notify();
+            }
+        });
+    }
+
     /// The session a diff tab's comments go to: a Review tab's own, or the
     /// one session working in the folder of a Source Control diff (R13).
     pub(crate) fn diff_owner(&self, tab: DiffId, cx: &App) -> Option<SessionId> {
@@ -434,12 +1037,20 @@ impl Shell {
             .as_ref()
             .filter(|d| d.tab == tab)
             .map(|d| (d.file, d.side, d.start.min(d.end)..=d.start.max(d.end)));
+        let marks = self.finding_marks(tab, session, cx);
+        for ((file, line), marks) in &marks.lines {
+            marks.iter().for_each(|m| (file, line, m).hash(&mut hasher));
+        }
+        for ((file, hunk), marks) in &marks.tops {
+            marks.iter().for_each(|m| (file, hunk, m).hash(&mut hasher));
+        }
         field.as_ref().map(|(at, _)| *at).hash(&mut hasher);
         drag.hash(&mut hasher);
         Some(Rc::new(CommentRows {
             cards,
             field,
             drag,
+            marks,
             signature: hasher.finish(),
         }))
     }

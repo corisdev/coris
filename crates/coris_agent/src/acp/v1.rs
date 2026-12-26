@@ -1052,7 +1052,8 @@ pub(super) fn convert_update(update: SessionUpdate) -> Option<AgentUpdate> {
                     .title(t.title)
                     .content(t.content)
                     .locations(t.locations)
-                    .raw_input(t.raw_input),
+                    .raw_input(t.raw_input)
+                    .name(t.name),
                 t.meta.as_ref(),
             );
             // A full tool call carries every field, even empty ones.
@@ -1277,6 +1278,9 @@ fn claude_code_meta(
     (field("toolName"), field("parentToolUseId"))
 }
 
+/// Claude Code's tool that hands over the findings of a review (`087`).
+const FINDINGS_TOOL: &str = "ReportFindings";
+
 pub(super) fn tool_fields(
     id: String,
     f: agent_client_protocol::v1::schema::ToolCallUpdateFields,
@@ -1367,6 +1371,8 @@ pub(super) fn tool_fields(
         diffs,
         subagent,
         parent,
+        findings_call: [f.name.as_deref(), tool_name.as_deref()].contains(&Some(FINDINGS_TOOL)),
+        report: f.raw_input.as_ref().and_then(crate::findings::read),
     }
 }
 
@@ -1465,6 +1471,38 @@ mod tests {
 
     fn convert(json: serde_json::Value) -> Option<AgentUpdate> {
         convert_update(serde_json::from_value(json).unwrap())
+    }
+
+    /// The table of steps of `087`'s contracts/wire.md.
+    #[test]
+    fn a_findings_call_is_known_by_its_tool() {
+        let update = |json: serde_json::Value| {
+            let mut whole = serde_json::json!({ "sessionUpdate": "tool_call_update",
+                "toolCallId": "f", "_meta": { "claudeCode": { "toolName": "ReportFindings" } } });
+            whole
+                .as_object_mut()
+                .unwrap()
+                .extend(json.as_object().unwrap().clone());
+            tool_update(whole)
+        };
+        let begins = tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "f", "name": "ReportFindings",
+            "title": "Report findings: none found", "rawInput": {},
+        }));
+        assert!(begins.findings_call && begins.report.is_none());
+        let grows = update(serde_json::json!({ "rawInput": { "level": "medium" } }));
+        assert!(grows.findings_call && grows.report.is_none());
+        let input = serde_json::json!({ "level": "medium",
+            "findings": [{ "file": "a.py", "summary": "Wrong." }] });
+        let whole = update(serde_json::json!({ "rawInput": input }));
+        assert_eq!(whole.report.unwrap().findings.len(), 1);
+        let ends = update(serde_json::json!({ "status": "completed" }));
+        assert!(ends.findings_call && ends.report.is_none());
+        let other = tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call", "toolCallId": "o", "name": "Other",
+            "title": "Other", "rawInput": input,
+        }));
+        assert!(!other.findings_call);
     }
 
     /// The line of the first location is kept for following (`030` R1).

@@ -12,7 +12,8 @@ All in `coris_agent::findings` unless said otherwise.
 | `level: Option<String>` | Effort, as the agent says it |
 | `findings: Vec<Finding>` | In the card's order |
 | `unreadable: usize` | Entries left out |
-| `ended: Option<ReviewEnd>` | `Stopped { after_ms }` or `Failed { reason }`, when the turn did not end by itself |
+| `ended: Option<ReviewEnd>` | `Stopped { after_ms }` or `Failed { reason }`, when the turn did not end by itself and handed over no list |
+| `turn: u32` | The turn that handed the list over, for `Fixed` below |
 
 `Finding`: `id: u32` (stable in its review), `file: String` as the agent wrote it, `path: Option<PathBuf>` (R6), `line: Option<u32>`,
 `title: String`, `text: String`, `scenario: Option<String>`, `level: Option<Level>`, `outcome: Option<Outcome>`,
@@ -35,41 +36,46 @@ ones.
 |---|---|
 | `dismissed: Vec<FindingRef>` | In the order dismissed, so Undo knows the last |
 | `runs: Vec<FixRun>` | One for each turn that carried findings |
+| `settled: Vec<(FindingRef, State)>` | In a fork, the states from before it: a fork numbers its turns from one and has no recorded changes of the session it came from |
 
-`FindingRef { review: String, finding: u32 }` · `FixRun { turn: u32, findings: Vec<FindingRef>, differs: Option<Vec<PathBuf>>, last: String }`:
-`differs` is `None` until the turn ends; `last` is the agent's last line, or why it ended.
+`FindingRef { review: String, finding: u32 }` · `FixRun { turn: u32, at: u64, findings: Vec<FindingRef>, differs: Option<Vec<PathBuf>>, last: String }`:
+`at` is when the turn began, `differs` is `None` until it ends; `last` is the agent's last line, or why it ended.
 
-Missing in older sessions: empty. A reference whose card is gone is ignored.
+Missing in older sessions: empty. A reference whose card is gone is ignored. So is a run that a restored checkpoint
+cut away, for as long as its `Entry::Restore` stands (`without_cut`).
 
-`OutgoingMessage` gets `findings: Vec<FindingRef>`, left out when empty.
+`OutgoingMessage` gets `findings: Vec<ToFix>`, left out when empty. `ToFix { finding: FindingRef, path: Option<PathBuf> }`:
+the driver compares the file without knowing the card.
 
 Ticks, open rows, "Show more" and the fold of older cards belong to the window and are not saved.
 
-## State of a finding: `state(ref, …) -> State`
+## State of a finding: `states(…) -> Vec<State>`
 
 First rule that holds:
 
 | # | When | State |
 |---|---|---|
 | 1 | Dismissed | Dismissed |
-| 2 | A queued message has it | Queued |
+| 2 | A message that has not gone out has it | Queued |
 | 3 | Its last run is of the turn under way | Fixing |
 | 4 | That turn has recorded changes of its file, one or more not rejected | Changed +n −m (those not rejected) |
 | 5 | The same, all rejected | Open, "its fix was rejected" |
 | 6 | Its file is in `differs` | File changed |
 | 7 | That turn recorded changes of other files | No edit to this file |
 | 8 | It has a run | Could not fix, with `last` |
-| 9 | `Fixed` | As 4 to 7 with the turn of the list; "No edit to this file" if none holds |
-| 10 | `Skipped`, `NoChangeNeeded` | Open, "skipped by the agent", "the agent says no change is needed" |
-| 11 | | Open |
+| 9 | `settled` has it | As it was when the session was forked |
+| 10 | `Fixed` | As 4 to 7 with the turn of the list; "No edit to this file" if none holds |
+| 11 | `Skipped`, `NoChangeNeeded` | Open, "skipped by the agent", "the agent says no change is needed" |
+| 12 | | Open |
 
 A run that never ended because Coris was closed counts as ended without `differs`.
 
 Can be sent and ticked: Open, No edit to this file, Could not fix, File changed. Can be dismissed: all but Queued and Fixing.
 
-## Place now: `place(&Finding, now: Option<&str>) -> Place`
+## Place now: `place(&Finding, now: Option<&str>) -> Now`
 
-`Same`, `Moved { line }`, `LineGone`, `Unclear`, `FileGone`, `NoLine` (R5). Not saved.
+`Same`, `Moved { line }`, `LineGone`, `Unclear`, `FileGone`, `NoLine` (R5), with whether the file differs since the review.
+Not saved.
 
 ## The card's counts
 

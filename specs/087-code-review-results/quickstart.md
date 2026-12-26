@@ -53,4 +53,4 @@ card each. Run it when the adapter's version changes.
 2. Fix This, then Review, Reject, Undo.
 3. Add lines above a finding in the editor and save; delete the lines of another; delete a file.
 4. Codex `/review`: an ordinary message.
-5. Compare `shot … chat` with cards 1 to 12, light and dark, chat at 340 px.
+5. Compare `shot … findings` and `findings=<state>` (`shot.rs`) with cards 1 to 12, also `@Just Black`; `findings=narrow` is the chat at 340 px.

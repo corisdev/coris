@@ -1087,3 +1087,22 @@ fn permissions_and_forms_are_answered() {
     );
     assert_eq!(answer(2)["action"], "decline");
 }
+
+/// `087`: only the first message names the tool; the list comes later.
+#[test]
+fn a_findings_call_is_named_once() {
+    let mut s = Session::default();
+    let mut send = |rest: Value| {
+        let mut update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "f" });
+        let rest = rest.as_object().unwrap().clone();
+        update.as_object_mut().unwrap().extend(rest);
+        call(feed(&mut s, update))
+    };
+    let begins = send(json!({ "name": "ReportFindings", "rawInput": {} }));
+    assert!(begins.findings_call && begins.report.is_none());
+    let input = json!({ "level": "low", "findings": [] });
+    let whole = send(json!({ "rawInput": input }));
+    assert!(!whole.findings_call);
+    assert_eq!(whole.report.unwrap().level.as_deref(), Some("low"));
+    assert!(send(json!({ "status": "completed" })).report.is_none());
+}

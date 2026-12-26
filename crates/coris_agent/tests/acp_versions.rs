@@ -270,3 +270,109 @@ fn record() {
         assert!(cleaned.success());
     }
 }
+
+/// One prompt to a real Claude Code, allowing once whatever is asked.
+fn ask(version: u8, env: &[(&str, &str)], dir: &Path, prompt: &str) -> Vec<Entry> {
+    let mut agent = definition("claude-code", version);
+    let env = env.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+    agent.env.extend(env);
+    let program = std::env::var("CORIS_RECORD_ADAPTER").expect("CORIS_RECORD_ADAPTER: its program");
+    let (process, mut events) = AgentProcess::start(Spawn {
+        agent,
+        command: ResolvedCommand {
+            program: program.into(),
+            args: Vec::new(),
+            via: Via::Path,
+        },
+        env: std::env::vars_os().collect(),
+        cwd: dir.to_path_buf(),
+        suggestions: false,
+    });
+    let id = SessionId::new();
+    process.open(id.clone(), dir.to_path_buf(), None);
+    let mut mirror = Conversation::default();
+    let mut sent = false;
+    let deadline = Instant::now() + Duration::from_secs(400);
+    loop {
+        let Ok(event) = events.try_recv() else {
+            assert!(Instant::now() < deadline, "no end; {:#?}", mirror.entries());
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        let AgentEvent::Session { event, .. } = event else {
+            assert!(!format!("{event:?}").contains("Crashed"), "{event:?}");
+            continue;
+        };
+        match event {
+            SessionEvent::State(SessionState::Idle) if !sent => {
+                sent = true;
+                process.prompt(&id, prompt.into());
+            }
+            SessionEvent::Conversation(changes) => {
+                for (change, entry) in changes {
+                    if let Some(p) = entry.pending_request()
+                        && let Some(allow) = p
+                            .options
+                            .iter()
+                            .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+                    {
+                        process.decide(&id, p.id, Some(allow.id.clone()));
+                    }
+                    mirror.mirror(change, entry);
+                }
+            }
+            SessionEvent::TurnEnded(_) => break,
+            _ => {}
+        }
+    }
+    process.shutdown();
+    mirror.entries().to_vec()
+}
+
+/// `087` R1: Claude Code hands the findings of a review over as data, and
+/// the entry's `env` turns that off. Run it when the adapter's version
+/// changes, with `CORIS_RECORD_ADAPTER` as above.
+#[test]
+#[ignore = "uses the plan of whoever runs it"]
+fn code_review_hands_its_findings_over() {
+    let off = [("CLAUDE_CODE_REPORT_FINDINGS", "0")];
+    let review = |version: u8, env: &[(&str, &str)], want: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir.path())
+                .status();
+            assert!(status.unwrap().success());
+        };
+        let file = dir.path().join("orders.py");
+        git(&["init", "-q"]);
+        let good = "def total(prices):\n    result = 0\n    for p in prices:\n        \
+                    result += p\n    return result\n";
+        std::fs::write(&file, good).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "total"]);
+        std::fs::write(&file, good.replace("+= p", "= p")).unwrap();
+        let entries = ask(version, env, dir.path(), "/code-review low");
+        let reviews: Vec<_> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::CodeReview(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reviews.len(), want, "version {version}: {entries:#?}");
+        for review in reviews {
+            println!("version {version}: {review:#?}");
+            let finding = &review.findings[0];
+            assert!(finding.path.is_some() && finding.anchor.is_some());
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| review(1, &[], 1));
+        s.spawn(|| review(2, &[], 1));
+        s.spawn(|| review(2, &off, 0));
+    });
+}

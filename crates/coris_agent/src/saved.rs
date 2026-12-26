@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::review::FileChange;
 use crate::{
-    AgentError, BackgroundTask, Comments, Conversation, Entry, PlanComments, ReviewStore, RunMode,
-    SessionInfo, SessionState, TaskId, TaskList,
+    AgentError, BackgroundTask, Comments, Conversation, Entry, Findings, PlanComments, ReviewStore,
+    RunMode, SessionInfo, SessionState, TaskId, TaskList,
 };
 
 /// The newest version of a session in one text. Version 1 still loads.
@@ -49,6 +49,9 @@ pub struct SavedSession {
     /// Comments on the agent's plans (`069`); the caller sets them.
     #[serde(default)]
     pub plan_comments: PlanComments,
+    /// The user's part of the code reviews (`087`); the caller sets it.
+    #[serde(default, skip_serializing_if = "Findings::is_empty")]
+    pub findings: Findings,
     /// The background tasks (`073`), for [`TaskList::from_saved`].
     #[serde(default)]
     pub tasks: Vec<BackgroundTask>,
@@ -72,6 +75,7 @@ impl SavedSession {
             review: review.clone(),
             comments: Comments::default(),
             plan_comments: PlanComments::default(),
+            findings: Findings::default(),
             tasks: Vec::new(),
         }
     }
@@ -139,6 +143,7 @@ impl SavedSession {
             review,
             comments: head.comments,
             plan_comments: head.plan_comments,
+            findings: head.findings,
             tasks,
         };
         saved.info.queue.restored();
@@ -204,6 +209,8 @@ struct Head {
     comments: Comments,
     #[serde(default)]
     plan_comments: PlanComments,
+    #[serde(default, skip_serializing_if = "Findings::is_empty")]
+    findings: Findings,
     /// How many entries there are: rows `0..entries`.
     entries: usize,
     /// The review's turns, in order, also one with no file left.
@@ -231,6 +238,7 @@ pub struct SessionSave {
     info: SessionInfo,
     comments: Comments,
     plan_comments: PlanComments,
+    findings: Findings,
     turns: Vec<u32>,
     len: usize,
     parts: Parts,
@@ -247,6 +255,7 @@ impl SessionSave {
             info: self.info,
             comments: self.comments,
             plan_comments: self.plan_comments,
+            findings: self.findings,
             entries: self.len,
             turns: self.turns,
         };
@@ -350,7 +359,7 @@ impl SaveState {
         info: &SessionInfo,
         conversation: &mut Conversation,
         review: &mut ReviewStore,
-        (comments, plan_comments): (&Comments, &PlanComments),
+        (comments, plan_comments, findings): (&Comments, &PlanComments, &Findings),
         tasks: &mut TaskList,
         budget: Duration,
     ) -> Collected {
@@ -398,6 +407,7 @@ impl SaveState {
             info: saved_info(info),
             comments: comments.clone(),
             plan_comments: plan_comments.clone(),
+            findings: findings.clone(),
             turns: review.turns(),
             len,
             parts,
@@ -580,6 +590,7 @@ pub(crate) mod tests {
             review: Default::default(),
             comments: Default::default(),
             plan_comments: Default::default(),
+            findings: Default::default(),
             tasks: Vec::new(),
         };
         let back = SavedSession::from_json(&saved.to_json()).unwrap();
@@ -893,6 +904,44 @@ pub(crate) mod tests {
         assert_eq!(old.plan_comments, PlanComments::default());
     }
 
+    /// `087` FR-009: the card, and what the user did with it.
+    #[test]
+    fn a_code_review_comes_back_with_its_states() {
+        let list = serde_json::json!({ "findings": [
+            { "file": "a.rs", "summary": "One.", "line": 3 },
+            { "file": "b.rs", "summary": "Two." },
+        ] });
+        let report = crate::findings::read(&list).unwrap();
+        let review = crate::CodeReview::new("r".into(), 7, Some("/code-review".into()), report);
+        let refs: Vec<_> = review
+            .findings
+            .iter()
+            .map(|f| review.reference(f))
+            .collect();
+        let card = Entry::CodeReview(Box::new(review));
+        let mut live = Live::new();
+        live.push(card.clone());
+        live.findings.dismiss(&refs[..1]);
+        live.findings.begin(4, 40, refs[1..].to_vec());
+        live.findings.end(4, vec!["/w/b.rs".into()], "Done.".into());
+        live.save();
+        let parts = live.load();
+        assert_eq!(parts.entries, [card]);
+        assert_eq!(parts.findings, live.findings);
+        let back = SavedSession::from_json(&parts.to_json()).unwrap();
+        assert_eq!(
+            (back.entries, back.findings),
+            (parts.entries, parts.findings)
+        );
+
+        let mut old = live.stored.clone().unwrap();
+        let mut head: serde_json::Value = serde_json::from_str(&old.head).unwrap();
+        head.as_object_mut().unwrap().remove("findings").unwrap();
+        old.head = head.to_string();
+        let (old, _) = SavedSession::from_rows(old).unwrap();
+        assert!(old.findings.is_empty());
+    }
+
     // Sessions in parts (`070`).
 
     /// A live session and what is stored of it.
@@ -903,6 +952,7 @@ pub(crate) mod tests {
         review: ReviewStore,
         comments: Comments,
         plan_comments: PlanComments,
+        findings: Findings,
         tasks: TaskList,
         state: SaveState,
         stored: Option<SavedRows>,
@@ -921,7 +971,7 @@ pub(crate) mod tests {
                 self.info.as_ref().unwrap(),
                 &mut self.conversation,
                 &mut self.review,
-                (&self.comments, &self.plan_comments),
+                (&self.comments, &self.plan_comments, &self.findings),
                 &mut self.tasks,
                 budget,
             )
@@ -984,6 +1034,7 @@ pub(crate) mod tests {
                 review: self.review.clone(),
                 comments: self.comments.clone(),
                 plan_comments: self.plan_comments.clone(),
+                findings: self.findings.clone(),
                 tasks: self.tasks.clone(),
                 ..Live::default()
             };

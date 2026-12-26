@@ -147,6 +147,9 @@ pub struct OutgoingMessage {
     /// text to an agent that did not have the conversation (`064` R8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<SessionContext>,
+    /// The findings of a code review it asks to fix (`087`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<crate::findings::ToFix>,
 }
 
 /// A summary of another session, sent as context.
@@ -595,6 +598,7 @@ pub fn freeze(draft: &Draft) -> OutgoingMessage {
             .collect(),
         resolved: Vec::new(),
         context: None,
+        findings: Vec::new(),
     }
 }
 

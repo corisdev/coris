@@ -20,6 +20,7 @@ pub mod compose;
 mod conversation;
 pub mod drafts;
 mod driver;
+pub mod findings;
 pub mod folders;
 pub mod follow;
 pub mod lists;
@@ -65,6 +66,7 @@ pub use conversation::{
     ToolStatus, TurnRecord, Update,
 };
 pub use driver::{AgentEvent, AgentProcess, HiddenError, ProcessEvent, SessionEvent};
+pub use findings::{CodeReview, Finding, FindingRef, Findings};
 pub use folders::FolderChange;
 pub use follow::{FOLLOW_STEP, Follow, FollowTarget};
 pub use plan::{PlanComments, PlanReview, PlanState};

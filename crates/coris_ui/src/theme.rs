@@ -704,6 +704,24 @@ pub const AGENTS_POPOVER_BAR_WIDTH: f32 = 352.;
 pub const AGENTS_POPOVER_BUTTON: f32 = 24.;
 pub const AGENTS_ICON: f32 = 13.;
 pub const AGENTS_ICON_CLOSE: f32 = 14.;
+/// The card of a code review (`087`, `CodeReview.dc.html`).
+pub const REVIEW_CHECKBOX: f32 = 15.;
+pub const REVIEW_TICK: f32 = 12.;
+pub const REVIEW_CHEVRON: f32 = 13.;
+pub const REVIEW_BUTTON_HEIGHT: f32 = 24.;
+/// An open finding's text, from the row's edge.
+pub const REVIEW_BODY_INSET: f32 = 37.;
+pub const REVIEW_NONE_OPACITY: f32 = 0.45;
+/// Under this width the buttons stand below each other.
+pub const REVIEW_NARROW: f32 = 360.;
+/// The most characters of a place before it loses its start.
+pub const REVIEW_PLACE_CHARS: usize = 56;
+/// The edge of a finding and of a comment in a diff, and where they start.
+pub const REVIEW_EDGE: f32 = 2.;
+pub const REVIEW_MARK_INSET: f32 = 50.;
+/// "For: <finding>" under the header of a change.
+pub const REVIEW_FOR_HEIGHT: Dense = Dense(26., 22.);
+
 /// The plan's checkboxes.
 pub const PLAN_CHECKBOX: f32 = 13.;
 pub const PLAN_CHECKBOX_BORDER: f32 = 1.5;

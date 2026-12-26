@@ -82,6 +82,9 @@ mod references;
 mod rename_symbol;
 mod replacing;
 mod results_tab;
+mod review_card;
+#[cfg(test)]
+mod review_card_tests;
 mod review_diff;
 mod right_sidebar;
 mod sample;
@@ -260,6 +263,7 @@ pub fn run(launch: Launch) {
         editing::init(cx);
         agent_sessions::init(cx);
         composer::init(cx);
+        review_card::init(cx);
         searching::init(cx);
         terminal_find::init(cx);
         split::init(cx);
@@ -614,6 +618,8 @@ pub struct Shell {
     /// The line comment being written, and the drag over line numbers
     /// (`030` US2).
     comment_field: Option<diff_comments::CommentField>,
+    /// A finding of a code review that waits for its diff (`087`).
+    finding_reveal: Option<diff_comments::Reveal>,
     comment_drag: Option<diff_comments::CommentDrag>,
     /// The session following moves the editor for, and its tab (`030`).
     follow_doc: Option<(coris_agent::SessionId, editor::DocId)>,
@@ -841,6 +847,7 @@ impl Shell {
         cx.observe_in(&diffs, window, |this, _, window, cx| {
             commanding::tabs_changed(this, cx);
             this.peeks_follow_diffs(window, cx);
+            this.reveal_finding(window, cx);
             cx.notify()
         })
         .detach();
@@ -882,6 +889,7 @@ impl Shell {
                 EditorsEvent::Edited { id, user } => {
                     this.refresh_agent_lines(Some(*id), cx);
                     this.lsp_edited(*id, cx);
+                    this.findings_edited(*id, cx);
                     this.peeks_follow(window, cx);
                     this.blame_edited(*id, cx);
                     this.line_changes_edited(*id, cx);
@@ -893,6 +901,7 @@ impl Shell {
                 EditorsEvent::Saved(id) => {
                     this.lsp_saved(*id, cx);
                     this.tests_saved(*id, cx);
+                    this.findings_edited(*id, cx);
                 }
                 EditorsEvent::UserSaved { path, text } => {
                     this.timeline_saved(path, text.clone(), cx)
@@ -980,6 +989,7 @@ impl Shell {
             tab_menu: None,
             editor_menu: None,
             comment_field: None,
+            finding_reveal: None,
             comment_drag: None,
             follow_doc: None,
             follow_timer: false,
@@ -1302,6 +1312,11 @@ impl Shell {
             self.timeline_dir_changed(dir, cx);
             self.lsp_dir_changed(dir, cx);
             self.peeks_dir_changed(dir, window, cx);
+            self.findings_touched(
+                |path| path.parent() == Some(dir),
+                agent_sessions::findings::EDIT_REST,
+                cx,
+            );
         }
         if let FsEvent::Error(_) = &event {
             self.git
@@ -2033,6 +2048,7 @@ pub(crate) mod tests {
             editing::init(cx);
             agent_sessions::init(cx);
             composer::init(cx);
+            review_card::init(cx);
             searching::init(cx);
             terminal_find::init(cx);
             split::init(cx);

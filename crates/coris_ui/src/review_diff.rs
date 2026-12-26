@@ -3,17 +3,20 @@
 //! keys. The decisions are the review store's (`coris_agent::ReviewStore`);
 //! this module draws them and forwards the user's choices.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use coris_agent::{ChangeRef, HunkState, SessionId};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div,
 };
 
 use crate::diff_view::{DiffId, DiffKey, ReviewItem, RowContext, row_base};
+use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
 use crate::widgets::chip;
 use crate::{CenterTab, Shell};
@@ -127,7 +130,7 @@ pub(crate) fn change_header(
         HunkState::Kept => Some("Kept"),
         HunkState::Rejected => Some("Rejected"),
     };
-    row_base(&c.mono)
+    let header = row_base(&c.mono)
         .id(id(format!("review-change-{ix}")))
         .pl(size(theme::DIFF_HUNK_INSET))
         .pr(size(theme::SPACE_6))
@@ -170,6 +173,42 @@ pub(crate) fn change_header(
             this.diffs
                 .update(cx, |d, cx| d.focus_change(tab, file, hunk, cx))
         }))
+        .test_support()
+        .into_any_element();
+    match c.fixes.get(&ix) {
+        Some(titles) => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(made_for(ix, titles))
+            .into_any_element(),
+        None => header,
+    }
+}
+
+/// "For: <finding>": what the agent was asked to fix with this change
+/// (`087`).
+fn made_for(ix: usize, titles: &[SharedString]) -> AnyElement {
+    let said: SharedString = match titles {
+        [one] => format!("For: {one}").into(),
+        all => format!("For {} findings", all.len()).into(),
+    };
+    let all: SharedString = titles.join("\n").into();
+    div()
+        .id(id(format!("review-for-{ix}")))
+        .aria_label(said.clone())
+        .h(theme::height(theme::REVIEW_FOR_HEIGHT))
+        .px(size(theme::SPACE_14))
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_6))
+        .text_size(theme::text(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .bg(color(theme::PANEL))
+        .child(codicon(Codicon::CodeReview, theme::REVIEW_CHEVRON, theme::AGENT).flex_shrink_0())
+        .child(div().min_w_0().truncate().child(said))
+        .tooltip(move |window, cx| Tooltip::new(all.clone()).build(window, cx))
         .test_support()
         .into_any_element()
 }
@@ -252,6 +291,66 @@ impl Shell {
         self.diffs.update(cx, |d, cx| {
             d.set_review(tab, diffs, items, revision, title, cx)
         });
+    }
+
+    /// The findings the turns were asked to fix, by the changes they made to
+    /// the findings' files (`087` US3.4).
+    pub(crate) fn fixes_of(&self, tab: DiffId, cx: &App) -> HashMap<usize, Vec<SharedString>> {
+        let mut fixes = HashMap::new();
+        let Some(t) = self.diffs.read(cx).tab(tab) else {
+            return fixes;
+        };
+        let DiffKey::Review { session, .. } = &t.key else {
+            return fixes;
+        };
+        let Some(s) = self.agents.read(cx).session(session) else {
+            return fixes;
+        };
+        for (ix, item) in t.review.iter().enumerate() {
+            let asked = s.findings.fixed_in(item.at.turn).iter();
+            let titles: Vec<SharedString> = asked
+                .filter_map(|r| Some(s.finding(r)?.1))
+                .filter(|f| f.path.as_ref() == Some(&item.at.path))
+                .map(|f| f.title.clone().into())
+                .collect();
+            if !titles.is_empty() {
+                fixes.insert(ix, titles);
+            }
+        }
+        fixes
+    }
+
+    /// Review on a finding that `turn` was asked to fix: the first change of
+    /// that turn in its file, else in any (`087` US3.4).
+    pub(crate) fn review_fix(
+        &mut self,
+        session: &SessionId,
+        call: &str,
+        finding: u32,
+        turn: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = coris_agent::FindingRef {
+            review: call.to_owned(),
+            finding,
+        };
+        let path = self.finding_at(session, &at, cx).and_then(|(f, _)| f.path);
+        self.open_review(session, window, cx);
+        let CenterTab::Diff(id) = self.center else {
+            return;
+        };
+        let change = self.diffs.read(cx).tab(id).and_then(|t| {
+            let of_turn = || t.review.iter().filter(|i| i.at.turn == turn);
+            of_turn()
+                .find(|i| Some(&i.at.path) == path.as_ref())
+                .or_else(|| of_turn().next())
+                .map(|i| (i.file, i.hunk))
+        });
+        if let Some((file, hunk)) = change {
+            self.diffs
+                .update(cx, |d, cx| d.focus_change(id, file, hunk, cx));
+        }
     }
 
     fn review_target(&self, tab: DiffId, ix: usize, cx: &App) -> Option<(SessionId, ChangeRef)> {

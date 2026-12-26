@@ -758,6 +758,8 @@ struct Item {
     plan: Option<crate::plan_card::CardState>,
     /// The other ways to approve the plan are listed.
     plan_menu: bool,
+    /// For a code review: what its card shows (`087`).
+    review: Option<crate::review_card::CardState>,
 }
 
 /// The buttons a user message's toolbar shows besides Copy (`064`).
@@ -1033,6 +1035,23 @@ fn chat_view(
             .test_support()
             .into_any_element();
     };
+    let shown_row = agents
+        .read(cx)
+        .session(&info.id)
+        .and_then(|s| s.review_views.shown_row);
+    // Saved findings are followed when their session first shows (`087`).
+    if agents
+        .read(cx)
+        .session(&info.id)
+        .is_some_and(|s| s.review_views.wants_places() && s.reviews().next().is_some())
+    {
+        let (shell, shown) = (cx.entity().downgrade(), info.id.clone());
+        cx.defer(move |cx| {
+            shell
+                .update(cx, |this, cx| this.follow_findings_once(&shown, cx))
+                .ok();
+        });
+    }
     let mono = Fonts::mono(cx);
     let mut chips = div()
         .flex()
@@ -1190,7 +1209,7 @@ fn chat_view(
         Vec::new()
     };
     let footer_shell = shell.clone();
-    let body = list(list_state.clone(), move |ix, _, cx| {
+    let body = list(list_state.clone(), move |ix, window, cx| {
         // The row after the entries is the status line, right under them.
         let footer = weak_agents.upgrade().and_then(|agents| {
             let s = agents.read(cx).session(&sid)?;
@@ -1262,7 +1281,7 @@ fn chat_view(
                 Some(Entry::Permission(p)) => of_subagent(&p.tool_call),
                 _ => false,
             };
-            if hidden(ix) {
+            if hidden(ix) || crate::review_card::says_stopped(entries, ix) {
                 return None;
             }
             // A command in the background has its own card, out of the groups
@@ -1433,6 +1452,7 @@ fn chat_view(
             Some(Item {
                 plan: crate::plan_card::CardState::of(s, ix, font),
                 plan_menu: asked.is_some() && s.plans.menu == asked,
+                review: crate::review_card::CardState::of(s, ix, window, cx),
                 actions,
                 task,
                 editing: s.editing.as_ref().filter(|e| e.ix == ix).cloned(),
@@ -1770,7 +1790,7 @@ fn chat_view(
         .when(!info.read_only, |d| {
             d.children(worktree_notes(&agents, &info, cx))
                 .children(composer::attachments(&info, &attached, cx))
-                .children(composer::queue(&info, &composer, cx))
+                .children(composer::queue(&info, shown_row, &composer, cx))
                 .children(composer::reopen_notice(&info))
                 .children(composer::context_notice(&info, cx))
                 .children(servers_notice(&agents, &info.id, cx))
@@ -2995,6 +3015,20 @@ fn entry_element(
                 item.plan_menu,
             )
         }
+        Entry::CodeReview(review) => match &item.review {
+            Some(state) => {
+                let place = crate::plan_card::Place {
+                    ix,
+                    shell,
+                    sid,
+                    mono,
+                    font,
+                    line_height,
+                };
+                crate::review_card::card(&place, &review, state)
+            }
+            None => div().into_any_element(),
+        },
         Entry::Question(request) => crate::question_card::question_element(
             ix,
             &request,

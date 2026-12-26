@@ -51,8 +51,42 @@ pub fn entry_markdown(entry: &Entry) -> Option<String> {
         }
         Entry::Agent { text, .. } => Some(text.clone()),
         Entry::PlanReview(plan) => Some(plan.text.clone()),
+        Entry::CodeReview(review) => Some(review_markdown(review)),
         _ => None,
     }
+}
+
+/// A code review as Markdown (`087`): every finding with its text, without
+/// what became of it.
+fn review_markdown(review: &crate::CodeReview) -> String {
+    let title = match review.asked() {
+        Some(asked) => format!("## Code review {asked}"),
+        None => "## Code review".to_owned(),
+    };
+    let mut blocks = vec![title];
+    match &review.ended {
+        Some(crate::findings::ReviewEnd::Stopped { .. }) => blocks.push("_Stopped_".into()),
+        Some(crate::findings::ReviewEnd::Failed { reason }) => {
+            blocks.push(format!("_Did not finish: {reason}_"));
+        }
+        None if review.findings.is_empty() => blocks.push("No findings.".into()),
+        None => {}
+    }
+    for finding in &review.findings {
+        let line = finding.line.map(|l| format!(":{l}")).unwrap_or_default();
+        let level = finding.level.map(|l| format!("{} · ", l.word()));
+        blocks.push(format!(
+            "### {}\n\n{}{}{line}\n\n{}",
+            finding.title,
+            level.unwrap_or_default(),
+            finding.file,
+            finding.text
+        ));
+        if let Some(scenario) = &finding.scenario {
+            blocks.push(format!("When it goes wrong: {scenario}"));
+        }
+    }
+    blocks.join("\n\n")
 }
 
 /// What another session says for a mention (R7): its title, the latest
@@ -504,6 +538,7 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
                 }
                 block
             }
+            Entry::CodeReview(review) => review_markdown(review),
             Entry::Question(request) => {
                 let lines = request.folded_lines();
                 if lines.is_empty() {
@@ -784,6 +819,7 @@ mod tests {
             entries,
             review: Default::default(),
             plan_comments: Default::default(),
+            findings: Default::default(),
             comments: Default::default(),
             tasks: Vec::new(),
         }

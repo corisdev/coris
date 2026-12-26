@@ -37,6 +37,7 @@ mod account;
 mod account_tests;
 mod checkpoints;
 mod drafts;
+pub(crate) mod findings;
 mod folders;
 mod options;
 #[cfg(test)]
@@ -65,6 +66,8 @@ pub enum AgentSessionsEvent {
         path: PathBuf,
         text: String,
     },
+    /// A code review came, or one changed (`087`): its places are followed.
+    Reviewed(SessionId),
     /// A file an agent changed: a clean open tab reloads.
     FileChanged(PathBuf),
     /// A permission request arrived for a session no pane shows (US3.6).
@@ -230,6 +233,11 @@ pub struct SessionView {
     pub plan_comments: coris_agent::PlanComments,
     /// What the cards of its plans show.
     pub plans: crate::plan_card::PlanViews,
+    /// What the user did with the findings of its code reviews (`087`), saved
+    /// with the session.
+    pub findings: coris_agent::Findings,
+    /// What the cards of its code reviews show.
+    pub review_views: findings::ReviewViews,
     /// Following the agent in the editor while a turn runs (`030` User
     /// Story 1); the on/off flag is `info.follow`.
     pub follow: coris_agent::Follow,
@@ -346,6 +354,7 @@ impl SessionView {
             .iter()
             .filter_map(|e| match e {
                 Entry::TurnSummary { turn } => Some(*turn),
+                Entry::CodeReview(review) => Some(review.turn),
                 _ => None,
             })
             .max()
@@ -358,6 +367,8 @@ impl SessionView {
             comments: coris_agent::Comments::default(),
             plan_comments: coris_agent::PlanComments::default(),
             plans: crate::plan_card::PlanViews::default(),
+            findings: coris_agent::Findings::default(),
+            review_views: findings::ReviewViews::default(),
             follow: coris_agent::Follow::default(),
             base,
             turn,
@@ -422,6 +433,8 @@ impl SessionView {
         self.copied = None;
         self.plan_comments = coris_agent::PlanComments::default();
         self.plans = crate::plan_card::PlanViews::default();
+        self.findings = coris_agent::Findings::default();
+        self.review_views = findings::ReviewViews::default();
         self.attachments.clear();
         self.selection_menu = None;
         self.running_since = None;
@@ -1889,7 +1902,32 @@ impl AgentSessions {
                 }
                 let always = session.allowed_always(&changes);
                 let question = SessionView::asks_question(&changes);
+                let reviewed = changes
+                    .iter()
+                    .any(|(_, e)| matches!(e, Entry::CodeReview(_)));
+                let steered: Vec<coris_agent::FindingRef> = changes
+                    .iter()
+                    .filter_map(|(change, e)| match (change, e) {
+                        (
+                            Change::Appended(_),
+                            Entry::User {
+                                message,
+                                steered: true,
+                                ..
+                            },
+                        ) => Some(message.findings.iter().map(|f| f.finding.clone())),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                if !steered.is_empty() {
+                    session.steer_fix(steered);
+                }
                 let asked = session.mirror(changes);
+                if reviewed {
+                    session.reviews_changed();
+                    cx.emit(AgentSessionsEvent::Reviewed(id.clone()));
+                }
                 if question {
                     cx.emit(AgentSessionsEvent::QuestionAsked(id.clone()));
                 }
@@ -1923,6 +1961,7 @@ impl AgentSessions {
                 }
             }
             SessionEvent::SendFailed { .. } => {
+                session.unsent_fix();
                 if let Some(row) = session.sending_row() {
                     session.info.queue.send_failed(row);
                     self.dirty.insert(id.clone());
@@ -2046,7 +2085,18 @@ impl AgentSessions {
             SessionEvent::McpNotice(notice) => session.mcp.notices.push(notice),
             // Changes stay undecided across turns until the user decides
             // (`030`, replacing `027` US3a.7).
-            SessionEvent::TurnStarted(turn) => session.turn = turn,
+            SessionEvent::TurnStarted(turn) => {
+                session.turn = turn;
+                session.begin_fix(turn);
+            }
+            SessionEvent::FixEnded {
+                turn,
+                differs,
+                last,
+            } => {
+                session.end_fix(turn, differs, last);
+                self.dirty.insert(id.clone());
+            }
             SessionEvent::Ended { reason } => {
                 let next = match reason {
                     Some(reason) => SessionState::Failed { reason },
@@ -3219,11 +3269,13 @@ impl AgentSessions {
         let session = self.session(id)?;
         let saved = SavedSession::from_live(&session.info, &session.conversation, &session.review);
         let plan_comments = session.plan_comments.clone();
+        let findings = session.findings.clone();
         let copy_id = SessionId::new();
         let copy = coris_agent::before_clear_copy(&saved, copy_id.clone());
         let mut view = SessionView::new(copy.info, copy.entries, copy_composer);
         view.review = copy.review;
         view.plan_comments = plan_comments;
+        view.findings = findings;
         // Their cards are in the copy; the agent starts again without them.
         view.tasks = session.tasks.clone();
         view.tasks.close(coris_agent::End::ByUser, now_millis());
@@ -3361,7 +3413,7 @@ impl AgentSessions {
                 &s.info,
                 &mut s.conversation,
                 &mut s.review,
-                (&s.comments, &s.plan_comments),
+                (&s.comments, &s.plan_comments, &s.findings),
                 &mut s.tasks,
                 budget,
             ) {
@@ -3457,9 +3509,11 @@ impl AgentSessions {
             // those of the turn that has it (`070` R10).
             let reviewed = saved.review.turns().into_iter().max();
             view.turn = view.turn.max(reviewed.unwrap_or(0));
+            view.turn = view.turn.max(saved.findings.last_turn());
             view.review = saved.review;
             view.comments = saved.comments;
             view.plan_comments = saved.plan_comments;
+            view.findings = saved.findings;
             view.tasks = coris_agent::TaskList::from_saved(saved.tasks);
             view.info.connected = false;
             view.save = save;
@@ -4045,6 +4099,13 @@ impl crate::Shell {
                 .read(cx)
                 .session(&id)
                 .and_then(|s| s.fork_context.clone()),
+            // A queued message that was taken back to edit it (`087`).
+            findings: self
+                .agents
+                .read(cx)
+                .session(&id)
+                .map(|s| s.review_views.edited.clone())
+                .unwrap_or_default(),
         };
         let result = self.agents.update(cx, |agents, cx| {
             agents.ask_for_changes(&id, message, steer, cx)
@@ -4084,6 +4145,9 @@ impl crate::Shell {
     ) {
         match event {
             AgentSessionsEvent::StateChanged { id, prev, next } => {
+                if !next.is_live_turn() {
+                    self.follow_findings(id, Duration::ZERO, cx);
+                }
                 self.sync_composer_placeholder(id, window, cx);
                 self.compare_session_changed(id, window, cx);
                 self.notify_state_change(id, prev, next, window, cx)
@@ -4117,7 +4181,9 @@ impl crate::Shell {
                 };
                 self.agents.read(cx).answer_write(agent, *request, written);
             }
+            AgentSessionsEvent::Reviewed(id) => self.follow_findings(id, Duration::ZERO, cx),
             AgentSessionsEvent::FileChanged(path) => {
+                self.findings_touched(|p| p == path, findings::EDIT_REST, cx);
                 self.compare_file_changed(path, window, cx);
                 let editors = self.editors.read(cx);
                 if let Some(id) = editors.find(path)
@@ -4442,6 +4508,7 @@ impl crate::Shell {
         cx: &mut Context<Self>,
     ) {
         self.agents.update(cx, |agents, cx| agents.select(id, cx));
+        self.follow_findings(id, Duration::ZERO, cx);
         self.session_menu = None;
         self.select_center(crate::CenterTab::Chat, cx);
     }

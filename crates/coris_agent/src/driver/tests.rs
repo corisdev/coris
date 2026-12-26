@@ -5653,3 +5653,266 @@ fn an_untrusted_folder_is_refused_at_once_and_told_after_the_turn() {
     );
     assert_eq!(told(&script).last().unwrap().1, Vec::<PathBuf>::new());
 }
+
+fn reviews(h: &Harness, id: &SessionId) -> Vec<crate::CodeReview> {
+    let review = |e| match e {
+        Entry::CodeReview(r) => Some(*r),
+        _ => None,
+    };
+    h.entries(id).into_iter().filter_map(review).collect()
+}
+
+fn finding_at(file: &str, line: u32, summary: &str) -> serde_json::Value {
+    serde_json::json!({ "file": file, "line": line, "summary": summary, "severity": "nit" })
+}
+
+/// `087`: over both versions the messages of contracts/wire.md become one
+/// card, also a sub-agent's; a call that failed stays a call.
+#[test]
+fn a_code_review_becomes_a_card() {
+    let tmp = dir();
+    std::fs::write(tmp.path().join("a.py"), "one\ntwo\n").unwrap();
+    let list = |text: &str| serde_json::json!([finding_at("a.py", 2, text)]);
+    let ends = |id: &str, status, parent: Option<&str>| Step::Findings {
+        id: id.into(),
+        list: list("Theirs."),
+        status,
+        parent: parent.map(str::to_owned),
+    };
+    let script = Script::new()
+        .on_prompt(
+            "/code-review low",
+            vec![
+                Step::findings("f", list("Wrong.")),
+                Step::say("m", &["One finding."]),
+            ],
+        )
+        .on_prompt(
+            "sub",
+            vec![
+                Step::tool("agent", ToolKind::Think, "Review", ToolStatus::Running)
+                    .subagent("Explore", "review it"),
+                ends("g", ToolStatus::Completed, Some("agent")),
+            ],
+        )
+        .on_prompt("fails", vec![ends("h", ToolStatus::Failed, None)]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    h.turn(&id, "/code-review low");
+    let kinds: Vec<&str> = h
+        .entries(&id)
+        .iter()
+        .map(|e| match e {
+            Entry::User { .. } => "user",
+            Entry::CodeReview(_) => "review",
+            Entry::Agent { .. } => "agent",
+            Entry::TurnEnd { .. } => "end",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["user", "review", "agent", "end"]);
+    let review = &reviews(&h, &id)[0];
+    assert_eq!((review.call.as_str(), review.turn), ("f", 1));
+    assert_eq!(review.asked(), Some("low"));
+    assert_eq!(review.level.as_deref(), Some("medium"));
+    let finding = &review.findings[0];
+    let file = tmp.path().canonicalize().unwrap().join("a.py");
+    assert_eq!(finding.path.as_ref(), Some(&file));
+    assert_eq!(finding.anchor.as_ref().unwrap().line, "two");
+    assert!(finding.blob.is_some());
+    h.turn(&id, "sub");
+    assert_eq!(reviews(&h, &id)[1].call, "g");
+    h.turn(&id, "fails");
+    assert_eq!(reviews(&h, &id).len(), 2);
+}
+
+/// `087` R6: a place leads only to a file inside the session's folders.
+#[cfg(unix)]
+#[test]
+fn a_finding_points_only_inside_the_sessions_folders() {
+    let tmp = dir();
+    let top = tmp.path().canonicalize().unwrap();
+    let work = top.join("repo/sub");
+    std::fs::create_dir_all(work.join("folder")).unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(top.join("repo"))
+        .status();
+    assert!(git.unwrap().success());
+    for file in ["repo/sub/a.py", "repo/top.py", "out.py"] {
+        std::fs::write(top.join(file), "x\n").unwrap();
+    }
+    std::os::unix::fs::symlink(top.join("out.py"), work.join("link.py")).unwrap();
+    let absolute = work.join("a.py").display().to_string();
+    let outside = top.join("out.py").display().to_string();
+    let files = [
+        "a.py",
+        "sub/a.py",
+        absolute.as_str(),
+        "folder/../a.py",
+        "top.py",
+        "../top.py",
+        "../../out.py",
+        outside.as_str(),
+        "link.py",
+        "folder",
+        "missing.py",
+    ];
+    let list: Vec<_> = files.iter().map(|f| finding_at(f, 1, f)).collect();
+    let script = Script::new().on_prompt("*", vec![Step::findings("f", list.into())]);
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(&work);
+    h.turn(&id, "/code-review");
+    let review = &reviews(&h, &id)[0];
+    let inside: Vec<&str> = review
+        .findings
+        .iter()
+        .filter(|f| f.path.is_some())
+        .map(|f| f.file.as_str())
+        .collect();
+    assert_eq!(inside, files[..4]);
+    for finding in &review.findings {
+        assert!(finding.path.iter().all(|p| *p == work.join("a.py")));
+        assert_eq!(finding.path.is_some(), finding.blob.is_some());
+    }
+}
+
+/// `087` R3: how a turn that got findings ends. Each prompt asks for the
+/// finding of `a.py`; what the agent does is the script's.
+#[test]
+fn a_turn_that_fixes_tells_which_files_differ() {
+    let tmp = dir();
+    let top = tmp.path().canonicalize().unwrap();
+    let file = top.join("a.py");
+    std::fs::write(&file, "one\n").unwrap();
+    std::fs::write(top.join("b.py"), "b\n").unwrap();
+    let edit = |call: &str, path: &Path, text: &str| Step::EditBehindBack {
+        tool_call: call.into(),
+        path: path.into(),
+        text: text.into(),
+    };
+    let write = |path: &Path| Step::Write {
+        path: path.into(),
+        text: "written\n".into(),
+    };
+    let script = Script::new()
+        .on_prompt(
+            "tool",
+            vec![edit("e1", &file, "two\n"), Step::say("", &["Fixed.\n"])],
+        )
+        .on_prompt("client", vec![write(&file)])
+        .on_prompt(
+            "shell",
+            vec![
+                Step::say("", &["I ran it.\n\nAll done."]),
+                Step::WaitFor("shell".into()),
+            ],
+        )
+        .on_prompt(
+            "other",
+            vec![
+                edit("e2", &top.join("b.py"), "B\n"),
+                Step::say("", &["Elsewhere."]),
+            ],
+        )
+        .on_prompt("nothing", vec![Step::say("", &["I could not."])])
+        .on_prompt("stop", vec![Step::say("", &["Working"]), Step::WaitCancel])
+        .on_prompt("refused", vec![Step::RefusePrompt("no".into())])
+        .on_prompt("plain", vec![edit("e3", &file, "plain\n")]);
+    let mut h = Harness::new(script.clone());
+    h.ready();
+    let id = h.open(&top);
+    let to_fix = |text: &str| OutgoingMessage {
+        text: text.into(),
+        findings: vec![crate::findings::ToFix {
+            finding: crate::FindingRef {
+                review: "r".into(),
+                finding: 0,
+            },
+            path: Some(file.clone()),
+        }],
+        ..OutgoingMessage::default()
+    };
+    let ended = |h: &mut Harness| {
+        let from = h.seen.len();
+        h.until("the end", |e| {
+            matches!(
+                e,
+                AgentEvent::Session {
+                    event: SessionEvent::TurnEnded(_),
+                    ..
+                }
+            )
+        });
+        h.seen[from..].iter().find_map(|e| match e {
+            AgentEvent::Session {
+                event: SessionEvent::FixEnded { differs, last, .. },
+                ..
+            } => Some((differs.clone(), last.clone())),
+            _ => None,
+        })
+    };
+    let differs = vec![file.clone()];
+    for (prompt, want) in [
+        ("tool", Some((differs.clone(), "Fixed."))),
+        ("client", Some((differs.clone(), "write ok"))),
+        ("shell", Some((differs.clone(), "All done."))),
+        ("other", Some((vec![], "Elsewhere."))),
+        ("nothing", Some((vec![], "I could not."))),
+        ("stop", Some((vec![], "Stopped by you"))),
+        ("refused", None),
+    ] {
+        // Version 2 has no file writes through the client.
+        if prompt == "client" && over_v2() {
+            continue;
+        }
+        h.process.prompt(&id, to_fix(prompt));
+        h.until_state(&id, SessionState::Running);
+        if prompt == "shell" {
+            // No call of the agent says that it writes the file.
+            std::fs::write(&file, "by a command\n").unwrap();
+            script.release("shell");
+        }
+        if prompt == "stop" {
+            h.process.cancel(&id);
+        }
+        let want = want.map(|(files, last)| (files, last.to_owned()));
+        assert_eq!(ended(&mut h), want, "{prompt}");
+    }
+    h.process.prompt(&id, "plain".into());
+    assert_eq!(ended(&mut h), None, "a message without findings");
+}
+
+/// A message steered into a turn makes it one that fixes.
+#[test]
+fn a_steered_fix_belongs_to_the_turn_it_joins() {
+    let tmp = dir();
+    let file = tmp.path().canonicalize().unwrap().join("a.py");
+    std::fs::write(&file, "one\n").unwrap();
+    let mut h = Harness::new(steer_script(true));
+    h.ready();
+    let id = h.open(tmp.path());
+    h.process.prompt(&id, "go".into());
+    h.until_state(&id, SessionState::Running);
+    let mut message = OutgoingMessage::text("fix it");
+    message.findings = vec![crate::findings::ToFix {
+        finding: crate::FindingRef {
+            review: "r".into(),
+            finding: 0,
+        },
+        path: Some(file.clone()),
+    }];
+    h.process.steer(&id, message);
+    h.until("steered", |e| {
+        matches!(e, AgentEvent::Session { event: SessionEvent::Conversation(c), .. }
+            if c.iter().any(|(_, e)| matches!(e, Entry::User { steered: true, .. })))
+    });
+    std::fs::write(&file, "two\n").unwrap();
+    h.process.cancel(&id);
+    h.until("the end of the fix", |e| {
+        matches!(e, AgentEvent::Session { event: SessionEvent::FixEnded { turn: 1, differs, .. }, .. }
+            if *differs == [file.clone()])
+    });
+}

@@ -145,6 +145,7 @@ The developer opens one diff of everything the agent changed and decides change 
 - **FR-006**: The Review diff and the `021` diff view of a file in a session's worktree MUST let the user add, edit and delete draft comments on a line or a range of lines.
 - **FR-007**: "Send to <agent>" MUST send every draft of the session as one ordinary user message, visible in the chat, holding for each comment the relative path, the line or range, the quoted code and the text; nothing else is added to it.
 - **FR-008**: Drafts and sent comments MUST be kept per session and saved with it; a sent comment MUST be shown greyed on its lines until their text changes.
+- The findings of an agent's code review stand in the same diffs beside these comments, told apart by their edge, icon and name (`087`). They are not comments: they are never drafts, and "Send to <agent>" does not send them.
 
 **Per-change decisions**
 

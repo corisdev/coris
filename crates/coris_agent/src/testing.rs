@@ -110,6 +110,18 @@ pub enum Step {
         status: Option<ToolStatus>,
         output: Option<Vec<String>>,
     },
+    /// A call that hands over the findings of a code review, as Claude Code
+    /// sends it (`087`, contracts/wire.md).
+    Findings {
+        id: String,
+        /// The entries of the list.
+        list: serde_json::Value,
+        /// Completed, or how else the call ends.
+        status: ToolStatus,
+        /// The Agent call that made this one.
+        #[serde(default)]
+        parent: Option<String>,
+    },
     /// A permission request; after the answer, the steps of the branch for
     /// the chosen option's kind (`None`: cancelled).
     AskPermission {
@@ -377,6 +389,16 @@ impl Step {
             *diff = Some((path, old.map(str::to_owned), new.to_owned()));
         }
         self
+    }
+
+    /// A code review's list, handed over whole.
+    pub fn findings(id: &str, list: serde_json::Value) -> Step {
+        Step::Findings {
+            id: id.into(),
+            list,
+            status: ToolStatus::Completed,
+            parent: None,
+        }
     }
 
     pub fn update(id: &str, status: Option<ToolStatus>, output: Option<&[&str]>) -> Step {
@@ -2541,6 +2563,42 @@ impl Fake {
                     call = call.meta(meta);
                 }
                 self.notify(cx, session, SessionUpdate::ToolCall(call));
+            }
+            Step::Findings {
+                id,
+                list,
+                status,
+                parent,
+            } => {
+                let mut code = serde_json::json!({ "toolName": "ReportFindings" });
+                if let Some(parent) = parent {
+                    code["parentToolUseId"] = parent.clone().into();
+                }
+                let mut meta = serde_json::Map::new();
+                meta.insert("claudeCode".into(), code);
+                self.notify(
+                    cx,
+                    session,
+                    SessionUpdate::ToolCall(
+                        AcpToolCall::new(id.clone(), "Report findings: none found")
+                            .kind(AcpToolKind::Think)
+                            .status(ToolCallStatus::Pending)
+                            .name("ReportFindings".to_owned())
+                            .raw_input(serde_json::json!({}))
+                            .meta(meta.clone()),
+                    ),
+                );
+                let entries = list.as_array().map_or(0, Vec::len);
+                for fields in [
+                    ToolCallUpdateFields::new().raw_input(serde_json::json!({ "level": "medium" })),
+                    ToolCallUpdateFields::new()
+                        .title(format!("Report {entries} findings"))
+                        .raw_input(serde_json::json!({ "level": "medium", "findings": list })),
+                    ToolCallUpdateFields::new().status(acp_status(*status)),
+                ] {
+                    let update = ToolCallUpdate::new(id.clone(), fields).meta(meta.clone());
+                    self.notify(cx, session, SessionUpdate::ToolCallUpdate(update));
+                }
             }
             Step::Update { id, status, output } => {
                 let mut fields = ToolCallUpdateFields::new();

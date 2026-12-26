@@ -135,6 +135,14 @@ pub enum SessionEvent {
     /// The agent could not take the steer into the running turn and the
     /// message goes as a prompt.
     SteerFellBack,
+    /// The turn that got findings of a code review to fix ended (`087`):
+    /// which of their files differ since it began, and the agent's last
+    /// line or why it ended. Comes before [`SessionEvent::TurnEnded`].
+    FixEnded {
+        turn: u32,
+        differs: Vec<PathBuf>,
+        last: String,
+    },
     /// A turn ended, and how, for the queue (FR-002).
     TurnEnded(TurnOutcome),
     /// The commands the agent offers in the session, all of them.
@@ -1319,6 +1327,8 @@ struct Session {
     reopening: bool,
     /// Texts of the targets of running edit calls (R5).
     snapshots: HashMap<String, Vec<(PathBuf, Option<String>)>>,
+    /// The turn got findings to fix: their files' texts before it (`087`).
+    fix: Option<BTreeMap<PathBuf, Option<String>>>,
     modes: SessionModes,
     /// Decides requests before they reach the user (`015` R1).
     policy: Policy,
@@ -1570,7 +1580,10 @@ impl Driver {
         let _ = self.events.unbounded_send(AgentEvent::Process(event));
     }
 
-    fn apply(&mut self, id: &SessionId, update: Update) {
+    fn apply(&mut self, id: &SessionId, mut update: Update) {
+        if let Update::ToolCall(fields) | Update::ToolCallUpdate(fields) = &mut update {
+            self.locate_findings(id, fields);
+        }
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
@@ -1580,6 +1593,36 @@ impl Driver {
             return;
         }
         self.emit_changes(id, changes);
+    }
+
+    /// Where the findings of a list point, and what is needed to follow
+    /// their lines (`087` R5, R6). A replayed list may be of older code: it
+    /// gets no place to follow.
+    fn locate_findings(&self, id: &SessionId, fields: &mut ToolCallFields) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        if fields.report.is_none() || !session.conversation.hands_findings(fields) {
+            return;
+        }
+        let Some(report) = &mut fields.report else {
+            return;
+        };
+        report.turn = session.turn;
+        let roots = roots(&session.workdir, self.folders.get(id));
+        let mut texts: HashMap<PathBuf, Option<String>> = HashMap::new();
+        for finding in &mut report.findings {
+            finding.path = crate::findings::resolve(&finding.file, &session.workdir, |p| {
+                contained(&roots, p).ok()
+            });
+            let Some(path) = finding.path.clone().filter(|_| !session.replaying) else {
+                continue;
+            };
+            let text = texts.entry(path).or_insert_with_key(|path| file_text(path));
+            if let Some(text) = text {
+                crate::findings::locate(finding, text);
+            }
+        }
     }
 
     fn set_state(&mut self, id: &SessionId, state: SessionState) {
@@ -2190,6 +2233,7 @@ impl Driver {
                 queued_prompt: None,
                 accepted: true,
                 unsent: false,
+                fix: None,
                 model: None,
                 last_cost: None,
                 session_tokens: None,
@@ -2678,6 +2722,7 @@ impl Driver {
                 return;
             }
         };
+        self.watch_fix(id, &message.findings);
         self.apply(id, Update::UserSteer(message.clone()));
         let session = id.clone();
         self.pending.push(
@@ -2749,6 +2794,7 @@ impl Driver {
         }
         let parts = compose_prompt(&message, self.info.prompt);
         let remote_control = crate::remote_control(&crate::compose::prompt_text(&message));
+        let findings = message.findings.clone();
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
@@ -2781,10 +2827,12 @@ impl Driver {
         session.accepted = false;
         session.unsent = false;
         session.cost_before = session.last_cost.clone();
+        session.fix = None;
         let turn = session.turn;
         let checkpoint = session
             .checkpoints
             .then(|| (session.workdir.clone(), id.0.clone()));
+        self.watch_fix(id, &findings);
         self.emit(id, SessionEvent::TurnStarted(turn));
         self.set_state(id, SessionState::Running);
         let session = id.clone();
@@ -2869,6 +2917,51 @@ impl Driver {
             return self.prompted(id, turn, Ok(stopped));
         }
         self.send_prompt(id, turn, &acp, parts);
+    }
+
+    /// The running turn gets these findings: the texts of their files are
+    /// kept until it ends (`087` R3).
+    fn watch_fix(&mut self, id: &SessionId, findings: &[crate::findings::ToFix]) {
+        if findings.is_empty() {
+            return;
+        }
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let roots = roots(&session.workdir, self.folders.get(id));
+        let texts = session.fix.get_or_insert_default();
+        for path in findings.iter().filter_map(|f| f.path.as_ref()) {
+            if let Ok(path) = contained(&roots, path) {
+                texts.entry(path).or_insert_with_key(|path| file_text(path));
+            }
+        }
+    }
+
+    /// The turn ended, for `reason` if not by itself.
+    fn end_fix(&mut self, id: &SessionId, reason: Option<String>) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let Some(texts) = session.fix.take() else {
+            return;
+        };
+        let differs = texts
+            .into_iter()
+            .filter(|(path, before)| file_text(path) != *before)
+            .map(|(path, _)| path)
+            .collect();
+        let last = reason
+            .or_else(|| session.conversation.last_line())
+            .unwrap_or_default();
+        let turn = session.turn;
+        self.emit(
+            id,
+            SessionEvent::FixEnded {
+                turn,
+                differs,
+                last,
+            },
+        );
     }
 
     /// Asks the agent to cut the conversation before entry `ix` (`064`).
@@ -3241,6 +3334,13 @@ impl Driver {
                 );
             }
         }
+        let reason = match &notice {
+            Some(Notice::Stopped) => Some("Stopped by you".to_owned()),
+            Some(Notice::Failed { reason, .. } | Notice::TurnEnded { reason }) => {
+                Some(reason.clone())
+            }
+            _ => None,
+        };
         if let Some(notice) = notice {
             self.apply(id, Update::Notice(notice));
         }
@@ -3250,6 +3350,7 @@ impl Driver {
                 self.apply(id, Update::TurnSummary { turn });
             }
             self.apply(id, Update::TurnEnd { model, cost });
+            self.end_fix(id, reason);
         }
         self.set_state(id, SessionState::Idle);
         self.emit(id, SessionEvent::TurnEnded(outcome));
@@ -3612,6 +3713,9 @@ impl Driver {
                         stderr_hint: hint.clone(),
                     }),
                 );
+                if !unaccepted {
+                    self.end_fix(id, Some("The agent stopped working".into()));
+                }
                 self.set_state(id, SessionState::Idle);
                 self.emit(id, SessionEvent::TurnEnded(TurnOutcome::Failed));
             }
@@ -4763,6 +4867,12 @@ fn roots(workdir: &Path, added: Option<&Vec<PathBuf>>) -> Vec<PathBuf> {
     std::iter::once(workdir.to_path_buf())
         .chain(added.into_iter().flatten().cloned())
         .collect()
+}
+
+/// A file's text, whatever its encoding; `None` when it cannot be read.
+fn file_text(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// See [`Driver::contained`].

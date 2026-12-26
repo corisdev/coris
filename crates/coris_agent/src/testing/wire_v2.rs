@@ -521,6 +521,13 @@ impl WireV2 {
     }
 
     fn tool(&mut self, call: &mut Value) {
+        // Only the `name` of the first message says that a call hands over
+        // findings (`087`).
+        if call["_meta"]["claudeCode"]["toolName"] == "ReportFindings"
+            && let Some(code) = call["_meta"]["claudeCode"].as_object_mut()
+        {
+            code.remove("toolName");
+        }
         let content = call.get_mut("content").and_then(Value::as_array_mut);
         for part in content.into_iter().flatten() {
             if part["type"] == "diff" {

@@ -989,6 +989,11 @@ impl AgentSessions {
         let source_view = self.session(&source).ok_or("no such session")?;
         let source_info = source_view.info.clone();
         let plan_comments = source_view.plan_comments.clone();
+        let findings = source_view.findings.settle(
+            source_view
+                .reviews()
+                .map(|(_, r)| (r, source_view.finding_states(r).to_vec())),
+        );
         let entry = self
             .registry()
             .get(&agent)
@@ -1025,6 +1030,7 @@ impl AgentSessions {
         let mut view = SessionView::new(info, shown, composer);
         if continued {
             view.plan_comments = plan_comments;
+            view.findings = findings;
         }
         if bring && !continued {
             view.fork_context = Some(SessionContext {

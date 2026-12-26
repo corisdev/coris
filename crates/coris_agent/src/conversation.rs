@@ -5,11 +5,13 @@
 //! tool calls are upserts, the plan is replaced in place, and the agent's echo
 //! of the user's prompt is dropped.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::compose::{OutgoingMessage, prompt_text};
+use crate::findings::{CodeReview, Report, ReviewEnd, review_command};
 use crate::plan::{PlanReview, PlanState};
 use crate::saved::Marks;
 use crate::{RequestId, now_millis};
@@ -111,6 +113,9 @@ pub enum Entry {
     /// The plan the agent wrote, with its question if it asked one (`069`).
     /// [`Entry::Plan`] is the to-do list, another thing.
     PlanReview(Box<PlanReview>),
+    /// The findings of a code review the agent handed over (`087`), in the
+    /// place of the call that did.
+    CodeReview(Box<CodeReview>),
 }
 
 impl Entry {
@@ -658,6 +663,13 @@ pub struct ToolCallFields {
     /// The call runs a sub-agent; an empty kind or prompt keeps the one known.
     pub subagent: Option<Subagent>,
     pub parent: Option<String>,
+    /// The call hands over the findings of a code review (`087`). Not every
+    /// message of the call says so.
+    #[serde(default)]
+    pub findings_call: bool,
+    /// The list its input holds.
+    #[serde(default)]
+    pub report: Option<Report>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -922,6 +934,7 @@ fn entity_is(entry: &Entry, entity: &EntityRef) -> bool {
             EntityRef::Thought(want),
         ) => id == want,
         (Entry::Tool(t), EntityRef::Tool(want)) => &t.id == want,
+        (Entry::CodeReview(r), EntityRef::Tool(want)) => &r.call == want,
         (Entry::Compaction { id, .. }, EntityRef::Compaction(want)) => id == want,
         _ => false,
     }
@@ -951,18 +964,29 @@ pub struct Conversation {
     /// Not saved: the agent announces them again.
     #[serde(skip)]
     cursors: Vec<CursorRecord>,
+    /// The calls that hand over findings (`087`).
+    #[serde(skip)]
+    findings_calls: HashMap<String, FindingsCall>,
     /// The entries [`mirror`](Self::mirror) changed since they were last
     /// taken for saving (`070`).
     #[serde(skip)]
     unsaved: Marks<usize>,
 }
 
+/// What is known of a call that hands over findings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FindingsCall {
+    /// With the list its input held so far.
+    Runs(Option<Report>),
+    /// Its list is in the transcript: what still comes changes nothing.
+    Done,
+}
+
 impl Conversation {
     pub fn from_entries(entries: Vec<Entry>) -> Self {
         Conversation {
             entries,
-            cursors: Vec::new(),
-            unsaved: Marks::default(),
+            ..Self::default()
         }
     }
 
@@ -1311,12 +1335,22 @@ impl Conversation {
                     _ => Vec::new(),
                 }
             }
-            Update::Notice(notice) => self.push(Entry::Notice(notice)),
+            Update::Notice(notice) => {
+                // The agent is gone: no end of the turn follows.
+                let gone = matches!(notice, Notice::Disconnected { .. });
+                let mut changes = self.push(Entry::Notice(notice));
+                if gone {
+                    changes.extend(self.end_review(0, now));
+                }
+                changes
+            }
             Update::SelfStarted { reason } => self.push(Entry::SelfStarted { reason, at: now }),
             Update::TurnSummary { turn } => self.push(Entry::TurnSummary { turn }),
             Update::TurnEnd { model, cost } => {
                 let record = self.turn_record(now, model, cost);
-                self.push(Entry::TurnEnd { at: now, record })
+                let mut changes = self.end_review(record.duration_ms(), now);
+                changes.extend(self.push(Entry::TurnEnd { at: now, record }));
+                changes
             }
             Update::Checkpoint(checkpoint) => {
                 let newest = self
@@ -1691,10 +1725,140 @@ impl Conversation {
         }
     }
 
+    /// Joins what the messages of a call say of its findings (`087`): only
+    /// the first names the tool, a later one holds the list. False when the
+    /// call is done and the update changes nothing.
+    fn note_findings(&mut self, fields: &mut ToolCallFields) -> bool {
+        if fields.findings_call {
+            self.findings_calls
+                .entry(fields.id.clone())
+                .or_insert(FindingsCall::Runs(None));
+        }
+        match self.findings_calls.get_mut(&fields.id) {
+            Some(FindingsCall::Runs(report)) => {
+                if fields.report.is_some() {
+                    *report = fields.report.take();
+                }
+                true
+            }
+            Some(FindingsCall::Done) => false,
+            None => true,
+        }
+    }
+
+    /// The call hands over findings, as this update or an earlier one says.
+    pub(crate) fn hands_findings(&self, fields: &ToolCallFields) -> bool {
+        fields.findings_call || self.findings_calls.contains_key(&fields.id)
+    }
+
+    /// The last line the agent said in the running turn, cut short.
+    pub(crate) fn last_line(&self) -> Option<String> {
+        self.entries[self.turn_begin()..]
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Entry::Agent { text, .. } => text.lines().rev().find(|l| !l.trim().is_empty()),
+                _ => None,
+            })
+            .map(|line| crate::findings::cut(line.trim(), 200))
+    }
+
+    /// The entry the running turn began with.
+    fn turn_begin(&self) -> usize {
+        self.entries
+            .iter()
+            .rposition(Entry::begins_turn)
+            .unwrap_or(0)
+    }
+
+    /// The review command the running turn began with.
+    fn review_command(&self) -> Option<String> {
+        match self.entries.get(self.turn_begin()) {
+            Some(Entry::User { message, .. }) if review_command(&message.text) => {
+                Some(message.text.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The index of the running turn's list.
+    fn review_of_turn(&self) -> Option<usize> {
+        let begin = self.turn_begin();
+        (begin..self.entries.len())
+            .rev()
+            .find(|i| matches!(self.entries[*i], Entry::CodeReview(_)))
+    }
+
+    /// The completed call at `ix` handed over findings: the card takes its
+    /// place, or replaces the list the turn had before.
+    fn hand_over(&mut self, ix: usize, now: u64) -> Option<Vec<Change>> {
+        let Entry::Tool(call) = &self.entries[ix] else {
+            return None;
+        };
+        if call.status != ToolStatus::Completed {
+            return None;
+        }
+        let id = call.id.clone();
+        let Some(FindingsCall::Runs(report)) = self.findings_calls.get_mut(&id) else {
+            return None;
+        };
+        let report = report.take()?;
+        self.findings_calls.insert(id.clone(), FindingsCall::Done);
+        let Some(first) = self.review_of_turn() else {
+            let review = CodeReview::new(id, now, self.review_command(), report);
+            self.entries[ix] = Entry::CodeReview(Box::new(review));
+            return Some(vec![Change::Changed(ix)]);
+        };
+        if let Entry::CodeReview(review) = &mut self.entries[first] {
+            review.replace(report);
+        }
+        // The call of the second list leaves the transcript.
+        let after = self.entries.split_off(ix).into_iter().skip(1);
+        let mut changes = vec![Change::Changed(first), Change::Truncated(ix)];
+        for entry in after {
+            changes.extend(self.push(entry));
+        }
+        Some(changes)
+    }
+
+    /// A review that was stopped or failed before it handed a list over gets
+    /// a card that says so (`087` R7).
+    fn end_review(&mut self, after_ms: u64, now: u64) -> Vec<Change> {
+        let begin = self.turn_begin();
+        let ended = self.entries[begin..].iter().rev().find_map(|e| match e {
+            Entry::Notice(Notice::Stopped) => Some(ReviewEnd::Stopped { after_ms }),
+            Entry::Notice(Notice::Failed { reason, .. } | Notice::TurnEnded { reason }) => {
+                Some(ReviewEnd::Failed {
+                    reason: reason.clone(),
+                })
+            }
+            Entry::Notice(Notice::Disconnected { .. }) => Some(ReviewEnd::Failed {
+                reason: "the agent stopped working".into(),
+            }),
+            _ => None,
+        });
+        let (Some(ended), None, Some(command)) =
+            (ended, self.review_of_turn(), self.review_command())
+        else {
+            return Vec::new();
+        };
+        let mut review = CodeReview::new(
+            format!("review-{now}"),
+            now,
+            Some(command),
+            Report::default(),
+        );
+        review.ended = Some(ended);
+        self.push(Entry::CodeReview(Box::new(review)))
+    }
+
     /// `tool_call` is an upsert that keeps the output gathered so far;
     /// `tool_call_update` patches and creates a placeholder for an unknown id
     /// (Zed 6524, Athas 892-934).
-    fn tool(&mut self, fields: ToolCallFields, upsert: bool, now: u64) -> Vec<Change> {
+    fn tool(&mut self, mut fields: ToolCallFields, upsert: bool, now: u64) -> Vec<Change> {
+        if !self.note_findings(&mut fields) {
+            return Vec::new();
+        }
         let found = self
             .entries
             .iter()
@@ -1791,7 +1955,12 @@ impl Conversation {
         {
             call.kind = ToolKind::Create;
         }
-        vec![change]
+        match self.hand_over(index, now) {
+            // A call that came all at once was never drawn.
+            Some(changes) if changes[..] == [Change::Changed(index)] => vec![change],
+            Some(changes) => changes,
+            None => vec![change],
+        }
     }
 
     /// A child session's report: creates its call the first time, then
@@ -2150,6 +2319,217 @@ mod tests {
             text: text.into(),
             message_id: id.map(str::to_owned),
         }
+    }
+
+    /// A list as the agent sends it; `(file, line, summary, severity)`.
+    fn list(entries: &[(&str, u32, &str, &str)]) -> Report {
+        let list: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|(file, line, summary, severity)| {
+                serde_json::json!({ "file": file, "line": line, "summary": summary,
+                                    "severity": severity })
+            })
+            .collect();
+        crate::findings::read(&serde_json::json!({ "findings": list })).unwrap()
+    }
+
+    fn call_update(id: &str, status: Option<ToolStatus>, report: Option<Report>) -> Update {
+        Update::ToolCallUpdate(ToolCallFields {
+            id: id.into(),
+            status,
+            report,
+            ..Default::default()
+        })
+    }
+
+    /// The first message of a call that hands over findings.
+    fn findings_begin(id: &str) -> Update {
+        Update::ToolCall(ToolCallFields {
+            id: id.into(),
+            title: Some("Report findings: none found".into()),
+            status: Some(ToolStatus::Pending),
+            findings_call: true,
+            ..Default::default()
+        })
+    }
+
+    fn reviews(c: &Conversation) -> Vec<&CodeReview> {
+        let entries = c.entries().iter();
+        entries
+            .filter_map(|e| match e {
+                Entry::CodeReview(r) => Some(&**r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn asked(text: &str) -> Conversation {
+        let mut c = Conversation::default();
+        c.apply_at(Update::UserPrompt(text.into()), 1_000);
+        c
+    }
+
+    /// `087`: the card stands in the call's place when the call completes,
+    /// not before, and what comes later of the call changes nothing.
+    #[test]
+    fn findings_take_the_calls_place_when_it_completes() {
+        let mut c = asked("/code-review the refunds");
+        c.apply_at(findings_begin("f"), 2_000);
+        c.apply_at(agent("meanwhile", Some("m")), 2_100);
+        let entries = [
+            ("a.rs", 3, "Small.", "nit"),
+            ("b.rs", 9, "Big.", "important"),
+        ];
+        c.apply_at(call_update("f", None, Some(list(&entries))), 2_200);
+        assert!(reviews(&c).is_empty());
+        let done = call_update("f", Some(ToolStatus::Completed), None);
+        assert_eq!(c.apply_at(done.clone(), 3_000), [Change::Changed(1)]);
+        let [review] = reviews(&c)[..] else {
+            panic!("one card: {:#?}", c.entries())
+        };
+        assert_eq!((review.call.as_str(), review.at), ("f", 3_000));
+        assert_eq!(review.asked(), Some("the refunds"));
+        let titles: Vec<&str> = review.findings.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(titles, ["Big", "Small"]);
+        let before = c.entries().to_vec();
+        assert!(c.apply_at(done, 4_000).is_empty());
+        assert!(c.apply_at(findings_begin("f"), 4_000).is_empty());
+        assert_eq!(c.entries(), before);
+    }
+
+    /// An empty input is no list: only a list that is there is "no findings".
+    #[test]
+    fn a_call_without_a_list_or_that_failed_stays_a_tool_call() {
+        let mut c = asked("/code-review");
+        c.apply_at(findings_begin("f"), 0);
+        c.apply_at(call_update("f", Some(ToolStatus::Completed), None), 0);
+        c.apply_at(findings_begin("g"), 0);
+        let failed = call_update("g", Some(ToolStatus::Failed), Some(list(&[])));
+        c.apply_at(failed, 0);
+        // Another tool whose input has a list.
+        c.apply_at(
+            call_update("h", Some(ToolStatus::Completed), Some(list(&[]))),
+            0,
+        );
+        assert!(reviews(&c).is_empty());
+        assert_eq!(c.entries().len(), 4);
+        c.apply_at(findings_begin("i"), 0);
+        c.apply_at(call_update("i", None, Some(list(&[]))), 0);
+        c.apply_at(call_update("i", Some(ToolStatus::Completed), None), 0);
+        assert!(reviews(&c)[0].findings.is_empty());
+    }
+
+    #[test]
+    fn a_second_list_in_a_turn_replaces_the_first() {
+        let mut c = asked("/code-review --fix");
+        let hand = |c: &mut Conversation, id: &str, report: Report| {
+            c.apply_at(findings_begin(id), 0);
+            c.apply_at(call_update(id, None, Some(report)), 0);
+            c.apply_at(call_update(id, Some(ToolStatus::Completed), None), 0)
+        };
+        let mut first = list(&[("a.rs", 3, "One.", "nit"), ("b.rs", 9, "Two.", "nit")]);
+        first.findings[1].path = Some("/w/b.rs".into());
+        hand(&mut c, "f", first);
+        c.apply_at(agent("fixing", Some("m")), 0);
+        let mut second = list(&[("b.rs", 7, "Two.", "nit"), ("c.rs", 1, "Three.", "nit")]);
+        second.findings[0].outcome = Some(crate::findings::Outcome::Fixed);
+        let mut mirror = Conversation::from_entries(c.entries().to_vec());
+        c.apply_at(findings_begin("g"), 0);
+        mirror.mirror(Change::Appended(3), c.entries()[3].clone());
+        c.apply_at(agent("after", Some("n")), 0);
+        mirror.mirror(Change::Appended(4), c.entries()[4].clone());
+        c.apply_at(call_update("g", None, Some(second)), 0);
+        for change in c.apply_at(call_update("g", Some(ToolStatus::Completed), None), 0) {
+            let entry = c.entries().get(change.index()).cloned();
+            mirror.mirror(change, entry.unwrap_or(Entry::TurnSummary { turn: 0 }));
+        }
+        let [review] = reviews(&c)[..] else {
+            panic!("one card: {:#?}", c.entries())
+        };
+        assert_eq!(review.call, "f");
+        let ids: Vec<u32> = review.findings.iter().map(|f| f.id).collect();
+        assert_eq!(ids, [1, 2]);
+        let known = &review.findings[0];
+        assert_eq!((known.line, known.path.is_some()), (Some(9), true));
+        assert_eq!(known.outcome, Some(crate::findings::Outcome::Fixed));
+        // The second call is gone, and a copy follows.
+        assert_eq!(c.entries().len(), 4);
+        assert_eq!(mirror.entries(), c.entries());
+        // The next turn's list is another review.
+        c.apply_at(Update::UserPrompt("again".into()), 0);
+        hand(&mut c, "h", list(&[("b.rs", 7, "Two.", "nit")]));
+        assert_eq!(reviews(&c).len(), 2);
+        assert_eq!(reviews(&c)[1].command, None);
+    }
+
+    /// US6.1: words are words, whatever they name.
+    #[test]
+    fn prose_gives_no_card() {
+        let mut c = asked("/code-review");
+        let text = "a.rs:3 — important — wrong\n```json\n{\"findings\": \
+                    [{\"file\": \"a.rs\", \"summary\": \"wrong\"}]}\n```";
+        c.apply_at(agent(text, Some("m")), 0);
+        c.apply_at(end(), 1);
+        assert!(reviews(&c).is_empty());
+    }
+
+    fn end() -> Update {
+        Update::TurnEnd {
+            model: None,
+            cost: None,
+        }
+    }
+
+    /// US1.7: stopped and failed, with and without a list.
+    #[test]
+    fn a_review_that_did_not_end_by_itself_says_so() {
+        let failed = Notice::Failed {
+            reason: "no more tokens".into(),
+            stderr_hint: None,
+        };
+        for (notice, want) in [
+            (Notice::Stopped, ReviewEnd::Stopped { after_ms: 5_000 }),
+            (
+                failed,
+                ReviewEnd::Failed {
+                    reason: "no more tokens".into(),
+                },
+            ),
+        ] {
+            for with_list in [false, true] {
+                let mut c = asked("/code-review");
+                if with_list {
+                    c.apply_at(findings_begin("f"), 0);
+                    c.apply_at(
+                        call_update("f", None, Some(list(&[("a.rs", 1, "One.", "nit")]))),
+                        0,
+                    );
+                    c.apply_at(call_update("f", Some(ToolStatus::Completed), None), 0);
+                }
+                c.apply_at(Update::Notice(notice.clone()), 6_000);
+                c.apply_at(end(), 6_000);
+                let [review] = reviews(&c)[..] else {
+                    panic!("one card: {:#?}", c.entries())
+                };
+                assert_eq!(review.ended.as_ref(), (!with_list).then_some(&want));
+                assert_eq!(review.findings.len(), usize::from(with_list));
+                assert_eq!(review.command.as_deref(), Some("/code-review"));
+            }
+            // A turn that is no review.
+            let mut c = asked("/code-reviewer");
+            c.apply_at(Update::Notice(notice), 0);
+            c.apply_at(end(), 0);
+            assert!(reviews(&c).is_empty());
+        }
+        let mut c = asked("/code-review");
+        c.apply_at(
+            Update::Notice(Notice::Disconnected { stderr_hint: None }),
+            0,
+        );
+        assert!(matches!(
+            reviews(&c)[0].ended,
+            Some(ReviewEnd::Failed { .. })
+        ));
     }
 
     #[test]
@@ -2607,6 +2987,8 @@ mod tests {
             diffs: Some(vec![]),
             subagent: None,
             parent: None,
+            findings_call: false,
+            report: None,
         }
     }
 

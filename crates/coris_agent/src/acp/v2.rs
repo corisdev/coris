@@ -1467,7 +1467,8 @@ fn tool_fields(t: ToolCallUpdate) -> (ToolCallFields, Option<String>) {
     let status = t.status.take();
     let mut fields = v1s::ToolCallUpdateFields::new()
         .title(t.title.take())
-        .raw_input(t.raw_input.take());
+        .raw_input(t.raw_input.take())
+        .name(t.name.take());
     if let Some(kind) = t.kind.take() {
         fields = fields.kind(same(&kind).unwrap_or(v1s::ToolKind::Other));
     }

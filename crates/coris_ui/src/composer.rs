@@ -617,6 +617,7 @@ pub fn attachments(
 /// (contracts/ui.md, Queue). Nothing while the queue is empty.
 pub fn queue(
     info: &SessionInfo,
+    shown_row: Option<u32>,
     input: &Entity<TextareaState>,
     cx: &mut Context<Shell>,
 ) -> Option<impl IntoElement + use<>> {
@@ -638,6 +639,8 @@ pub fn queue(
             };
             let (edit, up, remove, flip) = (id.clone(), id.clone(), id.clone(), id.clone());
             let (text, composer) = (row.message.text.clone(), input.clone());
+            let findings = row.message.findings.clone();
+            let shown = shown_row == Some(row_id);
             div()
                 .id(eid("queue-row", ix))
                 .flex()
@@ -645,6 +648,7 @@ pub fn queue(
                 .gap(size(theme::SPACE_8))
                 .h(theme::height(theme::QUEUE_ROW_HEIGHT))
                 .when(sending, |b| b.opacity(theme::OPACITY_SENDING))
+                .when(shown, |b| b.bg(color(theme::SELECTED)))
                 .test_support()
                 .child(
                     div()
@@ -657,10 +661,15 @@ pub fn queue(
                             // Editing takes the row back into the composer.
                             b.cursor_pointer().on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
-                                    let text = text.clone();
+                                    let (text, findings) = (text.clone(), findings.clone());
                                     this.agents
                                         .update(cx, |a, cx| a.queue_remove(&edit, row_id, cx));
                                     composer.update(cx, |c, cx| c.set_value(text, window, cx));
+                                    this.agents.update(cx, |a, _| {
+                                        if let Some(s) = a.session_mut(&edit) {
+                                            s.review_views.edited = findings;
+                                        }
+                                    });
                                 },
                             ))
                         })
@@ -2322,6 +2331,9 @@ impl Shell {
         }
         self.agents.update(cx, |a, cx| {
             let Some(s) = a.session_mut(&id) else { return };
+            if text.is_empty() {
+                s.review_views.edited.clear();
+            }
             let typing = !s.info.commands.is_empty() && kind == Some(TriggerKind::Skill);
             if typing {
                 s.menu = Some(ComposerMenu::Commands);

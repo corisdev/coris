@@ -8,7 +8,11 @@ publish.workspace = true
 
 [features]
 # Off-screen screenshots of the real window (`src/visual.rs`, `examples/shot.rs`).
-visual-test = ["gpui-kit/test-support", "coris_lsp/test-support"]
+visual-test = [
+    "gpui-kit/test-support",
+    "coris_agent/test-support",
+    "coris_lsp/test-support",
+]
 
 [dependencies]
 coris_agent.workspace = true

@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -42,6 +42,13 @@
 //! comments, `plan=changes` the second plan with what changed,
 //! `plan=answered` plans after their answers, and `plan=shown` one the agent
 //! did not ask about.
+//!
+//! `findings` shows the card of a code review, as `CodeReview.dc.html` draws
+//! it (`087`), over a sample repository of its own instead of the folder:
+//! `findings=ticked` two of them ticked, `=fixed` after a fix, `=moved` once
+//! the code has changed, `=again` below an older card, `=none`, `=many`,
+//! `=stopped` and `=failed` without a list, `=diff` beside the code,
+//! `=review` the fix in Review, and `=narrow` in a narrow window.
 //!
 //! `diagrams` shows Mermaid diagrams in a message, as `Diagrams.dc.html`
 //! draws them (`079`); `diagrams=mistakes` ones that cannot be drawn,
@@ -649,6 +656,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         editing::init(cx);
         crate::agent_sessions::init(cx);
         crate::composer::init(cx);
+        crate::review_card::init(cx);
         searching::init(cx);
         crate::terminal_find::init(cx);
         terminals::init(cx);
@@ -662,6 +670,8 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         crate::edit_commands::init(cx);
         crate::keymap_view::init(cx);
     });
+    let sample = (view == "findings").then(findings_folder);
+    let folder = sample.as_deref().unwrap_or(folder);
     let workspace = if view == "welcome" {
         coris_workspace::Workspace::default()
     } else {
@@ -677,18 +687,28 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let settings = user_dir.join("settings.json");
     if matches!(
         view,
-        "chat" | "new-session" | "plan" | "diagrams" | "tasks-running" | "task-output"
+        "chat" | "new-session" | "plan" | "findings" | "diagrams" | "tasks-running" | "task-output"
     ) {
         let fake = std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.parent()?.join("coris-fake-agent")))
             .filter(|p| p.exists())
             .expect("build coris-fake-agent first (see the module docs)");
+        let script = match view {
+            "findings" => {
+                let file = user_dir.join("findings.json");
+                let script = findings_script(folder, query);
+                script.to_file(&file).expect("the script is written");
+                file.display().to_string()
+            }
+            _ => "demo".to_owned(),
+        };
         std::fs::write(
             &settings,
             format!(
-                r#"{{ "agents": {{ "fake": {{ "name": "Fake", "acp": {{ "program": {}, "args": ["--script", "demo"] }} }} }} }}"#,
-                serde_json::Value::from(fake.display().to_string())
+                r#"{{ "agents": {{ "fake": {{ "name": "Fake", "acp": {{ "program": {}, "args": ["--script", {}] }} }} }} }}"#,
+                serde_json::Value::from(fake.display().to_string()),
+                serde_json::Value::from(script)
             ),
         )
         .expect("the shot's settings");
@@ -719,7 +739,13 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     let mut shell = None;
     let window = cx
         .open_offscreen_window(
-            size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)),
+            size(
+                px(match (view, query) {
+                    ("findings", "narrow") => NARROW_WINDOW,
+                    _ => theme::WINDOW_WIDTH,
+                }),
+                px(theme::WINDOW_HEIGHT),
+            ),
             |window, cx| {
                 let boot = Boot::for_test(workspace, &user_dir);
                 if view == "agents" {
@@ -1863,6 +1889,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         })
         .expect("the window is open");
     }
+    if view == "findings" {
+        sample_findings(&mut cx, window.into(), &shell, query, folder);
+    }
     if view == "diagrams" {
         let folder = folder.canonicalize().expect("the folder exists");
         cx.update_window(window.into(), |_, window, cx| {
@@ -2108,6 +2137,298 @@ fn sample_plan(
         "menu" => shell.toggle_plan_menu(&id, RequestId(1), cx),
         "changes" => shell.toggle_plan_changes(&id, ix, newest, cx),
         "tab" => shell.open_plan(&id, plan, cx),
+        _ => {}
+    }
+}
+
+/// The width that leaves the chat about 340.
+const NARROW_WINDOW: f32 = 900.;
+
+const ORDERS: &str = "use crate::audit;\nuse crate::models::{Order, RefundRequest};\n\n\
+    /// Gives money back for an order.\n\
+    pub async fn refund(id: OrderId, req: RefundRequest) -> Result<Refund, ApiError> {\n\
+    \x20   let order = store.get(id).await?;\n\
+    \x20   if req.amount > order.total {\n\
+    \x20       return Err(ApiError::TooMuch);\n\
+    \x20   }\n\
+    \x20   let refund = payments::refund(&order, req.amount).await?;\n\
+    \x20   store.save(&refund).await?;\n\
+    \x20   Ok(refund)\n}\n";
+const PAYMENTS: &str = "/// Asks the provider for a refund.\n\
+    pub async fn refund(order: &Order, amount: Money) -> Result<Refund, ApiError> {\n\
+    \x20   let answer = provider().post(\"/refunds\", order.id, amount).await;\n\
+    \x20   match answer {\n\
+    \x20       Ok(refund) => Ok(refund),\n\
+    \x20       Err(_) => Err(ApiError::Provider),\n\
+    \x20   }\n}\n";
+const MODELS: &str = "pub enum Currency {\n    Usd,\n    Eur,\n}\n\n\
+    impl From<&str> for Currency {\n    fn from(name: &str) -> Self {\n\
+    \x20       if name == \"EUR\" { Currency::Eur } else { Currency::Usd }\n    }\n}\n";
+
+/// The changes under review.
+fn reviewed_orders() -> String {
+    ORDERS.replace("order.total", "order.paid").replace(
+        "    Ok(refund)\n",
+        "    audit::log(&order);\n    Ok(refund)\n",
+    )
+}
+
+/// A repository with the files of `CodeReview.dc.html`, made anew.
+fn findings_folder() -> std::path::PathBuf {
+    let top = std::env::temp_dir().join("coris-shot").join("orders-api");
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(top.join("src")).expect("the sample's folder");
+    let write = |name: &str, text: &str| {
+        std::fs::write(top.join("src").join(name), text).expect("a file of the sample")
+    };
+    write("orders.rs", ORDERS);
+    write("payments.rs", PAYMENTS);
+    write("models.rs", MODELS);
+    for args in [
+        &["init", "-q", "-b", "agent/refund"][..],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "refunds"],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(["-c", "user.name=Coris", "-c", "user.email=shot@coris.dev"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&top)
+            .status();
+        assert!(git.is_ok_and(|s| s.success()), "git {args:?}");
+    }
+    write("orders.rs", &reviewed_orders());
+    write(
+        "payments.rs",
+        &PAYMENTS.replace("/// Asks the provider", "/// Asks the payment provider"),
+    );
+    top.canonicalize().expect("the folder exists")
+}
+
+const REVIEW: &str = "/code-review agent/refund against main";
+
+/// What the agent hands over, and how it fixes.
+fn findings_script(folder: &Path, query: &str) -> coris_agent::testing::Script {
+    use coris_agent::testing::{Script, Step};
+    use serde_json::json;
+    let one = |file: &str, line: u32, severity: &str, title: &str, text: &str| {
+        json!({ "file": file, "line": line, "severity": severity, "short_summary": title,
+                "summary": text })
+    };
+    let mut large = one(
+        "src/orders.rs",
+        7,
+        "important",
+        "A refund can be larger than what was paid",
+        "The amount is compared with `order.paid`, not with what is left after earlier refunds.",
+    );
+    large["failure_scenario"] = "An order of 50.00 was already refunded 30.00. A second request \
+        for 30.00 passes the check, and the customer gets 60.00 back."
+        .into();
+    let twice = one(
+        "src/payments.rs",
+        3,
+        "important",
+        "Two requests at the same time refund twice",
+        "Nothing holds the order while the provider answers.",
+    );
+    let list = match query {
+        "none" => json!([]),
+        "many" => {
+            let level = |i: usize| match i {
+                0..3 => "important",
+                3..24 => "nit",
+                _ => "pre_existing",
+            };
+            let more = |i: usize| {
+                one(
+                    "src/orders.rs",
+                    1 + (i % 12) as u32,
+                    level(i),
+                    &format!("Finding {}", i + 1),
+                    "x",
+                )
+            };
+            (0..30).map(more).collect()
+        }
+        _ => json!([
+            large,
+            twice.clone(),
+            one(
+                "src/payments.rs",
+                6,
+                "nit",
+                "The error hides the provider\u{2019}s reason",
+                "`Err(_)` drops it.",
+            ),
+            one(
+                "src/models.rs",
+                8,
+                "pre_existing",
+                "An unknown currency becomes USD",
+                "Every other name is taken for dollars.",
+            ),
+        ]),
+    };
+    let fixed = reviewed_orders().replace(
+        "    if req.amount > order.paid {\n",
+        "    let left = order.paid - order.refunded;\n    if req.amount > left {\n",
+    );
+    let review = match query {
+        "stopped" => vec![Step::say("", &["Reading the changes."]), Step::WaitCancel],
+        "failed" => vec![Step::say("", &["Reading the changes."]), Step::Exit(1)],
+        _ => vec![Step::findings("r1", list)],
+    };
+    Script::new()
+        .on_prompt(REVIEW, review)
+        .on_prompt("/code-review", vec![Step::findings("r2", json!([twice]))])
+        .on_prompt(
+            "*",
+            vec![
+                Step::EditBehindBack {
+                    tool_call: "e1".into(),
+                    path: folder.join("src/orders.rs"),
+                    text: fixed,
+                },
+                Step::say(
+                    "",
+                    &["This needs a lock in the database. I did not change the schema."],
+                ),
+            ],
+        )
+}
+
+/// The cards of `CodeReview.dc.html`, by a session of the fake agent.
+fn sample_findings(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    query: &str,
+    folder: &Path,
+) {
+    use coris_agent::{Entry, OutgoingMessage, SessionState};
+    let id = cx
+        .update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let composer = shell.new_composer("Fake", window, cx);
+                let start = crate::agent_sessions::StartSession {
+                    agent_id: "fake".into(),
+                    folder: folder.into(),
+                    workdir: coris_agent::SessionWorkdir::Project(folder.into()),
+                    run_mode: coris_agent::RunMode::Chat,
+                    task: REVIEW.into(),
+                    attachments: Vec::new(),
+                    setup: None,
+                    attempt: None,
+                    choices: Vec::new(),
+                    folders: Vec::new(),
+                };
+                shell
+                    .agents
+                    .update(cx, |a, cx| a.start(start, composer, cx))
+            })
+        })
+        .expect("the window is open")
+        .expect("the fake agent starts");
+    let agents = cx.update(|cx| shell.read(cx).agents.clone());
+    let wait = |cx: &mut VisualTestAppContext,
+                done: &dyn Fn(&crate::agent_sessions::SessionView) -> bool| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(50));
+            if cx.update(|cx| agents.read(cx).session(&id).is_some_and(done)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the sample of {query:?} did not get there");
+    };
+    if query == "stopped" {
+        wait(cx, &|s| {
+            let mut entries = s.conversation.entries().iter();
+            entries.any(|e| matches!(e, Entry::Agent { .. }))
+        });
+        cx.update(|cx| agents.read(cx).cancel(&id));
+    }
+    wait(cx, &|s| {
+        s.reviews().next().is_some() && !s.info.state.is_live_turn()
+    });
+    let fix = |cx: &mut VisualTestAppContext, ids: &[u32]| {
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.change_card(&id, "r1", |c| c.open.clear(), cx);
+                a.fix_findings(&id, "r1", ids, cx).expect("it goes out")
+            })
+        });
+        wait(cx, &|s| {
+            let ends = s.conversation.entries().iter();
+            ends.filter(|e| matches!(e, Entry::TurnEnd { .. })).count() == 2
+                && s.info.state == SessionState::Idle
+        });
+    };
+    let card = |cx: &mut VisualTestAppContext,
+                change: fn(&mut crate::agent_sessions::findings::CardView)| {
+        cx.update(|cx| agents.update(cx, |a, cx| a.change_card(&id, "r1", change, cx)));
+    };
+    match query {
+        "" | "narrow" => card(cx, |c| {
+            c.open.insert(0);
+        }),
+        "ticked" => card(cx, |c| c.ticked = [0, 1].into()),
+        "fixed" => {
+            fix(cx, &[0, 1]);
+            cx.update(|cx| agents.update(cx, |a, cx| a.dismiss_findings(&id, "r1", &[2], cx)));
+        }
+        "moved" => {
+            let orders = format!(
+                "//! Orders.\n//!\n//! And refunds.\n\n\n{}",
+                reviewed_orders()
+            );
+            let payments = PAYMENTS.replace(
+                "    let answer = provider().post(\"/refunds\", order.id, amount).await;\n",
+                "",
+            );
+            let write = |name: &str, text: &str| {
+                std::fs::write(folder.join("src").join(name), text).expect("a file")
+            };
+            write("orders.rs", &orders);
+            write("payments.rs", &payments);
+            std::fs::remove_file(folder.join("src/models.rs")).expect("a file");
+            cx.update(|cx| {
+                shell.update(cx, |s, cx| {
+                    s.findings_touched(|_| true, std::time::Duration::ZERO, cx)
+                })
+            });
+        }
+        "again" => {
+            cx.update(|cx| {
+                agents.update(cx, |a, cx| {
+                    let again = OutgoingMessage::text("/code-review");
+                    a.send_message(&id, again, false, cx).expect("it goes out")
+                })
+            });
+            wait(cx, &|s| {
+                s.reviews().count() == 2 && !s.info.state.is_live_turn()
+            });
+        }
+        "diff" | "review" => {
+            if query == "review" {
+                fix(cx, &[0]);
+            }
+            // The repository and the places are read first.
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(100));
+            }
+            cx.update_window(window, |_, window, cx| {
+                shell.update(cx, |s, cx| match query {
+                    "review" => s.review_fix(&id, "r1", 0, 2, window, cx),
+                    _ => s.show_finding(&id, "r1", 0, window, cx),
+                })
+            })
+            .expect("the window is open");
+        }
         _ => {}
     }
 }
