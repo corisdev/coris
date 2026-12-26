@@ -622,13 +622,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let run = self.tasks.runs.get(id);
+        let target = run.and_then(|run| self.task_target(&run.task.folder, cx));
+        if let Some((session, _)) = target {
+            self.send_run_to(&session, id, window, cx);
+        }
+    }
+
+    /// The same to a session that is known.
+    pub(crate) fn send_run_to(
+        &mut self,
+        session: &SessionId,
+        id: RunId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(run) = self.tasks.runs.get(id) else {
             return;
         };
         let RunState::Failed { code, .. } = run.state else {
-            return;
-        };
-        let Some((session, _)) = self.task_target(&run.task.folder, cx) else {
             return;
         };
         let lines: Vec<String> = match run.terminal.and_then(|t| self.task_pane(t)) {
@@ -642,7 +654,7 @@ impl Shell {
                 .collect(),
         };
         let message = coris_agent::task_failure_message(&run.command, code, &run.place, &lines);
-        self.add_to_composer(&session, message, window, cx);
+        self.add_to_composer(session, message, window, cx);
     }
 
     /// Shows a session with `message` in its box, after what is there. The

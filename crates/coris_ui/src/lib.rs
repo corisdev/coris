@@ -10,6 +10,7 @@
 //! the placeholder data in [`sample`]; only tab selection works.
 
 mod adapter_updates;
+mod after_turn;
 mod agent_sessions;
 mod agent_usage;
 mod appearance_view;
@@ -126,6 +127,7 @@ mod terminal_view;
 mod terminals;
 mod test_marks;
 mod testing;
+mod tests_line;
 mod tests_panel;
 mod theme;
 mod theme_picker;
@@ -800,6 +802,7 @@ impl Shell {
             this.agent_lines_follow(cx);
             this.task_outputs_follow(cx);
             this.timeline_edits(cx);
+            this.after_turn_look(cx);
         })
         .detach();
         let watcher = boot.watch.then(|| Self::watch(window, cx)).flatten();

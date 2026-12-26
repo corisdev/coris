@@ -18,6 +18,7 @@ use crate::pictures::{self, LeftOut, ToolPicture};
 use crate::plan::{PlanReview, PlanState};
 use crate::pull_request::PrLine;
 use crate::saved::Marks;
+use crate::tests_line::TestsLine;
 use crate::{RequestId, now_millis};
 
 /// One entry of the transcript.
@@ -124,6 +125,8 @@ pub enum Entry {
     Session(Box<SessionStep>),
     /// What became of the branch's pull request (`074`).
     PullRequest(PrLine),
+    /// The tests that ran after the turn (`082`).
+    Tests(TestsLine),
 }
 
 impl Entry {
@@ -321,6 +324,7 @@ impl Entry {
             Entry::Session(step) if step.waits() => {
                 step.state = StepState::NotDone(Why::TurnEnded);
             }
+            Entry::Tests(line) if line.is_open() => line.close(),
             _ => return false,
         }
         true
@@ -891,6 +895,9 @@ pub enum Update {
     Session(Box<SessionStep>),
     /// What became of the pull request (`074`).
     PullRequest(PrLine),
+    /// The tests after a turn (`082`): a new line, or the one with its id
+    /// as it is now.
+    Tests(TestsLine),
     /// Stamped with the time it is applied.
     SelfStarted {
         reason: Option<String>,
@@ -1108,6 +1115,22 @@ impl Conversation {
     pub fn waiting_steps(&self) -> impl Iterator<Item = &SessionStep> {
         self.entries.iter().filter_map(|e| match e {
             Entry::Session(step) if step.waits() => Some(step.as_ref()),
+            _ => None,
+        })
+    }
+
+    /// The entry of the line [`TestsLine::id`] names (`082`).
+    pub fn tests_at(&self, id: u64) -> Option<usize> {
+        self.entries
+            .iter()
+            .rposition(|e| matches!(e, Entry::Tests(line) if line.id == id))
+    }
+
+    /// The last line about tests, until another turn begins (`082` US1.5).
+    pub fn tests_line(&self) -> Option<&TestsLine> {
+        let of_turn = self.entries.iter().rev().take_while(|e| !e.begins_turn());
+        of_turn.into_iter().find_map(|e| match e {
+            Entry::Tests(line) => Some(line),
             _ => None,
         })
     }
@@ -1445,6 +1468,13 @@ impl Conversation {
                 self.push(Entry::Session(step))
             }
             Update::PullRequest(line) => self.push(Entry::PullRequest(line)),
+            Update::Tests(line) => match self.tests_at(line.id) {
+                Some(i) => {
+                    self.entries[i] = Entry::Tests(line);
+                    vec![Change::Changed(i)]
+                }
+                None => self.push(Entry::Tests(line)),
+            },
             Update::SelfStarted { reason } => self.push(Entry::SelfStarted { reason, at: now }),
             Update::TurnSummary { turn } => self.push(Entry::TurnSummary { turn }),
             Update::TurnEnd { model, cost } => {
@@ -1542,6 +1572,16 @@ impl Conversation {
             }
             None => Vec::new(),
         }
+    }
+
+    /// Unix milliseconds when what began the newest turn was sent.
+    pub fn turn_began_at(&self) -> Option<u64> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::User { at, .. } | Entry::SelfStarted { at, .. } if entry.begins_turn() => {
+                Some(*at)
+            }
+            _ => None,
+        })
     }
 
     /// Start, steps and the rest of the record of the turn ending now.
@@ -3052,6 +3092,7 @@ mod tests {
         );
         c.apply_at(Update::UserPrompt("second".into()), 10_000);
         c.apply_at(Update::ToolCall(tool("t1")), 10_100);
+        assert_eq!(c.turn_began_at(), Some(10_000));
         c.apply_at(Update::ToolCall(tool("t2")), 10_200);
         c.apply_at(Update::ToolCall(tool("t3")), 10_300);
         c.apply_at(

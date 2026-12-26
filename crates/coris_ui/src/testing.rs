@@ -47,6 +47,8 @@ const AT_MOST: Duration = Duration::from_secs(1);
 const LAST_OUTPUT: Duration = Duration::from_secs(2);
 /// How often Run All Tests looks whether all folders are read.
 const LISTING_CHECK: Duration = Duration::from_millis(50);
+/// The files on disk are tested, not what is in the editor.
+pub(crate) const UNSAVED: &str = "without unsaved changes";
 
 /// What the tests need in one window.
 pub(crate) struct Tests {
@@ -70,7 +72,7 @@ pub(crate) struct Tests {
     /// For Run Last Test Again.
     last: Vec<Pick>,
     /// Where the reporters of Vitest and Jest are written.
-    reporters: PathBuf,
+    pub(crate) reporters: PathBuf,
     /// Counts what changes the rows of the view.
     pub(crate) version: u64,
     pub(crate) view: crate::tests_panel::View,
@@ -106,6 +108,25 @@ struct Running {
     over: Option<Vec<Event>>,
     /// Whether the program that ended says that all went well.
     exited: Option<bool>,
+}
+
+/// What became of [`Shell::begin_tests`].
+pub(crate) struct Begun {
+    /// Or why it did not start, when `cannot` does not say it.
+    pub(crate) run: Result<TestRunId, Option<String>>,
+    /// Why some of the tests, or all, are not run.
+    pub(crate) cannot: Option<CannotRun>,
+    pub(crate) unsaved: bool,
+}
+
+impl Default for Begun {
+    fn default() -> Self {
+        Self {
+            run: Err(None),
+            cannot: None,
+            unsaved: false,
+        }
+    }
 }
 
 /// What a row of the run list ran, and its terminal, for Show Output.
@@ -151,6 +172,11 @@ impl Tests {
     /// Whether some folder is read for the first time.
     pub(crate) fn is_listing(&self, root: &Path) -> bool {
         self.listing.contains_key(root) && !self.folders.contains_key(root)
+    }
+
+    /// Whether a row of the run list is a run of tests.
+    pub(crate) fn is_test_run(&self, run: RunId) -> bool {
+        self.launched.iter().any(|l| l.run == run)
     }
 
     /// The row in the run list of a command, while there is one.
@@ -209,6 +235,27 @@ impl Tests {
     }
 }
 
+/// A folder as it was read, off the UI thread.
+pub(crate) struct ReadTests {
+    pub(crate) folder: FolderTests,
+    changed: Vec<(PathBuf, Option<SystemTime>)>,
+    dirs: Vec<PathBuf>,
+}
+
+pub(crate) fn read_tests(
+    root: &Path,
+    before: Option<&FolderTests>,
+    stop: &AtomicBool,
+) -> ReadTests {
+    let folder = list_tests(root, before, stop);
+    let changed = before.map(|before| folder.changed_since(before));
+    ReadTests {
+        changed: changed.unwrap_or_default(),
+        dirs: folder.dirs(),
+        folder,
+    }
+}
+
 /// Whether tests are looked for in a file.
 fn may_hold_tests(file: &Path) -> bool {
     let kind = file.extension().and_then(|e| e.to_str());
@@ -225,6 +272,13 @@ impl Shell {
             el.on_action(
                 cx.listener(|this, _: &RunAllTests, window, cx| this.run_all_tests(window, cx)),
             )
+        })
+        .when(!self.workspace.projects.is_empty(), |el| {
+            el.on_action(cx.listener(
+                |this, _: &crate::after_turn::RunTestsAfterEachTurn, window, cx| {
+                    this.open_after_turn_commands(window, cx)
+                },
+            ))
         })
         .when(self.tests.results.any_failed(), |el| {
             el.on_action(
@@ -286,7 +340,7 @@ impl Shell {
         }
     }
 
-    fn want_tests(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn want_tests(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.tests.wanted.insert(root.clone()) {
             self.list_tests_soon(root, Duration::ZERO, cx);
         }
@@ -344,18 +398,9 @@ impl Shell {
                 this.tests.folders.get(&place).cloned()
             });
             let Ok(before) = before else { return };
-            let read = move || {
-                let folder = list_tests(&place, before.as_deref(), &stop);
-                let changed = before.map(|before| folder.changed_since(&before));
-                let dirs = folder.dirs();
-                (folder, changed.unwrap_or_default(), dirs)
-            };
-            let (folder, changed, dirs) =
-                cx.background_executor().spawn(async move { read() }).await;
-            this.update(cx, |this, cx| {
-                this.tests_listed(folder, &changed, &dirs, cx)
-            })
-            .ok();
+            let read = async move { read_tests(&place, before.as_deref(), &stop) };
+            let read = cx.background_executor().spawn(read).await;
+            this.update(cx, |this, cx| this.tests_listed(read, cx)).ok();
         });
         let job = Listing {
             first,
@@ -367,24 +412,23 @@ impl Shell {
         self.tests.listing.insert(root, job);
     }
 
-    fn tests_listed(
-        &mut self,
-        mut folder: FolderTests,
-        changed: &[(PathBuf, Option<SystemTime>)],
-        dirs: &[PathBuf],
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn tests_listed(&mut self, read: ReadTests, cx: &mut Context<Self>) {
+        let ReadTests {
+            mut folder,
+            changed,
+            dirs,
+        } = read;
         let root = folder.root.clone();
         let again = self.tests.listing.remove(&root).is_some_and(|j| j.again);
         if let Some(before) = self.tests.folders.get(&root) {
             folder.keep_found(before);
         }
-        self.tests.results.files_changed(&folder, changed);
+        self.tests.results.files_changed(&folder, &changed);
         self.tests.results.listed(&folder);
         self.tests.folders.insert(root.clone(), Arc::new(folder));
         self.tests.version += 1;
         if let Some(watcher) = &self.watcher {
-            match watcher.borrow_mut().watch_tree(&root, dirs) {
+            match watcher.borrow_mut().watch_tree(&root, &dirs) {
                 Ok(()) => self.tests.not_watched.remove(&root),
                 Err(_) => self.tests.not_watched.insert(root.clone()),
             };
@@ -488,21 +532,44 @@ impl Shell {
             toast::show(Toast::note("Tests are already running"), window, cx);
             return;
         }
-        let Some(folder) = self.tests.folders.get(&root).cloned() else {
-            return;
-        };
-        let (commands, cannot) = commands(&folder, &picks, &self.tests.reporters);
-        if let Some(why) = cannot {
+        let begun = self.begin_tests(&root, picks, false, window, cx);
+        if let Some(why) = begun.cannot {
             self.tell_tests_cannot_run(&root, why, window, cx);
         }
+        if let Err(Some(error)) = begun.run {
+            let toast = Toast::error("Could not run the tests").detail(error);
+            toast::show(toast, window, cx);
+        }
+    }
+
+    /// Starts `picks`, all in `root`, where no other tests run. What is to be
+    /// told is the caller's. `by_itself`: after a turn (`082`), so nothing is
+    /// brought to the front.
+    pub(crate) fn begin_tests(
+        &mut self,
+        root: &Path,
+        picks: Vec<Pick>,
+        by_itself: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Begun {
+        let root = root.to_path_buf();
+        let Some(folder) = self.tests.folders.get(&root).cloned() else {
+            return Begun::default();
+        };
+        let (commands, cannot) = commands(&folder, &picks, &self.tests.reporters);
+        let mut begun = Begun {
+            cannot,
+            ..Begun::default()
+        };
         if commands.is_empty() {
-            return;
+            return begun;
         }
         if commands.iter().any(|c| c.tool != Tool::Cargo)
             && let Err(error) = write_reporters(&self.tests.reporters)
         {
-            let toast = Toast::error("Could not run the tests").detail(error.to_string());
-            return toast::show(toast, window, cx);
+            begun.run = Err(Some(error.to_string()));
+            return begun;
         }
 
         let editors = self.editors.read(cx);
@@ -527,8 +594,14 @@ impl Shell {
                     terminal: None,
                     send_to: None,
                 });
-                if unsaved {
-                    self.tasks.runs.noted(run, "without unsaved changes");
+                let note = match (by_itself, unsaved) {
+                    (false, false) => None,
+                    (false, true) => Some(UNSAVED.to_owned()),
+                    (true, false) => Some("after a turn".to_owned()),
+                    (true, true) => Some(format!("after a turn, {UNSAVED}")),
+                };
+                if let Some(note) = note {
+                    self.tasks.runs.noted(run, &note);
                 }
                 run
             })
@@ -545,8 +618,42 @@ impl Shell {
             over: None,
             exited: None,
         });
-        self.start_test_command(id, true, window, cx);
+        self.start_test_command(id, !by_itself, window, cx);
         cx.notify();
+        begun.run = Ok(id);
+        begun.unsaved = unsaved;
+        begun
+    }
+
+    /// Why tests of `root` are not run, and what more there is to say.
+    pub(crate) fn why_tests_cannot_run(&self, root: &Path, why: &CannotRun) -> (String, String) {
+        match why {
+            CannotRun::NotInstalled { tool, dir } => {
+                let place = match dir.strip_prefix(root) {
+                    Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
+                    _ => folder_name(self, root),
+                };
+                (
+                    format!("{} is not installed in {place}", tool.label()),
+                    "Nothing was downloaded".into(),
+                )
+            }
+            CannotRun::TooOld {
+                tool,
+                version,
+                needed,
+            } => {
+                let tool = tool.label();
+                (
+                    format!("{tool} {version} is too old"),
+                    format!("Running tests here needs {tool} {needed} or newer"),
+                )
+            }
+            CannotRun::SkippedInCode => (
+                "The test is skipped in the code".into(),
+                "Nothing ran".into(),
+            ),
+        }
     }
 
     fn tell_tests_cannot_run(
@@ -556,14 +663,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (text, detail) = self.why_tests_cannot_run(root, &why);
         let toast = match why {
-            CannotRun::NotInstalled { tool, dir } => {
-                let place = match dir.strip_prefix(root) {
-                    Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
-                    _ => folder_name(self, root),
-                };
-                let text = format!("{} is not installed in {place}", tool.label());
-                let toast = Toast::warning(text).detail("Nothing was downloaded");
+            CannotRun::NotInstalled { dir, .. } => {
+                let toast = Toast::warning(text).detail(detail);
                 match self.install_task(root, &dir) {
                     Some(key) => {
                         let shell = cx.entity().downgrade();
@@ -581,25 +684,15 @@ impl Shell {
                     None => toast,
                 }
             }
-            CannotRun::TooOld {
-                tool,
-                version,
-                needed,
-            } => {
-                let tool = tool.label();
-                Toast::warning(format!("{tool} {version} is too old"))
-                    .detail(format!("Running tests here needs {tool} {needed} or newer"))
-            }
-            CannotRun::SkippedInCode => {
-                Toast::note("The test is skipped in the code").detail("Nothing ran")
-            }
+            CannotRun::TooOld { .. } => Toast::warning(text).detail(detail),
+            CannotRun::SkippedInCode => Toast::note(text).detail(detail),
         };
         toast::show(toast, window, cx);
     }
 
     /// The install task of `033` for a package: its own, or that of a
     /// directory above it.
-    fn install_task(&self, root: &Path, dir: &Path) -> Option<TaskKey> {
+    pub(crate) fn install_task(&self, root: &Path, dir: &Path) -> Option<TaskKey> {
         let folder = self.tasks.folders.iter().find(|f| f.root == root)?;
         let source = (folder.sources.iter())
             .filter(|s| s.file.file_name().is_some_and(|n| n == "package.json"))
@@ -786,6 +879,7 @@ impl Shell {
             for run in self.tests.running.remove(at).runs {
                 self.tasks.runs.not_run(run, None);
             }
+            self.after_turn_look(cx);
         }
         cx.notify();
     }
@@ -814,6 +908,7 @@ impl Shell {
         });
         self.tests.results.command_ended(id, true, false);
         self.tests.version += 1;
+        self.after_turn_look(cx);
         cx.notify();
     }
 
@@ -922,9 +1017,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Ok(session) = self.send_target(root, cx) else {
-            return;
-        };
+        if let Ok(session) = self.send_target(root, cx) {
+            self.send_tests_to(&session, root, ids, window, cx);
+        }
+    }
+
+    /// The same to a session that is known.
+    pub(crate) fn send_tests_to(
+        &mut self,
+        session: &SessionId,
+        root: &Path,
+        ids: Vec<TestId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let relative = |file: &Path| {
             let file = file.strip_prefix(root).unwrap_or(file);
             file.display().to_string()
@@ -950,7 +1056,7 @@ impl Shell {
         let picks: Vec<Pick> = ids.into_iter().map(Pick::Item).collect();
         let command = self.test_commands(&picks);
         let message = test_failures_message(&folder_name(self, root), &failed, &command);
-        self.add_to_composer(&session, message, window, cx);
+        self.add_to_composer(session, message, window, cx);
     }
 
     /// The errors that kept a run from being built, each with its place.
@@ -978,12 +1084,26 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let root = self.tests.results.run(id).map(|run| run.root.clone());
+        if let Some(Ok(session)) = root.map(|root| self.send_target(&root, cx)) {
+            self.send_build_to(&session, id, window, cx);
+        }
+    }
+
+    /// The same to a session that is known.
+    pub(crate) fn send_build_to(
+        &mut self,
+        session: &SessionId,
+        id: TestRunId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(run) = self.failed_command(id) else {
             return;
         };
         let errors = self.build_errors(id, cx);
         if errors.is_empty() {
-            return self.send_run_to_agent(run, window, cx);
+            return self.send_run_to(session, run, window, cx);
         }
         let Some(of) = self.tasks.runs.get(run) else {
             return;
@@ -991,11 +1111,8 @@ impl Shell {
         let RunState::Failed { code, .. } = of.state else {
             return;
         };
-        let Ok(session) = self.send_target(&of.root, cx) else {
-            return;
-        };
         let message = task_failure_message(&of.command, code, &of.place, &errors);
-        self.add_to_composer(&session, message, window, cx);
+        self.add_to_composer(session, message, window, cx);
     }
 }
 

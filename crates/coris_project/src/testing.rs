@@ -2,6 +2,7 @@
 //! files, run by its own tool, and what became of them. Listing never starts
 //! a program (constitution III); [`commands`] only says what to start.
 
+mod after_turn;
 mod command;
 mod read;
 mod results;
@@ -14,6 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+pub use after_turn::{
+    Base, Choice, Due, Next, Started, Turns, WaitsFor, commands_after, package_names, picks_after,
+};
 pub use command::{CannotRun, TestCommand, commands, write_reporters};
 pub use read::{Event, Failure, Place, Reader};
 pub use results::{

@@ -41,6 +41,7 @@ pub mod suggestion;
 pub mod tasks;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+mod tests_line;
 pub mod transcript;
 mod worktree;
 
@@ -96,6 +97,7 @@ pub use tasks::{
     BackgroundTask, End, EndingTasks, OutputPlace, StoppedBy, TaskChange, TaskId, TaskKind,
     TaskList, TaskOutput, TaskState, ending,
 };
+pub use tests_line::{TestsLine, TestsState, TestsStopped, Tone};
 pub use transcript::{
     CacheClock, Category, Collapsed, ContextReport, McpToolUsage, ReopenNotice, before_clear_copy,
     cache_clock, collapse, context_fill, context_report, entry_markdown, first_lines, fork_summary,

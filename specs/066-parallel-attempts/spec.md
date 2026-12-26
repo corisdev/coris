@@ -16,7 +16,7 @@
 
 ### Session 2026-12-22
 
-- Q: Where does “Tests” in Compare come from? → A: The last test run Coris saw in that attempt's worktree: a test task run from Tasks (`033`), or a command the agent ran that Coris recognises as a test command, with its passed / failed counts when the output gives them; “—” when none (card 6: “the last test run Coris saw”).
+- Q: Where does “Tests” in Compare come from? → A: The last test run Coris saw in that attempt's worktree: a test task run from Tasks (`033`), or a command the agent ran that Coris recognises as a test command, with its passed / failed counts when the output gives them, or a run of the Tests view there (`077`), started by the user or after a turn (`082`); “—” when none (card 6: “the last test run Coris saw”).
 - Q: What does “Keep” do to the code? → A: Nothing yet (card 6): it marks that attempt as the session, archives the others (`065` Archive, branches kept since unmerged) and opens Review diff for the kept one. Merging is the user's next step, as for any session.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -77,7 +77,7 @@ Both agents finished. The user opens Compare, sees size, tests, time and tokens 
 - **FR-004**: Compare MUST be offered once two attempts have changes, and MUST open an editor tab with per-attempt Changes, Tests, Time, Tokens and Keep, and the files touched by any attempt with per-attempt sizes.
 - **FR-005**: A file in Compare MUST open a read-only three-way view of base and two attempts.
 - **FR-006**: Keep MUST make the chosen attempt the session, archive the others without deleting their branches, and open Review diff; it MUST NOT merge anything.
-- **FR-007**: Tests MUST show the last test run Coris saw in that worktree, Tokens only what the agent reported; otherwise “—”, never estimated.
+- **FR-007**: Tests MUST show the last test run Coris saw in that worktree, whoever started it: the agent, a task, or the Tests view, also after a turn (`077`, `082`); Tokens only what the agent reported; otherwise “—”, never estimated.
 
 ### Key Entities
 

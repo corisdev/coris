@@ -127,6 +127,11 @@ pub const CATALOGUE: &[CatalogueAction] = {
         entry("tests::RunAllTests", "Run All Tests", General),
         entry("tests::RunFailedTests", "Run Failed Tests", General),
         entry("tests::RunLastTests", "Run Last Test Again", General),
+        entry(
+            "tests::RunTestsAfterEachTurn",
+            "Run Tests After Each Turn\u{2026}",
+            General,
+        ),
         entry("agent::NewSession", "New Session", Sessions),
         entry("agent::StopTurn", "Stop Turn", Sessions),
         entry("menu::OpenSideChat", "Open Side Chat", Sessions),
@@ -1317,6 +1322,8 @@ mod tests {
                             | "tests::RunAllTests"
                             | "tests::RunFailedTests"
                             | "tests::RunLastTests"
+                            // `082`.
+                            | "tests::RunTestsAfterEachTurn"
                             | "tests::RunTestAtCursor"
                             | "tests::RunTestsInFile"
                             // `071`.

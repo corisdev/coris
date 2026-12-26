@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Entry, SessionUsage, ToolStatus};
+use crate::{Entry, SessionUsage, TestsState, ToolStatus};
 
 /// The most attempts of one task.
 pub const MAX_ATTEMPTS: usize = 4;
@@ -99,7 +99,7 @@ impl TestCounts {
     }
 }
 
-/// The last test run an attempt's agent made: when it ended, and its
+/// The last test run an attempt's agent made, or Coris after a turn: when it ended, and its
 /// counts when the output gives them, else whether it passed
 /// (clarification: "the last test run Coris saw").
 pub fn last_agent_test(entries: &[Entry]) -> Option<(u64, Result<TestCounts, bool>)> {
@@ -112,6 +112,20 @@ pub fn last_agent_test(entries: &[Entry]) -> Option<(u64, Result<TestCounts, boo
                 test_counts(&call.output.join("\n")).ok_or(call.status == ToolStatus::Completed);
             Some((call.ended_at.unwrap_or(call.started_at), result))
         }
+        // Those that Coris ran after a turn (`082` US3.3).
+        Entry::Tests(line) => match line.state {
+            TestsState::Done {
+                passed, failed, at, ..
+            } => Some((
+                at,
+                Ok(TestCounts {
+                    passed: passed as u32,
+                    failed: failed as u32,
+                }),
+            )),
+            TestsState::DidNotBuild | TestsState::DidNotStart => Some((line.id, Err(false))),
+            _ => None,
+        },
         _ => None,
     })
 }
@@ -300,6 +314,33 @@ mod tests {
         );
         let entries = [call("npm test", "boom", ToolStatus::Failed, 7)];
         assert_eq!(last_agent_test(&entries), Some((8, Err(false))));
+        // `082` US3.3: the run after the turn is a later one.
+        let line = |state| {
+            Entry::Tests(crate::TestsLine {
+                id: 9,
+                what: vec!["api".into()],
+                state,
+                notes: Vec::new(),
+            })
+        };
+        let mut entries = entries.to_vec();
+        entries.push(line(TestsState::Done {
+            passed: 41,
+            failed: 2,
+            skipped: 0,
+            ms: 12_000,
+            at: 30,
+        }));
+        let counts = TestCounts {
+            passed: 41,
+            failed: 2,
+        };
+        assert_eq!(last_agent_test(&entries), Some((30, Ok(counts))));
+        // One that waits or was stopped tells nothing.
+        entries.push(line(TestsState::Waiting { turn: false }));
+        assert_eq!(last_agent_test(&entries), Some((30, Ok(counts))));
+        entries.push(line(TestsState::DidNotBuild));
+        assert_eq!(last_agent_test(&entries), Some((9, Err(false))));
     }
 
     #[test]

@@ -117,6 +117,13 @@ pub enum AgentSessionsEvent {
     },
     /// What came of a login or a logout (`085`).
     Login { agent: String, news: LoginNews },
+    /// A turn starts, or ended without a message of the queue that follows
+    /// it (`082`).
+    Turn {
+        id: SessionId,
+        turn: u32,
+        end: Option<coris_agent::TurnOutcome>,
+    },
     /// Something to tell in a toast (`064`).
     Notice { error: bool, text: String },
     /// A restored message goes back into the session's composer (`064`).
@@ -346,6 +353,9 @@ pub struct SessionView {
     /// The worktree being set up, or set up with its commands skipped
     /// (`065` US1).
     pub setup: Option<crate::worktree_run::SetupView>,
+    /// A step of the worktree's setup was left out: no tests run there by
+    /// themselves (`082`).
+    pub not_set_up: bool,
     /// What stands over the message box about a check of the running app
     /// (`088`).
     pub check: crate::browser_check::CheckState,
@@ -444,6 +454,7 @@ impl SessionView {
             missing_checkpoints: None,
             fork_context: None,
             setup: None,
+            not_set_up: false,
             check: Default::default(),
             handed: false,
             split_open: false,
@@ -2093,6 +2104,13 @@ impl AgentSessions {
                     on.end_turn(outcome == coris_agent::TurnOutcome::Stopped);
                 }
                 let next = session.info.queue.after_turn(outcome);
+                if next.is_none() && !side {
+                    cx.emit(AgentSessionsEvent::Turn {
+                        id: id.clone(),
+                        turn: session.turn,
+                        end: Some(outcome),
+                    });
+                }
                 self.dirty.insert(id.clone());
                 self.part_ended(id, outcome);
                 if let Some(row) = next {
@@ -2190,6 +2208,13 @@ impl AgentSessions {
             SessionEvent::TurnStarted(turn) => {
                 session.turn = turn;
                 session.begin_fix(turn);
+                if !side {
+                    cx.emit(AgentSessionsEvent::Turn {
+                        id: id.clone(),
+                        turn,
+                        end: None,
+                    });
+                }
             }
             SessionEvent::FixEnded {
                 turn,
@@ -3719,6 +3744,29 @@ impl AgentSessions {
         Some(move || adapters::install(&dir, &id, &recipe, &version, &env, &command))
     }
 
+    /// Shows the line about the tests after a turn (`082`), in the place of
+    /// the one with its id. The transcript is the driver's while the agent
+    /// has the session.
+    pub(crate) fn show_tests(&mut self, id: &SessionId, line: coris_agent::TestsLine) {
+        let connected = self.session(id).is_some_and(|s| s.info.connected);
+        match self.process_of(id).filter(|_| connected) {
+            Some(process) => process.show_tests(id, line),
+            None => {
+                if let Some(session) = self.session_mut(id) {
+                    let at = session.conversation.tests_at(line.id);
+                    let entry = Entry::Tests(line);
+                    match at.and_then(|at| at.checked_sub(session.base)) {
+                        Some(at) => {
+                            session.mirror(vec![(Change::Changed(at), entry)]);
+                        }
+                        None => session.push_local(entry),
+                    }
+                }
+            }
+        }
+        self.mark_dirty(id);
+    }
+
     pub(crate) fn mark_dirty(&mut self, id: &SessionId) {
         self.dirty.insert(id.clone());
     }
@@ -4412,6 +4460,21 @@ impl crate::Shell {
             AgentSessionsEvent::Login { agent, news } => {
                 self.on_login_news(agent, news, window, cx)
             }
+            AgentSessionsEvent::Turn { id, turn, end } => match end {
+                None => {
+                    // This event may come late, and the agent be faster.
+                    let session = self.agents.read(cx).session(id);
+                    let sent = session.and_then(|s| s.conversation.turn_began_at());
+                    // To the next millisecond: what the user wrote just
+                    // before is no change of the agent.
+                    let sent = sent.map(|sent| std::time::Duration::from_millis(sent + 1));
+                    let at = sent.map_or_else(std::time::SystemTime::now, |sent| {
+                        std::time::UNIX_EPOCH + sent
+                    });
+                    self.tests_turn_started(id, *turn, at, cx)
+                }
+                Some(outcome) => self.tests_turn_ended(id, *turn, *outcome, cx),
+            },
             AgentSessionsEvent::Notice { error, text } => {
                 let toast = if *error {
                     crate::toast::Toast::error(text.clone())

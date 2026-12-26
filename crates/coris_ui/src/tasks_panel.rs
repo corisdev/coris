@@ -471,7 +471,10 @@ fn run_row(shell: &Shell, run: &TaskRun, cx: &mut Context<Shell>) -> AnyElement 
         (Some(note), RunState::NotRun) => note.clone(),
         _ => run.state.text(Instant::now(), run.started),
     };
-    let label = format!("{} {} {state}", run.name, run.place);
+    let label = match output_gap(run).filter(|_| run.is_test) {
+        Some(note) => format!("{} {} {note} {state}", run.name, run.place),
+        None => format!("{} {} {state}", run.name, run.place),
+    };
     let count = shell.lsp.read(cx).registry.run_count(n);
     let mut problems = (count > 0).then(|| problem_number(run, count, cx));
     let status: AnyElement = match run.state {

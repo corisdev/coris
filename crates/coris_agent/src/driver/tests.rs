@@ -6147,6 +6147,36 @@ fn a_line_about_the_pull_request_is_not_told_to_the_agent() {
     assert_eq!(log.calls(), before);
 }
 
+/// `082` FR-011: the same for the tests after a turn, whose line changes in
+/// its place.
+#[test]
+fn the_line_about_the_tests_is_not_told_to_the_agent() {
+    use crate::{TestsLine, TestsState};
+    let tmp = dir();
+    let script = Script::default();
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    let before = log.calls();
+    let mut line = TestsLine {
+        id: 7,
+        what: vec!["api".into()],
+        state: TestsState::Waiting { turn: false },
+        notes: Vec::new(),
+    };
+    for state in [line.state.clone(), TestsState::DidNotBuild] {
+        line.state = state;
+        h.process.show_tests(&id, line.clone());
+        h.until("the line", |e| {
+            matches!(e, AgentEvent::Session { event: SessionEvent::Conversation(changes), .. }
+                if changes.iter().any(|(_, e)| *e == Entry::Tests(line.clone())))
+        });
+        assert_eq!(h.entries(&id), [Entry::Tests(line.clone())]);
+    }
+    assert_eq!(log.calls(), before);
+}
+
 /// FR-005: the id a session was given says whose call it is.
 #[test]
 fn two_sessions_of_one_process_are_told_apart() {

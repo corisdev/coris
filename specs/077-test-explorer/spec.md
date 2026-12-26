@@ -24,7 +24,8 @@ An agent says "all tests pass". This feature lets the developer check that, test
 |---|---|
 | Debugging a test | With a debugger, not planned yet |
 | Coverage | A later spec |
-| Running tests on each save or after each agent turn | A later spec; it runs code without a click |
+| Running tests on each save | A later spec, if asked for; it runs code without a click |
+| Running tests after each agent turn | `082`, only where the user turned it on |
 | pytest, Go and other tools | A later spec, on the same parts |
 | Rust doc tests, benches, `cargo nextest` | Later; a task still runs them |
 | End-to-end tools (Playwright, Cypress) | Later |

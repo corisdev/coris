@@ -827,6 +827,45 @@ pub(crate) mod tests {
         assert_eq!(back.info.queue.rows()[0].kept, Some(KeptWhy::Closed));
     }
 
+    /// `082` FR-008: the line stays as text; what ran when Coris was closed
+    /// was stopped.
+    #[test]
+    fn the_tests_after_a_turn_are_saved_and_do_not_go_on() {
+        use crate::{TestsLine, TestsState, TestsStopped};
+        let line = |id, state| TestsLine {
+            id,
+            what: vec!["api".into()],
+            state,
+            notes: vec!["without unsaved changes".into()],
+        };
+        let done = TestsState::Done {
+            passed: 41,
+            failed: 2,
+            skipped: 0,
+            ms: 12_000,
+            at: 5,
+        };
+        let mut c = Conversation::default();
+        c.apply(Update::UserPrompt("fix it".into()));
+        c.apply(Update::Tests(line(1, TestsState::Running { since: 1 })));
+        c.apply(Update::Tests(line(1, done.clone())));
+        assert_eq!(c.tests_line(), Some(&line(1, done.clone())));
+        c.apply(Update::UserPrompt("and that".into()));
+        assert_eq!(c.tests_line(), None, "another turn began");
+        c.apply(Update::Tests(line(2, TestsState::Running { since: 9 })));
+        assert_eq!(c.entries().len(), 4);
+        let saved = SavedSession::from_live(&info(), &c, &ReviewStore::default());
+        let back = SavedSession::from_json(&saved.to_json()).unwrap();
+        assert_eq!(back.entries[1], Entry::Tests(line(1, done)));
+        let stopped = TestsState::Stopped {
+            why: TestsStopped::Closed,
+            passed: 0,
+        };
+        assert_eq!(back.entries[3], Entry::Tests(line(2, stopped)));
+        let copy = crate::transcript::session_context(&back);
+        assert!(!copy.contains("Tests of api") && !copy.contains("failed"));
+    }
+
     #[test]
     fn a_message_not_yet_taken_is_saved_as_not_sent_and_the_queue_comes_back_paused() {
         let mut c = Conversation::default();

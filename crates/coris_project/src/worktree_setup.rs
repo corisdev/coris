@@ -145,6 +145,11 @@ impl Setup {
             .all(|s| matches!(s.state, StepState::Done | StepState::Skipped))
     }
 
+    /// Every step was done, and no command was left out.
+    pub fn is_complete(&self) -> bool {
+        !self.commands_skipped && self.steps.iter().all(|s| s.state == StepState::Done)
+    }
+
     /// "step <i> of <n>": the step running or failed, else the last.
     pub fn position(&self) -> (usize, usize) {
         let at = self
@@ -333,6 +338,11 @@ mod tests {
         setup.finish(2, Ok(String::new()));
         assert!(setup.is_done());
         assert_eq!(setup.start_next(), None);
+        assert!(!setup.is_complete(), "a step was skipped");
+        for step in &mut setup.steps {
+            step.state = StepState::Done;
+        }
+        assert!(setup.is_complete());
     }
 
     #[test]

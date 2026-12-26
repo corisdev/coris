@@ -482,6 +482,17 @@ const COMMANDS: &[PaletteCommand] = &[
         run: |shell, window, cx| shell.run_last_tests(window, cx),
     },
     PaletteCommand {
+        id: "tests.after_each_turn",
+        category: "Tests",
+        name: "Run Tests After Each Turn\u{2026}",
+        action: Some(|| Box::new(crate::after_turn::RunTestsAfterEachTurn)),
+        available: |shell, _| match shell.workspace.projects.is_empty() {
+            true => Err("no folder is open"),
+            false => Ok(()),
+        },
+        run: |shell, window, cx| shell.open_after_turn_commands(window, cx),
+    },
+    PaletteCommand {
         id: "chat.add_file",
         category: "Chat",
         name: "Add File to Chat",
@@ -2674,7 +2685,8 @@ impl Shell {
         // each folder's language server commands (`019`), and a new terminal in
         // each folder (`071`).
         let of_folders = self.task_commands().into_iter().chain(self.lsp_commands());
-        for (id, title) in of_folders.chain(self.terminal_folder_commands()) {
+        let of_folders = of_folders.chain(self.terminal_folder_commands());
+        for (id, title) in of_folders.chain(self.after_turn_commands()) {
             commands.push((
                 Candidate {
                     key: ItemKey::Command(id),
@@ -2914,7 +2926,8 @@ impl Shell {
         if let ItemKey::Command(id) = &key
             && (self.run_task_command(id, window, cx)
                 || self.run_lsp_command(id, window, cx)
-                || self.run_terminal_folder_command(id, window, cx))
+                || self.run_terminal_folder_command(id, window, cx)
+                || self.run_after_turn_command(id, window, cx))
         {
             return;
         }
@@ -3981,6 +3994,10 @@ pub(crate) mod tests {
                     .map(|verb| format!("Language servers: {verb} for proj")),
             )
             .chain(["New Terminal in Folder: proj".to_owned()])
+            .chain(
+                ["Off \u{b7} in use", "Changed Packages", "All Tests"]
+                    .map(|c| format!("Run Tests After Each Turn: proj \u{203a} {c}")),
+            )
             // The one that applies comes last (`058`).
             .chain(["Shell Command: Install 'coris' command in PATH".to_owned()])
             .collect()

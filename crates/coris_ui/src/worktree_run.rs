@@ -279,6 +279,7 @@ impl Shell {
             let setup = view.setup.as_mut().filter(|s| s.setup.is_done())?;
             let held = std::mem::take(&mut setup.held);
             let cli = setup.cli.take();
+            view.not_set_up = !setup.setup.is_complete();
             if !setup.setup.commands_skipped {
                 view.setup = None;
             }

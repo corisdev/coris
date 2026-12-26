@@ -11,7 +11,7 @@ use crate::session_writer::{SessionRows, SessionWriter};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -153,6 +153,12 @@ CREATE TABLE IF NOT EXISTS mcp_browser (
 -- Version 18: the hints the user closed for good (074 US6).
 CREATE TABLE IF NOT EXISTS hint_closed (
   name TEXT PRIMARY KEY
+);
+-- Version 19: the folders where tests run after each turn of an agent, and
+-- which (082 FR-002). Forgotten with the folder's trust.
+CREATE TABLE IF NOT EXISTS tests_after_turn (
+  folder TEXT PRIMARY KEY,
+  choice TEXT NOT NULL
 );
 ";
 
@@ -622,16 +628,18 @@ impl StateStore {
             tx.execute("DELETE FROM trusted_folder WHERE path = ?1", params![path])?;
             // What the user agreed to run there goes with the trust, also in
             // the folders below that had it from this one.
-            let answered: Vec<String> = tx
-                .prepare("SELECT folder FROM project_formatter")?
-                .query_map([], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            for folder in answered {
-                if !self.is_trusted(Path::new(&folder))? {
-                    tx.execute(
-                        "DELETE FROM project_formatter WHERE folder = ?1",
-                        params![folder],
-                    )?;
+            for table in ["project_formatter", "tests_after_turn"] {
+                let answered: Vec<String> = tx
+                    .prepare(&format!("SELECT folder FROM {table}"))?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for folder in answered {
+                    if !self.is_trusted(Path::new(&folder))? {
+                        tx.execute(
+                            &format!("DELETE FROM {table} WHERE folder = ?1"),
+                            params![folder],
+                        )?;
+                    }
                 }
             }
             tx.commit()?;
@@ -657,6 +665,39 @@ impl StateStore {
              ON CONFLICT(folder) DO UPDATE SET json = excluded.json",
             params![canonical(folder).to_string_lossy(), json],
         )?;
+        Ok(())
+    }
+
+    /// Which tests run after each turn in `folder` (`082`), as
+    /// `coris_project::testing::Choice` names it. `None`: off.
+    pub fn tests_after_turn(&self, folder: &Path) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT choice FROM tests_after_turn WHERE folder = ?1",
+                params![canonical(folder).to_str()?],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    pub fn save_tests_after_turn(
+        &self,
+        folder: &Path,
+        choice: Option<&str>,
+    ) -> Result<(), StateError> {
+        let folder = canonical(folder);
+        let folder = folder.to_string_lossy();
+        match choice {
+            Some(choice) => self.conn.execute(
+                "INSERT INTO tests_after_turn (folder, choice) VALUES (?1, ?2)
+                 ON CONFLICT(folder) DO UPDATE SET choice = excluded.choice",
+                params![folder, choice],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM tests_after_turn WHERE folder = ?1",
+                params![folder],
+            )?,
+        };
         Ok(())
     }
 
@@ -1030,7 +1071,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 19);
         for table in [
             "recent",
             "layout",
@@ -1051,6 +1092,7 @@ mod tests {
             "session_task",
             "mcp_browser",
             "hint_closed",
+            "tests_after_turn",
         ] {
             store
                 .conn
@@ -1462,6 +1504,46 @@ mod tests {
         let store = StateStore::open(dir.path()).unwrap();
         assert_eq!(store.project_formatter(&web).as_deref(), Some("2"));
         assert_eq!(store.project_formatter(dir.path()), None);
+    }
+
+    #[test]
+    fn a_version_18_database_gains_the_tests_after_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch("PRAGMA user_version = 18;").unwrap();
+        }
+        let web = dir.path().join("web");
+        std::fs::create_dir(&web).unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        assert_eq!(store.tests_after_turn(&web), None);
+        store.save_tests_after_turn(&web, Some("changed")).unwrap();
+        store.save_tests_after_turn(&web, Some("all")).unwrap();
+        drop(store);
+        let store = StateStore::open(dir.path()).unwrap();
+        assert_eq!(store.tests_after_turn(&web).as_deref(), Some("all"));
+        // Another copy of the repository is another folder (`082` US2.6).
+        assert_eq!(store.tests_after_turn(dir.path()), None);
+        store.save_tests_after_turn(&web, None).unwrap();
+        assert_eq!(store.tests_after_turn(&web), None);
+    }
+
+    /// `082` US2.4: it stays off when trust is given again.
+    #[test]
+    fn taking_trust_away_turns_off_the_tests_after_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let admin = dir.path().join("web/admin");
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&admin).unwrap();
+        let store = StateStore::in_memory();
+        store.set_trusted(&web, true).unwrap();
+        for folder in [&web, &admin] {
+            store.save_tests_after_turn(folder, Some("all")).unwrap();
+        }
+        store.set_trusted(&web, false).unwrap();
+        store.set_trusted(&web, true).unwrap();
+        assert_eq!(store.tests_after_turn(&web), None);
+        assert_eq!(store.tests_after_turn(&admin), None);
     }
 
     /// `086` FR-007: with the trust of the folder, or of one above it.

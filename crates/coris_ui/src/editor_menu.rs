@@ -301,7 +301,7 @@ impl Shell {
 pub(crate) const EXPLAIN: &str = " Explain this code.";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use coris_lsp::testing::Script;
     use coris_workspace::groups::Side;
     use coris_workspace::menu::palette_entries;
@@ -316,7 +316,7 @@ mod tests {
     use crate::lsp::tests::{act, fake_only, open_lsp, received, wait};
 
     /// The labels, "-" before a disabled one.
-    fn items(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
+    pub(crate) fn items(cx: &mut TestAppContext, o: &Opened) -> Vec<String> {
         with(cx, o.window, |w, _| {
             let items = w.find_all_by_role(Role::MenuItem);
             items
@@ -349,7 +349,7 @@ mod tests {
         with(cx, o.window, |_, _| {});
     }
 
-    fn pick(cx: &mut TestAppContext, o: &Opened, label: &str) {
+    pub(crate) fn pick(cx: &mut TestAppContext, o: &Opened, label: &str) {
         let label = label.to_owned();
         let at = with(cx, o.window, move |w, _| {
             w.find_by_label(&label).bounds().center()

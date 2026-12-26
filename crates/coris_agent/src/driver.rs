@@ -35,6 +35,7 @@ use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
 use crate::pull_request::PrLine;
 use crate::queue::TurnOutcome;
 use crate::review::ChangeSource;
+use crate::tests_line::TestsLine;
 use crate::{
     AccountState, AgentDefinition, Choice, ConfigChoice, ConfigKind, FolderChange, ListedSession,
     Logins, QuotaPool, RequestId, SessionId, SessionModes, SessionState, SessionUsage,
@@ -377,6 +378,10 @@ enum AgentCommand {
         session: SessionId,
         line: PrLine,
     },
+    ShowTests {
+        session: SessionId,
+        line: TestsLine,
+    },
     EndCall {
         session: SessionId,
         step: Box<SessionStep>,
@@ -697,6 +702,15 @@ impl AgentProcess {
     /// agent is not told.
     pub fn note(&self, session: &SessionId, line: PrLine) {
         self.send(AgentCommand::Note {
+            session: session.clone(),
+            line,
+        });
+    }
+
+    /// The tests after a turn (`082`): a new line in the chat, or the one
+    /// with its id as it is now; the agent is not told.
+    pub fn show_tests(&self, session: &SessionId, line: TestsLine) {
+        self.send(AgentCommand::ShowTests {
             session: session.clone(),
             line,
         });
@@ -1778,6 +1792,9 @@ impl Driver {
             AgentCommand::ShowStep { session, step } => self.show_step(&session, step),
             AgentCommand::Note { session, line } => {
                 self.apply(&session, Update::PullRequest(line));
+            }
+            AgentCommand::ShowTests { session, line } => {
+                self.apply(&session, Update::Tests(line));
             }
             AgentCommand::EndCall {
                 session,

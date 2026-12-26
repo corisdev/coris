@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use coris_agent::attempts::{self, FileRow, FileSize};
 use coris_agent::{SessionId, SessionWorkdir};
+use coris_project::testing::RunEnd;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, ElementId, Entity, FontWeight,
@@ -143,9 +144,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// The last test run of an attempt: the agent's own, or a task run in
-    /// its worktree, whichever ended last (FR-007). Its counts when the
-    /// output gives them, else whether it passed.
+    /// The last test run of an attempt: the agent's own, a task run in its
+    /// worktree or a run of the Tests view there, whichever ended last
+    /// (FR-007). Its counts when they are known, else whether it passed.
     pub(crate) fn last_test(
         &self,
         entries: &[coris_agent::Entry],
@@ -160,6 +161,8 @@ impl Shell {
             .runs()
             .iter()
             .filter(|r| r.dir.starts_with(worktree) && r.state.ended())
+            // Read from the results below.
+            .filter(|r| !self.tests.is_test_run(r.id))
             .filter(|r| attempts::is_test_command(&r.command) || r.name.contains("test"))
             .map(|r| {
                 let ago = instant_now.saturating_duration_since(r.started).as_millis() as u64;
@@ -180,10 +183,21 @@ impl Shell {
                 (now.saturating_sub(ago) + secs * 1000, result)
             })
             .max_by_key(|(at, _)| *at);
-        match (agent_test, task_test) {
-            (Some(a), Some(t)) => Some(if a.0 >= t.0 { a } else { t }),
-            (a, t) => a.or(t),
-        }
+        let results = self.tests.results.run_of(worktree);
+        let view_test = results.and_then(|run| {
+            let ago = instant_now.saturating_duration_since(run.started);
+            let at = now.saturating_sub(ago.saturating_sub(run.took?).as_millis() as u64);
+            let (passed, failed) = (run.counts.passed as u32, run.counts.failed as u32);
+            let counts = attempts::TestCounts { passed, failed };
+            match run.end.as_ref()? {
+                RunEnd::Stopped => None,
+                RunEnd::DidNotBuild => Some((at, Err(false))),
+                RunEnd::ProgramEnded if failed == 0 => Some((at, Err(false))),
+                _ => Some((at, Ok(counts))),
+            }
+        });
+        let tests = [task_test, view_test, agent_test];
+        tests.into_iter().flatten().max_by_key(|(at, _)| *at)
     }
 
     /// The sessions of an attempt group still listed, A to D.

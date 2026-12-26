@@ -33,6 +33,30 @@ If the agent is working, the message waits in the queue. Drafts are saved with t
 You can comment in the Review diff, and in a Source Control diff when exactly one session works in that
 folder.
 
+## Tests after each turn
+
+Coris can run a folder's tests each time an agent finishes a turn in it. It is off until you turn it on: open
+**Tests** in the right sidebar, right-click the folder and choose what runs after each turn.
+
+| Choice | What runs |
+| --- | --- |
+| Off | Nothing. |
+| Changed Packages | All tests of each package with a changed file. Packages that depend on it are not run. |
+| All Tests | All tests of the folder, if a package changed. |
+
+Tests are code, and an agent may have written them. From then on they run without asking you, so Coris asks once and
+shows the command. Only a trusted folder can have it, and taking the trust away turns it off. The folder's worktrees
+follow the folder.
+
+A line under the turn says how it went, such as "Tests of api · 41 passed · 2 failed · 12s". **Show** opens the
+results. **Send failures** puts them in the message box; nothing goes to the agent before you send it. The session's
+row in the sidebar says "2 tests failed" until its next turn, or until the tests pass.
+
+- One such run goes on at a time. Others wait, with **Run Now** and **Cancel**.
+- When a new turn starts, the run stops, and the tests run after that turn.
+- A turn that you stopped, or that changed no file of a package, starts nothing.
+- A run is stopped after 10 minutes.
+
 ## Results of a code review
 
 When Claude Code runs `/code-review`, its findings come as one card in the chat, the most severe first. Press a

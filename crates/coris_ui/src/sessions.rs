@@ -139,6 +139,8 @@ struct Row {
     /// An idle attempt's state in the design's words: "Done · 4m", or its
     /// failed tests in red (`066` US1.5).
     attempt_note: Option<(String, bool)>,
+    /// What became of the tests after its last turn (`082`).
+    tests_note: Option<(String, coris_agent::Tone)>,
     /// For the session that proposed a split (`090`): how its parts stand.
     parts: Vec<PartState>,
     /// For a part: whose, how it stands and how long it worked.
@@ -228,6 +230,7 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                         })
                     }),
                     attempt_note: attempt_note(shell, s),
+                    tests_note: shell.tests_note(s, cx),
                     parts: agents.parts_of(&s.info.id),
                     part: agents.lead_of(&s.info.id).and_then(|lead| {
                         let split = agents.session(&lead)?.info.split.as_ref()?;
@@ -1246,6 +1249,24 @@ fn state(session: &Row) -> AnyElement {
     }
     if session.pull_waits && !session.info.state.is_live_turn() {
         return text("Needs you".into(), theme::AGENT);
+    }
+    if let Some((note, tone)) = &session.tests_note
+        && !session.info.state.is_live_turn()
+    {
+        // "Testing…" goes on: in the color of its spinner.
+        let token = match tone {
+            coris_agent::Tone::Plain => theme::PRIMARY,
+            tone => crate::tests_line::tone(*tone),
+        };
+        return div()
+            .id(row_id("session-tests", &session.info.id))
+            .flex_shrink_0()
+            .text_size(theme::text(theme::TEXT_SM))
+            .text_color(color(token))
+            .aria_label(note.clone())
+            .child(note.clone())
+            .test_support()
+            .into_any_element();
     }
     if let Some((note, failed)) = &session.attempt_note {
         return div()

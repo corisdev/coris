@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|sessions[=picker|ask|read|rename|archive|paused|received|queue|kept|tasks|task|draft|narrow]|pull[=popover|passed|comments|message|old|merged|left|closed|hint|signin|narrow|on|held|refused|went-off|ready|blocked|ask|now|now-failed|fix|narrow-ask]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|sessions[=picker|ask|read|rename|archive|paused|received|queue|kept|tasks|task|draft|narrow]|after-turn[=passed|running|menu|dialog|several|stopped|none]|pull[=popover|passed|comments|message|old|merged|left|closed|hint|signin|narrow|on|held|refused|went-off|ready|blocked|ask|now|now-failed|fix|narrow-ask]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -707,6 +707,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         "sessions" => Some(sessions_folder()),
         "pull" => Some(sessions_folder()),
         "split" => Some(split_folder()),
+        "after-turn" => Some(after_turn_folder()),
         _ => None,
     };
     let folder = sample.as_deref().unwrap_or(folder);
@@ -732,6 +733,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             | "browser"
             | "sessions"
             | "split"
+            | "after-turn"
             | "pull"
             | "diagrams"
             | "tasks-running"
@@ -758,6 +760,12 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             // Written once the other session has its id.
             "sessions" => sessions_file(&user_dir, "claude"),
             "split" => split_scripts(query, &user_dir),
+            "after-turn" => {
+                let file = user_dir.join("after-turn.json");
+                let script = after_turn_script(folder, query);
+                script.to_file(&file).expect("the script is written");
+                file.display().to_string()
+            }
             _ => "demo".to_owned(),
         };
         let servers = match (view, query) {
@@ -773,6 +781,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         };
         let agent = |name: &str, script: String| serde_json::json!({ "name": name, "acp": { "program": fake, "args": ["--script", script] } });
         let mut agents = serde_json::json!({ "fake": agent("Fake", script.clone()) });
+        if view == "after-turn" {
+            agents = serde_json::json!({ "fake": agent("Claude Code", script.clone()) });
+        }
         if view == "sessions" {
             agents = serde_json::json!({
                 "fake": agent("Claude Code", script.clone()),
@@ -1990,6 +2001,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     if view == "split" {
         sample_split(&mut cx, window.into(), &shell, query, folder);
     }
+    if view == "after-turn" {
+        sample_after_turn(&mut cx, window.into(), &shell, query, folder);
+    }
     if view == "pull" {
         sample_pull(&mut cx, window.into(), &shell, query, folder);
     }
@@ -3014,6 +3028,249 @@ fn sample_sessions(
         })
     })
     .expect("the window is open");
+}
+
+/// A small package with two worktrees, made again for each shot (`082`).
+fn after_turn_folder() -> std::path::PathBuf {
+    let top = std::env::temp_dir().join("coris-shot").join("after-turn");
+    let _ = std::fs::remove_dir_all(&top);
+    let folder = top.join("api");
+    std::fs::create_dir_all(folder.join("src")).expect("the sample's folder");
+    for (name, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"api\"\nedition = \"2024\"\n\n[workspace]\n",
+        ),
+        (".gitignore", "target/\n"),
+        ("src/lib.rs", "pub mod orders;\n"),
+        ("src/orders.rs", &after_turn_orders("")),
+    ] {
+        std::fs::write(folder.join(name), text).expect("a file of the sample");
+    }
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "-A"],
+        &["commit", "-qm", "The shop"],
+        &["worktree", "add", "-q", "-b", "agent/retry", "../retry"],
+        &["worktree", "add", "-q", "-b", "agent/round", "../round"],
+    ] {
+        split_git(&folder, args);
+    }
+    folder.canonicalize().expect("the folder exists")
+}
+
+/// The file the agent edits: what `change` adds, and its tests.
+fn after_turn_orders(change: &str) -> String {
+    let passing: String = (1..=6)
+        .map(|n| format!("    #[test]\n    fn refunds_{n}() {{}}\n\n"))
+        .collect();
+    format!(
+        "pub fn refund(cents: u32) -> u32 {{\n    cents\n}}\n\n#[cfg(test)]\nmod tests {{\n    \
+         use super::refund;\n\n{passing}{change}}}\n"
+    )
+}
+
+fn after_turn_script(folder: &Path, query: &str) -> coris_agent::testing::Script {
+    use coris_agent::testing::{Script, Step};
+    let change = match query {
+        "none" => "    #[test]\n    fn total() {\n        totl();\n    }\n",
+        "running" | "several" => {
+            "    #[test]\n    fn slow() {\n        std::thread::sleep(std::time::Duration::from_secs(20));\n    }\n"
+        }
+        "passed" => "    #[test]\n    fn too_much() {\n        refund(500);\n    }\n",
+        _ => {
+            "    #[test]\n    fn too_much() {\n        assert_eq!(refund(400), 422);\n    }\n\n    #[test]\n    fn twice() {\n        assert_eq!(refund(2), 1);\n    }\n"
+        }
+    };
+    let edit = |root: &str| {
+        vec![
+            Step::EditBehindBack {
+                tool_call: "edit".into(),
+                path: folder.with_file_name(root).join("src/orders.rs"),
+                text: after_turn_orders(change),
+            },
+            Step::say(
+                "",
+                &["Partial refunds work now, and a refund that is too high answers 422."],
+            ),
+        ]
+    };
+    Script::new()
+        .on_prompt("Add refund endpoint", edit("api"))
+        .on_prompt("Retry failed webhooks", edit("retry"))
+        .on_prompt("Round totals", edit("round"))
+}
+
+/// `after-turn[=passed|running|menu|dialog|several|stopped|none]`: tests after
+/// a turn, for real: Cargo builds and runs the sample's.
+fn sample_after_turn(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    query: &str,
+    folder: &Path,
+) {
+    use coris_agent::{SessionWorkdir, TestsLine, TestsState, TestsStopped};
+    use coris_project::testing::Choice;
+    use gpui_kit::test::TestWindowExt as _;
+    let act =
+        |cx: &mut VisualTestAppContext,
+         f: &dyn Fn(&mut Shell, &mut gpui_kit::Window, &mut gpui_kit::Context<Shell>)| {
+            cx.update_window(window, |_, window, cx| {
+                shell.update(cx, |shell, cx| f(shell, window, cx))
+            })
+            .expect("the window is open");
+        };
+    let wait = |cx: &mut VisualTestAppContext,
+                what: &str,
+                until: &dyn Fn(&Shell, &gpui_kit::App) -> bool| {
+        for _ in 0..1500 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(20));
+            if cx.update(|cx| until(shell.read(cx), cx)) {
+                return;
+            }
+        }
+        panic!("the sample of {query:?} did not get to {what}");
+    };
+    act(cx, &|shell, _, cx| {
+        shell
+            .state
+            .set_trusted(folder, true)
+            .expect("it is trusted");
+        let choice = match query {
+            "dialog" => None,
+            _ => Choice::ChangedPackages.key(),
+        };
+        let saved = shell.state.save_tests_after_turn(folder, choice);
+        saved.expect("the choice is saved");
+        shell.refresh_policies(cx);
+        shell.select_right(RightTab::Tests, cx);
+    });
+    wait(cx, "the folders", &|shell, _| {
+        shell.tests.roots.len() == 3 && shell.tests.folder(folder).is_some()
+    });
+    if query == "dialog" {
+        act(cx, &|shell, window, cx| {
+            shell.choose_tests_after_turn(folder, Choice::ChangedPackages, window, cx)
+        });
+        return;
+    }
+    if query == "menu" {
+        let at = cx
+            .update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.find("test-row-0").bounds().center()
+            })
+            .expect("the window is open");
+        let plain = gpui_kit::Modifiers::default();
+        cx.simulate_mouse_move(window, at, None, plain);
+        cx.simulate_mouse_down(window, at, gpui_kit::MouseButton::Right, plain);
+        return;
+    }
+    let start = |cx: &mut VisualTestAppContext, task: &str, tree: Option<&str>| {
+        let workdir = match tree {
+            None => SessionWorkdir::Project(folder.into()),
+            Some(tree) => SessionWorkdir::Worktree {
+                project: folder.into(),
+                worktree: folder.with_file_name(tree),
+                branch: format!("agent/{tree}"),
+                base: "main".into(),
+            },
+        };
+        cx.update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let composer = shell.new_composer("Claude Code", window, cx);
+                let start = crate::agent_sessions::StartSession {
+                    agent_id: "fake".into(),
+                    folder: folder.into(),
+                    workdir,
+                    run_mode: coris_agent::RunMode::Chat,
+                    task: task.into(),
+                    attachments: Vec::new(),
+                    setup: None,
+                    attempt: None,
+                    choices: Vec::new(),
+                    folders: Vec::new(),
+                    part: None,
+                };
+                shell
+                    .agents
+                    .update(cx, |a, cx| a.start(start, composer, cx))
+            })
+        })
+        .expect("the window is open")
+        .expect("the fake agent starts")
+    };
+    let mut ids = vec![start(cx, "Add refund endpoint", None)];
+    let line = |shell: &Shell, cx: &gpui_kit::App, id: &coris_agent::SessionId| {
+        let session = shell.agents.read(cx).session(id);
+        session.and_then(|s| s.conversation.tests_line().cloned())
+    };
+    let first = ids[0].clone();
+    let runs = matches!(query, "running" | "several");
+    wait(cx, "its tests", &|shell, cx| {
+        line(shell, cx, &first).is_some_and(|line| match line.state {
+            TestsState::Running { .. } => runs,
+            _ => !line.is_open(),
+        })
+    });
+    if query == "several" {
+        for (task, tree) in [
+            ("Retry failed webhooks", "retry"),
+            ("Round totals", "round"),
+        ] {
+            let id = start(cx, task, Some(tree));
+            wait(cx, "waiting", &|shell, cx| line(shell, cx, &id).is_some());
+            ids.push(id);
+        }
+    }
+    let stopped = |why, passed| TestsState::Stopped { why, passed };
+    let lines = match query {
+        "stopped" => vec![
+            stopped(TestsStopped::NewTurn, 0),
+            stopped(TestsStopped::ByUser, 20),
+            stopped(TestsStopped::TooLong, 0),
+            TestsState::Done {
+                passed: 212,
+                failed: 0,
+                skipped: 0,
+                ms: 64_000,
+                at: 0,
+            },
+        ],
+        "none" => vec![
+            TestsState::NotRun("Tests did not run: the worktree is not set up".into()),
+            TestsState::NotRun("Vitest is not installed in web".into()),
+        ],
+        _ => Vec::new(),
+    };
+    act(cx, &|shell, _, cx| {
+        shell.agents.update(cx, |agents, _| {
+            for (id, state) in lines.iter().enumerate() {
+                let what = match state {
+                    TestsState::Done { .. } => (1..=7).map(|n| format!("package-{n}")).collect(),
+                    _ => vec!["api".into()],
+                };
+                let (id, state) = (id as u64, state.clone());
+                let notes = Vec::new();
+                agents.show_tests(
+                    &first,
+                    TestsLine {
+                        id,
+                        what,
+                        state,
+                        notes,
+                    },
+                );
+            }
+        });
+    });
+    for _ in 0..10 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// A repository with files that are not committed, made again for each shot,

@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use coris_project::testing::{
-    Counts, Filter, Look, Pick, RowKind, RunEnd, State, TestId, TestRow, Tool, rows,
+    Choice, Counts, Filter, Look, Pick, RowKind, RunEnd, State, TestId, TestRow, Tool, rows,
 };
 use gpui_kit::base::POPUP_PRIORITY;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -160,6 +160,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// "Show" under a turn: the view, with only the tests that failed when
+    /// some did (`082` US1.3).
+    pub(crate) fn show_tests_of_run(
+        &mut self,
+        failed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_right(crate::RightTab::Tests, cx);
+        // Its field says why only some are there.
+        if failed && self.tests.view.filter.is_none() {
+            self.toggle_test_filter(window, cx);
+        }
+        self.tests.view.failed_only = failed;
+        cx.notify();
+    }
+
     fn fold_test_row(&mut self, pick: &Pick, collapsed: bool, cx: &mut Context<Self>) {
         let view = &mut self.tests.view;
         match collapsed {
@@ -270,6 +287,19 @@ impl Shell {
                     shell.update(cx, |this, cx| act(this, window, cx)).ok();
                 })
         };
+        // The choice is that of a folder; its worktrees follow it.
+        let folder = matches!(&picks[..], [Pick::Folder(_)] if self.task_owner(&root) == root);
+        let after = folder.then(|| (root.clone(), self.tests_after_turn(&root)));
+        let after = after.into_iter().flat_map(|(root, now)| {
+            Choice::ALL.map(|choice| {
+                let root = root.clone();
+                let choose: Act = Rc::new(move |this, window, cx| {
+                    this.choose_tests_after_turn(&root, choice, window, cx)
+                });
+                item(choice.label(), true, choose).checked(choice == now)
+            })
+        });
+        let after: Vec<PopupMenuItem> = after.collect();
         let (run, copy) = (picks.clone(), picks);
         // The keys go back to where they were: the tree, or the text.
         let before = window.focused(cx);
@@ -302,6 +332,10 @@ impl Shell {
                     true,
                     Rc::new(move |this, _, cx| this.copy_test_command(&copy, cx)),
                 ))
+                .when(!after.is_empty(), |menu| {
+                    let menu = menu.separator().label("Run After Each Turn");
+                    after.into_iter().fold(menu, PopupMenu::item)
+                })
         });
         let closed = cx.subscribe(&popup, |this, _, _: &DismissEvent, cx| {
             this.tests.view.menu = None;
@@ -746,6 +780,19 @@ fn row(shell: &Shell, ix: usize, row: &TestRow, cx: &mut Context<Shell>) -> AnyE
     } else {
         inset + LEAF
     };
+    let after = folder.map(|root| shell.tests_after_turn(root));
+    let after = after.filter(|choice| *choice != Choice::Off).map(|choice| {
+        let words = format!("Tests run after each turn: {}", choice.label());
+        let tip = words.clone();
+        div()
+            .id(SharedString::from(format!("tests-after-{ix}")))
+            .role(Role::Image)
+            .aria_label(words)
+            .flex_shrink_0()
+            .child(codicon(Codicon::Eye, 14., theme::AGENT))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .test_support()
+    });
     let worktree = folder.is_some_and(|root| shell.tasks.worktrees.contains_key(&**root));
     let (clicked, picked) = (row.clone(), row.pick.clone());
     let mut line = div()
@@ -794,6 +841,7 @@ fn row(shell: &Shell, ix: usize, row: &TestRow, cx: &mut Context<Shell>) -> AnyE
     .when(!detail.is_empty(), |this| this.child(small(detail)))
     .child(div().flex_1())
     .children(end.map(small))
+    .children(after)
     .child(row_actions(shell, ix, row, selected, cx))
     .when_some(tip, |this, tip| {
         this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1292,7 +1340,8 @@ mod tests {
         let items = with(cx, o.window, |w, _| {
             w.find_all_by_role(Role::MenuItem).len()
         });
-        assert_eq!(items, 3);
+        // Three, and the title and choices of what runs after each turn.
+        assert_eq!(items, 3 + 4);
     }
 
     /// FR-004, FR-003: a row goes with its file; Refresh reads again.

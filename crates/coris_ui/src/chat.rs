@@ -763,6 +763,8 @@ struct Item {
     /// For a code review: what its card shows (`087`).
     review: Option<crate::review_card::CardState>,
     session: Option<crate::session_messages::CardState>,
+    /// For the line about the tests after the turn (`082`).
+    tests: Option<crate::tests_line::CardState>,
     /// The room for an entry, across (`088`).
     column: Pixels,
 }
@@ -1482,6 +1484,12 @@ fn chat_view(
                 plan_menu: asked.is_some() && s.plans.menu == asked,
                 review: crate::review_card::CardState::of(s, ix, window, cx),
                 session,
+                tests: match &entry {
+                    Entry::Tests(line) => footer_shell
+                        .upgrade()
+                        .map(|shell| crate::tests_line::CardState::of(&shell, line, cx)),
+                    _ => None,
+                },
                 part: s.info.part.clone(),
                 column,
                 actions,
@@ -3167,6 +3175,9 @@ fn entry_element(
         Entry::Notice(notice) => notice_element(ix, &notice, &item, shell, sid),
         Entry::SelfStarted { reason, .. } => self_started_element(ix, reason.as_deref()),
         Entry::PullRequest(line) => pull_request_element(ix, &line),
+        Entry::Tests(line) => {
+            crate::tests_line::element(ix, &line, item.tests.unwrap_or_default(), shell, sid)
+        }
         Entry::TurnSummary { .. } => summary_element(ix, &item, shell, sid),
         Entry::Compaction {
             status,

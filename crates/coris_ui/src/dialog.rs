@@ -1168,6 +1168,79 @@ pub fn run_task(
     );
 }
 
+/// "Run tests after each turn in <folder>?" (`082` US2.2): what will run
+/// without a question from then on; Cancel is the default.
+pub fn tests_after_turn(
+    folder: SharedString,
+    commands: Vec<SharedString>,
+    on_confirm: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let [cancel_focus, confirm_focus] = handles(cx);
+    open(
+        &cancel_focus.clone(),
+        window,
+        cx,
+        move |dialog, window, cx| {
+            let mono = cx.global::<Fonts>().mono.clone();
+            let on_confirm = on_confirm.clone();
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(size(theme::SPACE_10))
+                .child(
+                    "Tests are code, and an agent may have written them. They will run after \
+                     each turn without asking you.",
+                )
+                .when(!commands.is_empty(), |body| {
+                    body.child(
+                        div()
+                            .id("dialog-commands")
+                            .aria_label(commands.join("\n"))
+                            .flex()
+                            .flex_col()
+                            .p(size(theme::SPACE_8))
+                            .rounded(size(theme::RADIUS_BUTTON))
+                            .bg(color(theme::SUNKEN))
+                            .font_family(mono)
+                            .text_size(theme::code(theme::TEXT_SM))
+                            .children(commands.iter().map(|c| div().child(c.clone())))
+                            .test_support(),
+                    )
+                });
+            let footer = vec![
+                cancel_button("Cancel", &cancel_focus),
+                (
+                    confirm_focus.clone(),
+                    button("dialog-confirm", "Turn On".into(), theme::PRIMARY).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            close(window, cx);
+                            on_confirm(window, cx);
+                        },
+                    ),
+                ),
+            ];
+            frame(
+                dialog,
+                Frame {
+                    width: theme::DIALOG_WIDTH,
+                    level: Level::Warning,
+                    title: format!("Run tests after each turn in {folder}?").into(),
+                    body: body.into_any_element(),
+                    footer_left: None,
+                    footer,
+                },
+                window,
+            )
+            .on_ok(|_, window, cx| {
+                close(window, cx);
+                false
+            })
+        },
+    );
+}
+
 /// "Turn on language servers for <folder>?" (`019` US1.3): the programs
 /// that would start; "Trust and turn on" runs `on_confirm`, which trusts
 /// the folder; Cancel is the default.

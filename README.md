@@ -50,7 +50,8 @@ Linux; expect bugs and changes between versions. Builds are on the
 - **Search and replace.** Across folders, with a preview and undo. Keep the
   results in a tab or send them to the agent.
 - **Tests by the code.** Run one test from its line, see the result there and
-  hand failures to the agent.
+  hand failures to the agent. If you turn it on for a folder, its tests run
+  after each turn of the agent.
 - **Diagrams.** Mermaid drawn in messages, plans and Markdown previews; open one
   in its own tab to zoom, save or copy it.
 - **Tasks.** Run what your project already defines (Cargo, npm scripts,
@@ -75,8 +76,6 @@ Linux; expect bugs and changes between versions. Builds are on the
 
 Specified next, not in the app yet; details and order may change:
 
-- **Tests after a turn.** If you turn it on for a folder, its tests run after
-  each turn of the agent.
 - **Pull request follow-up.** See a session's pull request, and bring its failed
   checks and reviews back to the chat.
 
