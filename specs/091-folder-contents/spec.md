@@ -8,9 +8,18 @@
 
 **Input**: User description: "Before the user trusts a repository, show what it brings: hooks, MCP servers, allow rules and skills; and ask again when they change"
 
-**Design reference**: none yet. The screens listed below must be drawn in `shoaldev/shoal-design`, folder `coris/`, before the plan.
+**Design reference**: `shoaldev/shoal-design` @ `139346c` (branch `feat/clever-cerf-d9fiqc`), folder `coris/`. Different on purpose:
 
-**Screens**: to be drawn: the list in the dialogs about trust, the question after a change, the page "What <folder> brings", the line in `screens/SettingsPermissions.dc.html`
+- The switch in Settings trusts without allowing what runs (FR-006); card 10 says it allows what the page shows.
+- No "Allowed. Takes effect after a reload." (card 7): open sessions follow by themselves (FR-010).
+- MCP servers of Coris's own list and commands of `.coris/worktree.toml` are not listed: `051` and `065` ask for them. No line "Looking…": reading takes milliseconds.
+- "programs and settings" instead of "programs", since unknown settings stand there too, and "rules that let agents do more" where not all of them are commands. A rule is shown as it stands in the file, such as `Bash(npm run *)`.
+- Hidden characters are shown as `⟨U+200B⟩`. The length of a very long command stands in the text where it is cut.
+- On the page each skill has a row of its own. "Not reviewed" reads "You have not seen this list since you trusted the folder", and a folder with nothing that runs has the state "Nothing to allow".
+- After Cancel the bar stays, but the session counts in "need you" only while something of it is held back.
+- The narrow window of card 12 cannot happen: a window is at least 1180 wide.
+
+**Screens**: `screens/FolderContents.dc.html` (cards 1 to 12), `screens/SettingsPermissions.dc.html` (the end of each row in TRUSTED FOLDERS)
 
 **Depends on**: `015-settings-permissions` (trust, FR-017, FR-018), `051-mcp-servers` (trust for each server of Coris's own list), `065-worktree-setup-run` (approval of `.coris/worktree.toml`), `085-session-options-account` (added folders).
 
@@ -58,8 +67,8 @@ The developer clones a project and starts a session. Coris asks "Trust web?" and
 **Acceptance Scenarios**:
 
 1. **Given** a folder that is not trusted, **When** any question about trusting it shows, whatever caused it, **Then** it lists what runs, in groups: hooks, MCP servers, other programs, allowed without asking. Each entry has its name or event, its command or address, and the agent it is for.
-2. **Given** the list, **When** it is longer than the dialog holds, **Then** it shows a count for each group and the first entries, and "Show All" opens the whole on a page; the question can still be answered afterwards.
-3. **Given** an entry, **When** the user picks it, **Then** the file opens at its place as a normal, read-only look at a file; nothing runs.
+2. **Given** the list, **When** it is longer than the dialog holds, **Then** it shows a count for each group and the first entries, and "Show All" opens the whole on a page, where the question can be answered too.
+3. **Given** an entry, **When** the user picks it, **Then** the file opens at its place in the editor as any other; nothing runs.
 4. **Given** what the folder gives the agent to read, **When** the dialog shows, **Then** one line counts it: "Also gives agents 4 skills and 2 instruction files".
 5. **Given** a folder that brings nothing Coris knows of, **When** the dialog shows, **Then** it says "Coris found no hooks, servers or rules for agents in this folder." It never says that the folder is safe.
 6. **Given** a settings file that cannot be read, **When** the dialog shows, **Then** it names the file and says that Coris cannot tell what it brings.
@@ -77,7 +86,7 @@ After a pull the project has a new hook. The developer sends the next message. C
 
 **Acceptance Scenarios**:
 
-1. **Given** a trusted folder in which something that runs was added or changed since the user allowed it, **When** an agent would start there or the user sends the next message, **Then** Coris asks first, and lists what is new, what changed with before and after, and what is gone.
+1. **Given** a trusted folder in which something that runs was added or changed since the user allowed it, **When** an agent would start there or the user sends the next message, **Then** Coris asks first, and lists what is new and what changed. While Coris still has the list from before, it also shows the text before a change and what is gone.
 2. **Given** that question, **When** the user picks "Allow Changes", **Then** the agent starts with them, and the message goes.
 3. **Given** that question, **When** the user picks "Start Without Them", **Then** the agent starts without any settings the folder brings for it, the message goes, and the session says so in one line with "Review". It is not asked again until the folder changes again or the user picks "Review".
 4. **Given** that question, **When** the user cancels, **Then** nothing is sent, and the message stays in the box.
@@ -103,13 +112,18 @@ After a pull the project has a new hook. The developer sends the next message. C
 
 ### Edge Cases
 
-- **A folder added to a session (`085`)**: the question about it lists what it brings, and a change in it asks as in User Story 2.
+- **A folder added to a session (`085`)**: the question about it lists what it brings, and a change in it asks as in User Story 2. One that is trusted already but not reviewed is asked about with the next message, not when it is added.
 - **Settings in a parent of the folder**, as in a workspace of packages: they count when the agent reads them from there. The list gives their path. Coris follows what each agent documents.
 - **A file that is a link out of the folder**: it is listed with where it leads, and counts as something that runs; its contents are not shown.
 - **Very large files, thousands of entries, or deep folders**: reading stops at a limit the plan sets, and the list says that it is not whole. Such a folder counts as changed whenever Coris cannot tell.
 - **Text made to deceive**: names and commands from the folder are shown as plain text, with characters that are invisible or change the reading direction made visible, and long lines cut in the middle with their length.
 - **Values that may be secret**, as in `env` or headers: the name is shown, the value as `***`.
-- **An agent writes such a file itself**: the question comes before the next message, like any other change. If an agent takes up the change within the same turn, the edit itself must ask in every mode (FR-011).
+- **An agent writes such a file itself**: with its own tool, the edit asks in every mode (FR-011). However it was written, it counts only after the question before the next message.
+- **A command changes a script that an allowed hook names**, and the hook runs in the same turn: the new script runs. Coris cannot prevent it; the page says so.
+- **A worktree**: Claude Code also reads the `settings.local.json` of the main checkout there. It is listed with its place.
+- **Skills in folders below**, which Claude Code loads once it works there: they are listed too, except in folders that git ignores; the page says so.
+- **The user approves a command for good in Claude Code's own terminal**: that adds a rule to the folder's settings, so Coris asks about it. An agent could have written it as well.
+- **The user changes a skill of their own (`~/.claude`) while a session is open**: it is there once the session is opened again, since Coris holds back changes for the running agent.
 - **Two sessions of the folder wait for the same question**: one answer counts for both.
 - **An answer from a second window**: the open question closes.
 - **A message sent by itself** (queued, results of a split `090`, a message from another session `089`): it waits for the answer, and the session counts in "need you".
@@ -131,12 +145,12 @@ After a pull the project has a new hook. The developer sends the next message. C
 
 **Asking**
 
-- **FR-006**: Every question whose yes makes a folder trusted MUST show the list, also those for git, tasks, language servers and formatters, since the same yes lets agents run what the folder brings.
+- **FR-006**: Every question whose yes makes a folder trusted MUST show the list, also those for git, tasks, language servers and formatters, since the same yes lets agents run what the folder brings. The switch in Settings › Permissions asks nothing (`015` US3.4): it MUST trust the folder without allowing what runs, so that the first agent asks.
 - **FR-007**: The answer MUST be kept in Coris's database with the folder's trust, as a mark of the content the user saw. It MUST hold no contents of the files. No settings layer and no file of a repository MUST give it.
-- **FR-008**: An agent MUST NOT start in a trusted folder, nor get another message there, with something that runs which the user has not allowed. "Start Without Them" MUST use the same means as a restricted folder (`015` FR-017).
+- **FR-008**: An agent MUST NOT start in a trusted folder, nor get another message there, with something that runs which the user has not allowed. "Start Without Them" MUST use the same means as a restricted folder (`015` FR-017). This holds for Claude Code and Codex in the chat; other agents and sessions in a terminal follow their own rules, and the page MUST say so.
 - **FR-009**: Scripts in the folder that a listed command names MUST count as part of it.
 - **FR-010**: After "Allow Changes" or "Start Without Them", open sessions of the folder MUST follow before their next message, as `015` FR-018 has it for trust.
-- **FR-011**: The plan MUST find out whether an agent takes up changed settings within a running turn. If it does, an edit of such a file MUST ask the user in every mode and with every setting.
+- **FR-011**: Changed settings and skills of the folder MUST NOT count within a running turn, whoever changed them. An edit of such a file, or of a script it names, that reaches Coris MUST ask the user in every mode and with every setting that is not Deny, and agents MUST be told to ask for it.
 - **FR-012**: The check MUST NOT delay a message by more than SC-004 allows.
 
 **All of it**
@@ -174,6 +188,7 @@ After a pull the project has a new hook. The developer sends the next message. C
 
 - *Tried* on 2026-12-26 for `015`: with Claude Code (adapter 0.119.2) and Codex (adapter 2.14.1) hooks or servers of a folder started when a session opened, before any message, and without a question of the agent's own. That is why the check comes before the start and not before the first message.
 - *Tried* in the same run: with the user's settings only (Claude Code) and with the folder marked as not trusted (Codex), neither ran. "Start Without Them" rests on this.
-- Known from the agents' documentation, not tried: the kinds of FR-002. The plan checks each against the versions Coris uses, and writes down where each is read from.
+- *Tried* for the plan (`research.md`): Claude Code ran a hook that was written while the session was open, also one it had written itself in the same turn. With one setting from Coris it did not. Codex reads such changes only with the next session.
+- Known from the agents' documentation: the kinds of FR-002. Where each is read from stands in `research.md`, R2; hooks, servers, skills and the places in a worktree were tried.
 - Codex learns whether it may trust a folder when its process starts, so the limits of `015` FR-017 hold here as well.
 - User Stories 1 and 2 ship together; 3 can follow.

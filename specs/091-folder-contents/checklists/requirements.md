@@ -32,6 +32,6 @@
 ## Notes
 
 - File names of the agents (`CLAUDE.md`, `.mcp.json`), names of Coris's crates and settings, and the quality gates (SC-001) appear on purpose: they are what the user's project holds and the repository's spec convention.
-- The kinds of FR-002 come from the agents' documentation; the plan checks them against the versions in use.
+- The kinds of FR-002 come from the agents' documentation; `research.md` says which were tried.
 - The points under Clarifications were chosen by the author of the spec; the user has not confirmed them yet.
-- No screens are drawn yet. They must be drawn in `../shoal-design` and the spec's Design reference filled in before the plan.
+- The screens were drawn before the interface was built; the spec's Design reference names the commit and what differs.
