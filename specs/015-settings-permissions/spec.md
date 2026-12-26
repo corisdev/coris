@@ -82,9 +82,9 @@ The developer marks which folders of the workspace may run code, and sees what a
 **Acceptance Scenarios**:
 
 1. **Given** TRUSTED FOLDERS, **When** it renders, **Then** a card has one row 38 high per folder: the folder's name 60 wide, weight 500, `foreground-bright`, a description in `muted` at 12, "Trusted" or "Restricted" 62 wide, right aligned, in `muted` at 12, and a switch (34×20, `success` on, `border-strong` off).
-2. **Given** a trusted folder, **When** its row renders, **Then** the description reads "Language servers and tasks may run code from this folder"; for a restricted folder it reads "Opened read-only for tools; nothing from it is executed".
+2. **Given** a trusted folder, **When** its row renders, **Then** the description reads "Its code may run"; for a restricted folder it reads "Nothing from it runs". After it stands what the folder brings for agents, as a link (`091`).
 3. **Given** a folder, **When** the user flips its switch, **Then** it changes between Trusted and Restricted, and the git panel's trust (the dialog before a first write, `004`) follows the same value.
-4. **Given** a switch to Trusted, **When** it is pressed, **Then** the trust is saved for that folder at once; trusting a folder is the user's explicit decision and is never made on the user's behalf.
+4. **Given** a switch to Trusted, **When** it is pressed, **Then** the trust is saved for that folder at once; trusting a folder is the user's explicit decision and is never made on the user's behalf. The switch does not allow what the folder brings for agents: the first agent asks (`091` FR-006).
 
 ---
 
@@ -138,12 +138,12 @@ The saved mode, actions, rules and trust decide what each agent session may do, 
 - **FR-011**: No credential MUST be shown, asked for or stored on this page (constitution IV).
 - **FR-012**: The mode MUST combine with the actions as in User Story 1, scenario 7: Ask makes edits and commands ask, Accept edits makes edits Allow unless Deny, Auto makes every action not set to Deny Allow.
 - **FR-013**: A command line MUST be allowed by rules only when every command in it matches an Allow rule; command substitution and subshells MUST never match an Allow rule; a Deny match on any command MUST deny the line.
-- **FR-014**: Workspace and folder layers MUST only tighten the mode, actions and rules, except the layer of a trusted folder; looser values from other layers MUST be ignored, and the page MUST disable them at those scopes with a tooltip.
+- **FR-014**: Workspace and folder layers MUST only tighten the mode, actions and rules, except the layer of a trusted folder; looser values from other layers MUST be ignored, and the page MUST disable them at those scopes with a tooltip. What a trusted folder's layer loosens counts only once the user has allowed it (`091`).
 
 - **FR-015**: A folder the user added to a session (`085` User Story 4) MUST count as the workspace for that session's actions, not as outside of it; the settings of that folder MUST only tighten the session's.
 - **FR-016**: Five actions about other sessions (`089`: list and read, send messages, rename, archive; `090`: split work into sessions) MUST stand in a section of their own, each at Ask by default. Sending messages, archiving and splitting work MUST NOT be allowed by any layer or mode; their row has no Allow, and `allow` in a file reads as Ask and is listed as a problem. Listing, reading and renaming follow Allow and mode Auto as the other actions do.
-- **FR-017**: An agent that starts in a restricted folder MUST NOT read the settings the folder brings for it, as they run code before any request reaches Coris: Claude Code gets the user's settings only (no hooks, `.mcp.json`, skills or `CLAUDE.md` of the folder), Codex is told that the folder is not trusted, whatever its own settings say. An agent the user added under `agents` follows its own rules. Codex is told when it starts: while it still trusts a folder that is restricted now and works in another session, nothing opens in that folder and the message says why.
-- **FR-018**: After a folder's trust changes, its sessions MUST be opened again with what holds now before their next message, a running turn ending first. An agent that cannot open a conversation again keeps the session as it is.
+- **FR-017**: An agent that starts in a restricted folder MUST NOT read the settings the folder brings for it, as they run code before any request reaches Coris: Claude Code gets the user's settings only (no hooks, `.mcp.json`, skills or `CLAUDE.md` of the folder), Codex is told that the folder is not trusted, whatever its own settings say. An agent the user added under `agents` follows its own rules. Codex is told when it starts: while it still trusts a folder that is restricted now and works in another session, nothing opens in that folder and the message says why. The same holds for a trusted folder while the user has not allowed what it brings (`091` FR-008).
+- **FR-018**: After a folder's trust changes, its sessions MUST be opened again with what holds now before their next message, a running turn ending first. An agent that cannot open a conversation again keeps the session as it is. So do they after a change of what the folder brings (`091` FR-010).
 
 ### Key Entities
 

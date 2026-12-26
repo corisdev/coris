@@ -1216,6 +1216,7 @@ pub(crate) mod tests {
         click(cx, o.window, "right-tab-Tasks");
         click(cx, o.window, "task-run-proj/justfile/pass");
         assert!(present(cx, o.window, "dialog"));
+        assert!(present(cx, o.window, "brings-list"));
         click(cx, o.window, "dialog-cancel");
         assert_eq!(terminals(cx, &o), 0);
         assert!(states(cx, &o).is_empty());
@@ -1839,6 +1840,7 @@ pub(crate) mod tests {
         click(cx, o.window, "right-tab-Tasks");
         click(cx, o.window, "tasks-refresh");
         assert!(present(cx, o.window, "dialog"));
+        assert!(present(cx, o.window, "brings-list"));
         click(cx, o.window, "dialog-cancel");
         let shell = o.shell.clone();
         wait_until(cx, "the refresh to end", move |cx| {

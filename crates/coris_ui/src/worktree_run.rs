@@ -390,47 +390,36 @@ impl Shell {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let shell = cx.entity().downgrade();
         let id = id.clone();
-        crate::dialog::trust_task(
-            name.into(),
-            Rc::new(move |window, cx| {
-                shell
-                    .update(cx, |this, cx| {
-                        if let Err(e) = this.state.set_trusted(&folder, true) {
-                            this.error_toast(format!("Could not save the trusted folder: {e}"), cx);
-                            return;
-                        }
-                        let approved = this.agents.read(cx).session(&id).and_then(|s| {
-                            let s = s.setup.as_ref()?;
-                            Some(
-                                this.state
-                                    .commands_approved(&s.main, &s.config.commands_key())
-                                    .unwrap_or(false),
-                            )
-                        });
-                        let Some(approved) = approved else {
-                            return;
+        let words = crate::dialog::trust_task(&name);
+        let then = Rc::new(
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let approved = this.agents.read(cx).session(&id).and_then(|s| {
+                    let s = s.setup.as_ref()?;
+                    Some(
+                        this.state
+                            .commands_approved(&s.main, &s.config.commands_key())
+                            .unwrap_or(false),
+                    )
+                });
+                let Some(approved) = approved else {
+                    return;
+                };
+                this.agents.update(cx, |a, _| {
+                    if let Some(s) = a.session_mut(&id).and_then(|s| s.setup.as_mut()) {
+                        let commands = WorktreeConfig {
+                            setup: s.config.setup.clone(),
+                            ..WorktreeConfig::default()
                         };
-                        this.agents.update(cx, |a, _| {
-                            if let Some(s) = a.session_mut(&id).and_then(|s| s.setup.as_mut()) {
-                                let commands = WorktreeConfig {
-                                    setup: s.config.setup.clone(),
-                                    ..WorktreeConfig::default()
-                                };
-                                s.setup = Setup::new(&commands, true);
-                                s.untrusted = false;
-                                s.asking = !approved;
-                            }
-                        });
-                        this.sync_git(window, cx);
-                        this.begin_setup(std::slice::from_ref(&id), window, cx);
-                    })
-                    .ok();
-            }),
-            window,
-            cx,
+                        s.setup = Setup::new(&commands, true);
+                        s.untrusted = false;
+                        s.asking = !approved;
+                    }
+                });
+                this.begin_setup(std::slice::from_ref(&id), window, cx);
+            },
         );
+        self.ask_trust(vec![folder], words, then, window, cx);
     }
 
     /// Run in the session header (`065` US2.2): one command starts at once,
@@ -577,27 +566,18 @@ impl Shell {
         let shell = cx.entity().downgrade();
         let (again, name) = (id.clone(), name.to_owned());
         if !self.state.is_trusted(&info.folder).unwrap_or(false) {
-            let folder = info.folder.clone();
-            let folder_name = folder
+            let folder_name = info
+                .folder
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            crate::dialog::trust_task(
-                folder_name.into(),
-                Rc::new(move |window, cx| {
-                    shell
-                        .update(cx, |this, cx| {
-                            if this.state.set_trusted(&folder, true).is_ok() {
-                                this.sync_git(window, cx);
-                                this.run_command(&again, &name, window, cx);
-                            }
-                        })
-                        .ok();
-                }),
-                window,
-                cx,
+            let words = crate::dialog::trust_task(&folder_name);
+            let then = Rc::new(
+                move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.run_command(&again, &name, window, cx)
+                },
             );
-            return;
+            return self.ask_trust(vec![info.folder], words, then, window, cx);
         }
         let key = config.commands_key();
         if !self
@@ -1129,23 +1109,14 @@ impl Shell {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let shell = cx.entity().downgrade();
-            let (id, folder) = (id.clone(), project.clone());
-            crate::dialog::trust_git(
-                name.into(),
-                Rc::new(move |window, cx| {
-                    shell
-                        .update(cx, |this, cx| {
-                            if this.state.set_trusted(&folder, true).is_ok() {
-                                this.reopen_worktree(&id, window, cx);
-                            }
-                        })
-                        .ok();
-                }),
-                window,
-                cx,
+            let id = id.clone();
+            let words = crate::dialog::trust_git(&name);
+            let then = Rc::new(
+                move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.reopen_worktree(&id, window, cx)
+                },
             );
-            return;
+            return self.ask_trust(vec![project], words, then, window, cx);
         }
         let (p, w, b) = (project.clone(), worktree.clone(), branch.clone());
         let task = cx.background_executor().spawn(async move {
@@ -2212,6 +2183,60 @@ pub(crate) mod tests {
         assert!(cx.update(|cx| agents_entity.read(cx).runs.is_empty()));
     }
 
+    fn restrict(cx: &mut TestAppContext, o: &Opened) {
+        cx.update(|cx| {
+            let state = &o.shell.read(cx).state;
+            state.set_trusted(&o.proj(), false).unwrap()
+        });
+    }
+
+    /// The question lists what the folder brings (`091` US1.1), and Cancel
+    /// leaves it restricted.
+    fn refuse(cx: &mut TestAppContext, o: &Opened) {
+        assert!(present(cx, o.window, "brings-list"));
+        click(cx, o.window, "dialog-cancel");
+        assert!(!cx.update(|cx| o.shell.read(cx).is_trusted_folder(&o.proj())));
+    }
+
+    #[gpui_kit::test]
+    fn a_restricted_folder_asks_before_its_worktree_and_its_commands(cx: &mut TestAppContext) {
+        let trees = tempfile::tempdir().unwrap();
+        let trees_path = std::fs::canonicalize(trees.path()).unwrap();
+        let o = open_with(cx, Script::new(), &settings(&trees_path), |proj| {
+            project(proj, "[setup]\nrun = [\"true\"]\n[run]\napi = \"serve\"\n")
+        });
+        restrict(cx, &o);
+        click(cx, o.window, "new-session");
+        pick(cx, &o, "draft-agent", "draft-agent-fake");
+        type_task(cx, o.window, "hello");
+        click(cx, o.window, "draft-send");
+        refuse(cx, &o);
+        assert_eq!(std::fs::read_dir(&trees_path).unwrap().count(), 0);
+        click(cx, o.window, "draft-send");
+        click(cx, o.window, "dialog-confirm");
+        // The commands are the next question.
+        wait_until(cx, "the question", |cx| {
+            present(cx, o.window, "dialog-commands")
+        });
+        click(cx, o.window, "dialog-skip");
+        let id = selected(cx, &o);
+
+        restrict(cx, &o);
+        let ask = |cx: &mut TestAppContext, setup: bool| {
+            crate::edit_commands::tests::act(cx, &o, |s, w, cx| match setup {
+                true => s.trust_for_setup(&id, w, cx),
+                false => s.run_command(&id, "api", w, cx),
+            })
+        };
+        ask(cx, false);
+        refuse(cx, &o);
+        ask(cx, true);
+        refuse(cx, &o);
+        ask(cx, false);
+        click(cx, o.window, "dialog-confirm");
+        assert!(present(cx, o.window, "dialog-commands"), "asked as before");
+    }
+
     #[gpui_kit::test]
     fn without_run_commands_there_is_no_run_button(cx: &mut TestAppContext) {
         let o = open_with(cx, Script::new(), "", |proj| {
@@ -2293,7 +2318,11 @@ pub(crate) mod tests {
         });
         // The transcript stays; Reopen makes the worktree again.
         assert!(present(cx, o.window, "reopen-worktree"));
+        restrict(cx, &o);
         click(cx, o.window, "reopen-worktree");
+        refuse(cx, &o);
+        click(cx, o.window, "reopen-worktree");
+        click(cx, o.window, "dialog-confirm");
         wait_until(cx, "the worktree back", |_| tree.join("done.txt").exists());
     }
 

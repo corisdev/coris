@@ -31,6 +31,8 @@ use crate::widgets::Fonts;
 pub struct AddedFolder {
     pub trusted: bool,
     pub layer: PermissionLayer,
+    /// The user's answers for what it brings (`091`).
+    pub answers: coris_project::brings::Answers,
 }
 
 /// What to do with a folder that may be added.
@@ -62,7 +64,7 @@ impl SessionView {
 }
 
 impl AgentSessions {
-    fn trusts(&self, folder: &Path) -> bool {
+    pub(super) fn trusts(&self, folder: &Path) -> bool {
         self.added.get(folder).is_some_and(|a| a.trusted)
     }
 
@@ -114,13 +116,15 @@ impl AgentSessions {
         let folders = session.folders_next().to_vec();
         let (there, gone): (Vec<_>, Vec<_>) = folders.into_iter().partition(|f| f.is_dir());
         let (kept, untrusted): (Vec<_>, Vec<_>) = there.into_iter().partition(|f| self.trusts(f));
+        let (declined, kept): (Vec<_>, Vec<_>) =
+            kept.into_iter().partition(|f| session.declined.contains(f));
         if let Some(process) = self.process_of(id) {
             process.set_folders(id, kept.clone(), FolderChange::WhenQuiet);
         }
         let session = self.session_mut(id)?;
         session.info.extra_folders = kept;
         session.folders_waiting = None;
-        let line = coris_agent::folders::left_out(&gone, &untrusted);
+        let line = coris_agent::folders::left_out(&gone, &untrusted, &declined);
         if line.is_some() {
             self.dirty.insert(id.clone());
         }
@@ -189,7 +193,10 @@ impl AgentSessions {
         };
         let open = session.info.connected && !session.info.state.is_ended();
         match self.process_of(id).filter(|_| open) {
-            Some(process) => process.set_folders(id, folders, change),
+            Some(process) => {
+                self.tell_again(id, folders.clone());
+                process.set_folders(id, folders, change)
+            }
             None => {
                 if let Some(session) = self.session_mut(id) {
                     session.info.extra_folders = folders;
@@ -219,7 +226,13 @@ impl Shell {
             .map(|folder| {
                 let trusted = self.is_trusted_folder(&folder);
                 let layer = self.added_layer(&folder);
-                (folder, AddedFolder { trusted, layer })
+                let answers = self.answers_for(&folder);
+                let added = AddedFolder {
+                    trusted,
+                    layer,
+                    answers,
+                };
+                (folder, added)
             })
             .collect();
         self.agents.update(cx, |a, _| a.set_added_folders(added));
@@ -247,19 +260,15 @@ impl Shell {
         if self.is_trusted_folder(&real) {
             return then(self, real, window, cx);
         }
-        let shell = cx.entity().downgrade();
         let name = coris_agent::folders::name(&real);
-        let trust = Rc::new(move |window: &mut Window, cx: &mut App| {
-            shell
-                .update(cx, |this, cx| {
-                    this.set_folder_trust(real.clone(), true, window, cx);
-                    if this.is_trusted_folder(&real) {
-                        then(this, real.clone(), window, cx);
-                    }
-                })
-                .ok();
-        });
-        crate::dialog::trust_folder(&name, agent, trust, window, cx);
+        let words = crate::dialog::trust_folder(&name, agent);
+        let folder = real.clone();
+        let then = Rc::new(
+            move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                then(this, real.clone(), window, cx)
+            },
+        );
+        self.ask_trust(vec![folder], words, then, window, cx);
     }
 
     /// "Another Folder…" in the draft: a folder it does not list yet.

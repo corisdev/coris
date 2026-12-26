@@ -46,9 +46,14 @@ impl AgentSessions {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.stop_draft(&tag, cx);
-        self.ensure_process(agent, workdir, cx)?;
+        // It cannot ask: what the folder brings counts only when the user
+        // allowed all of it (`091` R7).
+        let folder = self.folder_of(workdir);
+        self.process_for(agent, &folder, workdir, cx)?;
+        let launch = self.hidden_launch(agent, &folder, workdir);
         let (process, _) = self.processes.get(agent).ok_or("The agent did not start")?;
         let session = SessionId::new();
+        process.set_mcp(&session, launch);
         process.open_draft(session.clone(), workdir.to_path_buf());
         process.prompt(&session, OutgoingMessage::text(prompt));
         self.drafts.push(DraftRun {
@@ -60,6 +65,22 @@ impl AgentSessions {
             text: String::new(),
         });
         Ok(())
+    }
+
+    /// The open folder that `dir` belongs to: it is inside, or a worktree
+    /// that a session of the folder works in. Else `dir`, which nobody
+    /// trusts.
+    fn folder_of(&self, dir: &Path) -> PathBuf {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let here = real(dir);
+        let mut sessions = self.sessions.iter().map(|s| &s.info);
+        let session = sessions.find(|i| real(i.workdir.dir()) == here);
+        let inside = self.policies.iter().rev();
+        let inside = inside.filter(|(_, p)| here.starts_with(&p.workdir));
+        let inside = inside.max_by_key(|(_, p)| p.workdir.as_os_str().len());
+        let folder = session.map(|i| &i.folder);
+        let folder = folder.or(inside.map(|(root, _)| root));
+        folder.map_or_else(|| dir.to_path_buf(), Clone::clone)
     }
 
     /// Stops `tag`'s draft, if one runs; it reports nothing more.

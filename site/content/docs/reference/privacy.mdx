@@ -14,6 +14,10 @@ configuration files. It runs the one installed in the project only in a trusted 
 and only when you save or run Format Document. Its configuration and plugins are code from the repository. If
 you stop trusting the folder, Coris forgets your answer.
 
+Hooks, MCP servers and rules that a repository brings for Claude Code and Codex count only after you saw and allowed
+them, and Coris asks again when they change. It keeps a hash of each one you answered for, not its text. See
+[What a folder brings](/docs/agents/permissions#what-a-folder-brings).
+
 ## Credentials
 
 Coris does not store API keys or tokens for agents or git. Agents use their own login, and git uses your

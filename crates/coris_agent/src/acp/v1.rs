@@ -1738,7 +1738,8 @@ mod tests {
             let (_, meta) = mcp(launch, suggest);
             meta.unwrap()["claudeCode"].get("options").cloned()
         };
-        let refuse = serde_json::json!({ "crossSessionInbound": "refuse" });
+        let refuse = options(&McpLaunch::default(), true).unwrap()["settings"].clone();
+        assert_eq!(refuse["crossSessionInbound"], "refuse");
         assert_eq!(
             options(&launch, false).unwrap(),
             serde_json::json!({ "disallowedTools": ["mcp__files__write", "ListAgents"],
@@ -1754,9 +1755,42 @@ mod tests {
             ..McpLaunch::default()
         };
         assert_eq!(
-            options(&restricted, true).unwrap()["settingSources"],
-            serde_json::json!(["user"])
+            options(&restricted, true).unwrap(),
+            serde_json::json!({ "disallowedTools": ["ListAgents"],
+                                "settings": { "crossSessionInbound": "refuse" },
+                                "settingSources": ["user"] })
         );
+    }
+
+    /// `091` R5: settings changed while the agent works do not count, and an
+    /// edit of them or of a script they name asks.
+    #[test]
+    fn changed_settings_do_not_count_while_the_agent_works() {
+        let launch = McpLaunch {
+            guarded: vec!["tools/run.js".into(), "a (b)/[c].sh".into()],
+            ..McpLaunch::default()
+        };
+        let (_, meta) = mcp(&launch, true);
+        let options = &meta.unwrap()["claudeCode"]["options"];
+        assert_eq!(options.get("settingSources"), None);
+        let settings = &options["settings"];
+        assert_eq!(
+            settings["hooks"],
+            serde_json::json!({ "ConfigChange": [{
+                "matcher": "project_settings|local_settings|skills",
+                "hooks": [{ "type": "command", "command": "exit 2" }],
+            }] })
+        );
+        let ask = settings["permissions"]["ask"].as_array().unwrap();
+        for rule in [
+            "Edit(**/.claude/settings.json)",
+            "Edit(**/.claude/skills/**)",
+            "Edit(**/.mcp.json)",
+            "Edit(**/tools/run.js)",
+            "Edit(**/a ?b?/?c?.sh)",
+        ] {
+            assert!(ask.iter().any(|r| r == rule), "{rule} in {ask:?}");
+        }
     }
 
     /// The first plain-text suggestion, else a withdrawal (`059` contract).

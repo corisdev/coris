@@ -49,6 +49,8 @@ pub enum FilesEvent {
     AddFolder,
     /// "Remove Folder from Workspace" was chosen on a folder's root row.
     RemoveFolder(ProjectId),
+    /// "Show What This Folder Brings…" was chosen there.
+    ShowContents(PathBuf),
     /// "Open to the Side" on a file.
     OpenToSide(PathBuf),
     /// "Reveal in Finder" (Linux: "Open Containing Folder") on an entry.
@@ -218,6 +220,7 @@ enum MenuItem {
     Rename,
     Delete,
     AddFolder,
+    ShowContents,
     RemoveFolder,
 }
 
@@ -236,6 +239,7 @@ impl MenuItem {
             MenuItem::Rename => "Rename…",
             MenuItem::Delete => "Delete",
             MenuItem::AddFolder => "Add Folder to Workspace…",
+            MenuItem::ShowContents => "Show What This Folder Brings\u{2026}",
             MenuItem::RemoveFolder => "Remove Folder from Workspace",
         }
     }
@@ -253,6 +257,7 @@ impl MenuItem {
             MenuItem::Rename => "files-menu-rename",
             MenuItem::Delete => "files-menu-delete",
             MenuItem::AddFolder => "files-menu-add-folder",
+            MenuItem::ShowContents => "files-menu-show-contents",
             MenuItem::RemoveFolder => "files-menu-remove-folder",
         }
     }
@@ -1033,7 +1038,7 @@ impl FilesPanel {
             return vec![
                 vec![NewFile, NewFolder, Reveal, Terminal, FindInFolder],
                 vec![CopyPath],
-                vec![AddFolder, RemoveFolder],
+                vec![ShowContents, AddFolder, RemoveFolder],
             ];
         }
         let first = if view.abs(rel).is_dir() {
@@ -1113,6 +1118,7 @@ impl FilesPanel {
             MenuItem::FindInFolder => cx.emit(FilesEvent::FindInFolder { project: id, rel }),
             MenuItem::Delete => cx.emit(FilesEvent::Delete { root, rel }),
             MenuItem::AddFolder => cx.emit(FilesEvent::AddFolder),
+            MenuItem::ShowContents => cx.emit(FilesEvent::ShowContents(root)),
             MenuItem::RemoveFolder => cx.emit(FilesEvent::RemoveFolder(id)),
         }
     }
@@ -1868,7 +1874,7 @@ pub(crate) mod tests {
     }
 
     fn menu_items(cx: &mut TestAppContext, o: &Opened) -> Vec<&'static str> {
-        const ALL: [MenuItem; 12] = [
+        const ALL: [MenuItem; 13] = [
             MenuItem::OpenToSide,
             MenuItem::NewFile,
             MenuItem::NewFolder,
@@ -1880,6 +1886,7 @@ pub(crate) mod tests {
             MenuItem::Rename,
             MenuItem::Delete,
             MenuItem::AddFolder,
+            MenuItem::ShowContents,
             MenuItem::RemoveFolder,
         ];
         let mut shown: Vec<(Pixels, &'static str)> = Vec::new();
@@ -1960,6 +1967,7 @@ pub(crate) mod tests {
                 "terminal",
                 "find-in-folder",
                 "copy-path",
+                "show-contents",
                 "add-folder",
                 "remove-folder"
             ]

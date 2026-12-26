@@ -38,7 +38,7 @@ impl AgentSessions {
     fn start_for_login(&mut self, agent: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let home = self.agents_dir.clone();
         std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-        self.ensure_process(agent, &home, cx)
+        self.ensure_process(agent, &home, None, cx)
     }
 
     /// Where logins run.

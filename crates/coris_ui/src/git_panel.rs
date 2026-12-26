@@ -80,10 +80,14 @@ pub struct OpenMerge {
     pub path: PathBuf,
 }
 
-/// "Trust and continue" in the warning dialog: the shell saves `0` as a
-/// trusted folder in the user's data.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustFolder(pub PathBuf);
+/// Something needs `folder` to be trusted: the shell asks, and runs `then`
+/// after a yes.
+#[derive(Clone)]
+pub struct AskTrust {
+    pub folder: PathBuf,
+    pub name: String,
+    pub then: dialog::Action,
+}
 
 /// A repository to show, in workspace folder order.
 pub struct Source {
@@ -350,7 +354,7 @@ pub struct BranchOpFinished {
 }
 
 impl EventEmitter<OpenMerge> for GitPanel {}
-impl EventEmitter<TrustFolder> for GitPanel {}
+impl EventEmitter<AskTrust> for GitPanel {}
 impl EventEmitter<OpenDiff> for GitPanel {}
 impl EventEmitter<OpenFile> for GitPanel {}
 impl EventEmitter<StatusChanged> for GitPanel {}
@@ -1220,25 +1224,15 @@ impl GitPanel {
         let folder = block.folder.clone();
         let generation = self.generation;
         let this = cx.entity().downgrade();
-        let on_confirm: dialog::Action = Rc::new(move |window, cx| {
-            let folder = folder.clone();
-            let trusted = this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return false;
-                }
-                for block in &mut this.repos {
-                    if block.folder == folder {
-                        block.trusted = true;
-                    }
-                }
-                cx.emit(TrustFolder(folder));
-                true
-            });
-            if trusted.unwrap_or(false) {
+        let of = folder.clone();
+        let then: dialog::Action = Rc::new(move |window, cx| {
+            let same = this.update(cx, |this, _| this.trust_blocks(&of, generation));
+            if same.unwrap_or(false) {
                 then(window, cx);
             }
         });
-        dialog::trust_git(block.name.clone().into(), on_confirm, window, cx);
+        let name = block.name.clone();
+        cx.emit(AskTrust { folder, name, then });
         true
     }
 
@@ -1250,7 +1244,7 @@ impl GitPanel {
             return;
         }
         if op.writes() && !block.trusted {
-            self.ask_trust(ix, op, window, cx);
+            self.ask_trust(ix, op, cx);
             return;
         }
         let block = &mut self.repos[ix];
@@ -1714,28 +1708,33 @@ impl GitPanel {
 
     /// The warning dialog before the first write in a folder that is not
     /// trusted: "Trust and continue" trusts it and runs `op`.
-    fn ask_trust(&mut self, ix: usize, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_trust(&mut self, ix: usize, op: Op, cx: &mut Context<Self>) {
         let block = &self.repos[ix];
         let folder = block.folder.clone();
         let generation = self.generation;
         let this = cx.entity().downgrade();
-        let on_confirm: dialog::Action = Rc::new(move |window, cx| {
-            let (folder, op) = (folder.clone(), op.clone());
+        let of = folder.clone();
+        let then: dialog::Action = Rc::new(move |window, cx| {
+            let op = op.clone();
             this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
+                if this.trust_blocks(&of, generation) {
+                    this.run(ix, op, window, cx);
                 }
-                for block in &mut this.repos {
-                    if block.folder == folder {
-                        block.trusted = true;
-                    }
-                }
-                cx.emit(TrustFolder(folder));
-                this.run(ix, op, window, cx);
             })
             .ok();
         });
-        dialog::trust_git(block.name.clone().into(), on_confirm, window, cx);
+        let name = block.name.clone();
+        cx.emit(AskTrust { folder, name, then });
+    }
+
+    /// The repositories of `folder` are trusted now. `false` when others are
+    /// shown than at `generation`.
+    fn trust_blocks(&mut self, folder: &Path, generation: u64) -> bool {
+        let same = self.generation == generation;
+        for block in self.repos.iter_mut().filter(|b| same && b.folder == folder) {
+            block.trusted = true;
+        }
+        same
     }
 
     /// "Pull and retry" after a rejected push: Sync again.
@@ -3726,8 +3725,8 @@ pub(crate) mod tests {
         assert!(present(cx, window, "group-y-staged"));
     }
 
-    /// FR-019 on the panel alone: an untrusted source asks, and the confirm
-    /// trusts the folder once.
+    /// FR-019 on the panel alone: an untrusted source asks the window, and
+    /// goes on after a yes.
     #[gpui_kit::test]
     fn an_untrusted_folder_asks_before_the_first_write(cx: &mut TestAppContext) {
         let repo = status(
@@ -3739,32 +3738,27 @@ pub(crate) mod tests {
             source.trusted = false;
             GitPanel::new(vec![source], window, cx)
         });
-        let trusted = Rc::new(RefCell::new(Vec::new()));
-        let seen = trusted.clone();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
         cx.update(|cx| {
-            cx.subscribe(&panel, move |_, event: &TrustFolder, _| {
-                seen.borrow_mut().push(event.0.clone())
+            cx.subscribe(&panel, move |_, event: &AskTrust, _| {
+                seen.borrow_mut().push(event.clone())
             })
             .detach()
         });
         // Refresh reads only.
         click(cx, window, "git-refresh");
-        assert!(!present(cx, window, "dialog"));
+        assert!(asked.borrow().is_empty());
 
         click(cx, window, "stage-x-a.rs");
-        assert!(present(cx, window, "dialog"));
-        with(cx, window, |window, cx| window.press("enter", cx));
-        cx.run_until_parked();
-        assert!(!present(cx, window, "dialog"), "Enter is Cancel");
         assert!(present(cx, window, "file-x-changes-a.rs"));
-        assert!(trusted.borrow().is_empty());
-
-        click(cx, window, "stage-x-a.rs");
-        click(cx, window, "dialog-confirm");
+        let question = asked.borrow_mut().pop().expect("it asks");
+        assert_eq!(question.folder, PathBuf::from("x"));
+        with(cx, window, |window, cx| (question.then)(window, cx));
+        cx.run_until_parked();
         assert!(present(cx, window, "file-x-staged-a.rs"));
-        assert_eq!(*trusted.borrow(), [PathBuf::from("x")]);
         click(cx, window, "unstage-x-a.rs");
-        assert!(!present(cx, window, "dialog"));
+        assert!(asked.borrow().is_empty());
         assert!(present(cx, window, "file-x-changes-a.rs"));
     }
 

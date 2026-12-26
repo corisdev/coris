@@ -708,6 +708,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         "pull" => Some(sessions_folder()),
         "split" => Some(split_folder()),
         "after-turn" => Some(after_turn_folder()),
+        "brings" => Some(brings_folder(query)),
         _ => None,
     };
     let folder = sample.as_deref().unwrap_or(folder);
@@ -734,6 +735,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             | "sessions"
             | "split"
             | "after-turn"
+            | "brings"
             | "pull"
             | "diagrams"
             | "tasks-running"
@@ -783,6 +785,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         let mut agents = serde_json::json!({ "fake": agent("Fake", script.clone()) });
         if view == "after-turn" {
             agents = serde_json::json!({ "fake": agent("Claude Code", script.clone()) });
+        }
+        if view == "brings" {
+            agents = serde_json::json!({ "claude-code": agent("Claude Code", script.clone()) });
         }
         if view == "sessions" {
             agents = serde_json::json!({
@@ -2004,6 +2009,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     if view == "after-turn" {
         sample_after_turn(&mut cx, window.into(), &shell, query, folder);
     }
+    if view == "brings" {
+        sample_brings(&mut cx, window.into(), &shell, query, folder);
+    }
     if view == "pull" {
         sample_pull(&mut cx, window.into(), &shell, query, folder);
     }
@@ -3030,6 +3038,189 @@ fn sample_sessions(
     .expect("the window is open");
 }
 
+/// The folder `web` of `FolderContents.dc.html`, before it changed.
+fn brings_folder(query: &str) -> std::path::PathBuf {
+    use serde_json::json;
+    let top = std::env::temp_dir().join("coris-shot").join("brings");
+    let web = top.join("web");
+    let _ = std::fs::remove_dir_all(&top);
+    let hook = |command: &str| json!([{ "hooks": [{ "type": "command", "command": command }] }]);
+    let mut hooks = json!({ "SessionStart": hook("node .claude/hooks/start.js") });
+    let mut servers = json!({ "docs": { "command": "npx", "args": ["-y", "docs-mcp"] } });
+    let mut allow = vec!["Bash(npm run *)".to_owned(), "Bash(git push *)".to_owned()];
+    if matches!(query, "long" | "whole") {
+        hooks["PreToolUse"] = hook(".claude/hooks/check.sh");
+        hooks["PostToolUse"] = hook("node scripts/format.js");
+        hooks["Stop"] = hook(&format!(
+            "node {} && ./last",
+            "scripts/step.js && ".repeat(12)
+        ));
+        hooks["SessionEnd"] = hook("./end\u{200b}.sh");
+        for n in 0..3 {
+            servers[format!("orders-{n}")] = json!({ "url": "https://mcp.example.com/mcp" });
+        }
+        allow.extend((0..10).map(|n| format!("Bash(tool{n} *)")));
+    }
+    let line = json!({ "type": "command", "command": "./status.sh" });
+    let settings = json!({
+        "hooks": hooks, "statusLine": line, "permissions": { "allow": allow },
+    });
+    let mut settings = serde_json::to_string_pretty(&settings).expect("it is JSON");
+    if query == "unread" {
+        settings.truncate(settings.len() / 2);
+    }
+    let servers = json!({ "mcpServers": servers });
+    let servers = serde_json::to_string_pretty(&servers).expect("it is JSON");
+    let mut files = vec![("README.md", "# web\n")];
+    if query != "empty" {
+        files.extend([
+            (".claude/settings.json", settings.as_str()),
+            (".mcp.json", &servers),
+            ("CLAUDE.md", "Use npm.\n"),
+            ("AGENTS.md", "Use npm.\n"),
+            (
+                ".claude/skills/review/SKILL.md",
+                "---\nname: review\n---\nLook.\n",
+            ),
+        ]);
+    }
+    for (path, text) in files {
+        let path = web.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("the folder");
+        std::fs::write(path, text).expect("the file");
+    }
+    web.canonicalize().expect("the folder exists")
+}
+
+/// The questions, the line, the page and the row of `091`.
+fn sample_brings(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    query: &str,
+    folder: &Path,
+) {
+    use crate::folder_contents::answers_to;
+    let act =
+        |cx: &mut VisualTestAppContext,
+         f: &dyn Fn(&mut Shell, &mut gpui_kit::Window, &mut gpui_kit::Context<Shell>)| {
+            cx.update_window(window, |_, window, cx| {
+                shell.update(cx, |shell, cx| f(shell, window, cx))
+            })
+            .expect("the window is open");
+            for _ in 0..20 {
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(100));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+    let mut ask = |folders: Vec<std::path::PathBuf>, words: crate::dialog::TrustWords| {
+        act(cx, &move |shell, window, cx| {
+            let then =
+                |_: &mut Shell, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Shell>| {};
+            shell.ask_trust(
+                folders.clone(),
+                words.clone(),
+                std::rc::Rc::new(then),
+                window,
+                cx,
+            )
+        })
+    };
+    if matches!(query, "" | "long" | "empty" | "unread") {
+        return ask(vec![folder.into()], crate::dialog::trust_task("web"));
+    }
+    if query == "whole" {
+        return act(cx, &|shell, _, cx| shell.open_folder_contents(folder, cx));
+    }
+    if query == "several" {
+        let infra = folder.with_file_name("infra");
+        std::fs::create_dir_all(&infra).expect("the folder");
+        let names = ["web".to_owned(), "infra".to_owned()];
+        let words = crate::dialog::trust_task_listing(&names);
+        return ask(vec![folder.into(), infra], words);
+    }
+    act(cx, &|shell, window, cx| {
+        shell.set_folder_trust(folder.into(), true, window, cx);
+        if query != "never" {
+            let contents = coris_project::brings::read(folder, folder, &[]);
+            let answers = answers_to(contents.runs(), true);
+            let state = &shell.state;
+            state
+                .answer_contents(folder, &answers)
+                .expect("it is saved");
+        }
+        shell.refresh_policies(cx);
+    });
+    let settings = folder.join(".claude/settings.json");
+    if query != "never" {
+        let text = std::fs::read_to_string(&settings).expect("the settings");
+        let text = text.replace("hooks/start.js", "hooks/sync.js");
+        let text = text.replace("\"statusLine\"", "\"spinnerTips\"");
+        std::fs::write(&settings, text).expect("the settings");
+        let servers = "{ \"mcpServers\": {\n  \"docs\": { \"command\": \"npx\", \"args\": [\"-y\", \"docs-mcp@2\"] },\n  \"shop-db\": { \"command\": \"uvx\", \"args\": [\"shop-db-mcp\"] }\n} }";
+        std::fs::write(folder.join(".mcp.json"), servers).expect("the servers");
+    }
+    act(cx, &|shell, _, cx| shell.look_at_folders_again(cx));
+    match query {
+        "page" => return act(cx, &|shell, _, cx| shell.open_folder_contents(folder, cx)),
+        "settings" => {
+            act(cx, &|shell, window, cx| {
+                shell.open_settings(cx);
+                let section = crate::settings_view::SettingsSection::Permissions;
+                shell.select_settings_section(section, window, cx);
+            });
+            // The folders stand at the end of the page.
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let wheel = gpui_kit::ScrollEvent {
+                    position: gpui_kit::point(px(700.), px(400.)),
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-900.))),
+                    ..Default::default()
+                };
+                window.dispatch_event(gpui_kit::PlatformInput::Scroll(wheel), cx);
+            })
+            .expect("the window is open");
+            return cx.run_until_parked();
+        }
+        _ => {}
+    }
+    act(cx, &|shell, window, cx| {
+        let composer = shell.new_composer("Claude Code", window, cx);
+        let start = crate::agent_sessions::StartSession {
+            agent_id: "claude-code".into(),
+            folder: folder.into(),
+            workdir: coris_agent::SessionWorkdir::Project(folder.into()),
+            run_mode: coris_agent::RunMode::Chat,
+            task: "Fix flaky cart test".into(),
+            attachments: Vec::new(),
+            setup: None,
+            attempt: None,
+            choices: Vec::new(),
+            folders: Vec::new(),
+            part: None,
+        };
+        let started = shell
+            .agents
+            .update(cx, |a, cx| a.start(start, composer, cx));
+        started.expect("the fake agent starts");
+    });
+    let answer = |pick: crate::folder_contents::ask::Pick| {
+        move |shell: &mut Shell,
+              window: &mut gpui_kit::Window,
+              cx: &mut gpui_kit::Context<Shell>| {
+            crate::dialog::close(window, cx);
+            let question = shell.last_question().expect("it asks");
+            shell.answer_question(&question, pick, window, cx);
+        }
+    };
+    match query {
+        "bar" => act(cx, &answer(crate::folder_contents::ask::Pick::Cancel)),
+        "without" => act(cx, &answer(crate::folder_contents::ask::Pick::Without)),
+        _ => {}
+    }
+}
+
 /// A small package with two worktrees, made again for each shot (`082`).
 fn after_turn_folder() -> std::path::PathBuf {
     let top = std::env::temp_dir().join("coris-shot").join("after-turn");
@@ -3710,7 +3901,7 @@ fn sample_dialog(name: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::A
         ),
         // The design's own example (language servers) belongs to another
         // spec; this is the warning that exists.
-        "warning" => dialog::trust_git("infra".into(), nothing, window, cx),
+        "warning" => dialog::run_task("make deploy".into(), "infra".into(), nothing, window, cx),
         "destructive" => dialog::destructive(
             dialog::Destructive {
                 title: "Discard changes in 3 files?".into(),

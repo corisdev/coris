@@ -46,6 +46,9 @@ mod folders;
 mod options;
 #[cfg(test)]
 mod options_tests;
+pub(crate) mod review;
+#[cfg(test)]
+pub(crate) mod review_tests;
 #[cfg(test)]
 mod saving_tests;
 mod side_chat;
@@ -83,6 +86,9 @@ pub enum AgentSessionsEvent {
     SplitProposed(SessionId, RequestId),
     /// A permission request arrived for a session no pane shows (US3.6).
     PermissionElsewhere(SessionId),
+    /// The user sent a message that waits for their answer to what the
+    /// folder brings (`091` US2).
+    ReviewNeeded(SessionId),
     /// A question arrived: the window makes the card's field (`040` US4).
     QuestionAsked(SessionId),
     /// The user answered "Allow always" to a command (`015` R9).
@@ -293,8 +299,20 @@ pub struct SessionView {
     pub own: Option<String>,
     /// The added folders once the change that waits is made (`085` US4).
     pub folders_waiting: Option<Vec<PathBuf>>,
-    /// Its folder was restricted when it was opened with its agent.
-    restricted: bool,
+    /// What it was opened with of what its folders bring (`091`), and the
+    /// files whose edits then ask.
+    opened: review::Opened,
+    guarded: Vec<PathBuf>,
+    /// Added folders whose contents the user declined.
+    declined: Vec<PathBuf>,
+    brought: Option<review::Brought>,
+    /// Closed only to be opened again: the driver's word that it ended is
+    /// still to come, and says nothing.
+    let_go: bool,
+    /// What it waits for before it gets another message (`091` FR-008).
+    asked: Option<review::Review>,
+    /// The options chosen in the draft, until it is first opened (`085`).
+    first_choices: Vec<coris_agent::Choice>,
     /// The composer's row cap, from the chat's height (`COMPOSER_MAX_SHARE`).
     pub composer_rows: usize,
     /// The highlighted row of the commands menu, and its scroll.
@@ -426,7 +444,13 @@ impl SessionView {
             menu: None,
             unfolded: None,
             folders_waiting: None,
-            restricted: false,
+            opened: Default::default(),
+            guarded: Vec::new(),
+            declined: Vec::new(),
+            brought: None,
+            let_go: false,
+            asked: None,
+            first_choices: Vec::new(),
             own: None,
             model_focus: None,
             refused: None,
@@ -787,6 +811,8 @@ impl SessionView {
 struct Warm {
     agent_id: String,
     folder: PathBuf,
+    /// With what the folder brings (`091`).
+    with: bool,
     id: SessionId,
     state: SessionState,
     /// Its options, once reported (`085`).
@@ -870,7 +896,11 @@ pub struct AgentSessions {
     policies: BTreeMap<PathBuf, Policy>,
     /// The folders each process was told are not trusted, as it started
     /// (`015` FR-017).
-    told_restricted: HashMap<String, BTreeSet<PathBuf>>,
+    told: HashMap<String, BTreeMap<PathBuf, bool>>,
+    /// The user's answers for what each open folder brings (`091`).
+    answers: BTreeMap<PathBuf, coris_project::brings::Answers>,
+    /// The folders below each open one that have skills of their own.
+    below: BTreeMap<PathBuf, Vec<PathBuf>>,
     /// What the window knows of the folders added to sessions (`085`).
     added: BTreeMap<PathBuf, AddedFolder>,
     /// The agents that said they work in one folder only.
@@ -960,7 +990,9 @@ impl AgentSessions {
             not_deleted: Vec::new(),
             listed: BTreeMap::new(),
             policies: BTreeMap::new(),
-            told_restricted: HashMap::new(),
+            told: HashMap::new(),
+            answers: BTreeMap::new(),
+            below: BTreeMap::new(),
             added: BTreeMap::new(),
             one_folder: BTreeSet::new(),
             mcp: BTreeMap::new(),
@@ -1131,45 +1163,44 @@ impl AgentSessions {
         !self.policies.get(folder).is_some_and(|p| p.workdir_trusted)
     }
 
-    /// The restricted folders, as opened and as the disk names them.
-    fn restricted_folders(&self) -> BTreeSet<PathBuf> {
-        self.policies
-            .iter()
-            .filter(|(_, p)| !p.workdir_trusted)
-            .flat_map(|(root, p)| [root.clone(), p.workdir.clone()])
-            .collect()
-    }
-
-    /// `id`'s process treats `folder` as its trust is now. Codex learns the
-    /// restricted folders when it starts; the others with each session.
-    fn knows_trust(&self, id: &str, folder: &Path) -> bool {
-        let told = self.told_restricted.get(id).filter(|_| id == CODEX);
+    /// `id`'s process treats `dir` of `folder` as it should now. Codex learns
+    /// which folders count when it starts; the others with each session.
+    fn knows_trust(&self, id: &str, folder: &Path, dir: &Path) -> bool {
+        let Some(told) = self.told.get(id).filter(|_| id == CODEX) else {
+            return true;
+        };
         !self.is_running(id)
-            || told.is_none_or(|told| told.contains(folder) == self.is_restricted(folder))
+            || Self::codex_trusts(told, folder, dir) == self.may_bring(id, folder, dir)
     }
 
-    /// Lets go of a session opened before its folder's trust changed: it is
-    /// opened again, with what holds now, for its next message (`015`
-    /// FR-018). A running turn ends first.
+    /// It trusts one it was not told of (`015` FR-017).
+    fn codex_trusts(told: &BTreeMap<PathBuf, bool>, folder: &Path, dir: &Path) -> bool {
+        *told.get(dir).or(told.get(folder)).unwrap_or(&true)
+    }
+
+    /// Lets go of a session opened before its folder's trust changed, or what
+    /// the folder brings: it is opened again, with what holds now, for its
+    /// next message (`015` FR-018, `091` FR-010). A running turn ends first.
     fn close_after_trust_change(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.iter().find(|s| s.info.id == *id) else {
             return;
         };
         let info = &session.info;
         // A folder that left the window: its sessions stay as they are.
-        let Some(policy) = self.policies.get(&info.folder) else {
-            return;
-        };
-        let restricted = !policy.workdir_trusted;
-        if !info.connected
-            || !info.caps.reopen
-            || info.state == SessionState::Starting
-            || info.state.is_live_turn()
-            || session.restricted == restricted
-        {
+        if !info.connected || !info.caps.reopen || !self.policies.contains_key(&info.folder) {
             return;
         }
-        if restricted {
+        let at_work = info.state == SessionState::Starting || info.state.is_live_turn();
+        let Some((true, with)) = self.opened_otherwise(id) else {
+            return;
+        };
+        if at_work {
+            if !with {
+                self.tell_again(id, info.extra_folders.clone());
+            }
+            return;
+        }
+        if !with {
             self.close_side_of(id, cx);
         }
         if let Some(process) = self.process_of(id) {
@@ -1177,14 +1208,16 @@ impl AgentSessions {
         }
         if let Some(session) = self.session_mut(id) {
             session.info.connected = false;
+            session.let_go = true;
         }
     }
 
     /// Stops `id`'s process when it [is outdated](Self::is_outdated) or does
-    /// not [know the trust](Self::knows_trust) of `folder`, and is not at
-    /// work, so the session about to open gets a new one (`062` FR-006); the
-    /// others reconnect on their next message, as after the idle stop.
-    fn replace_outdated(&mut self, id: &str, folder: &Path, cx: &mut Context<Self>) {
+    /// not [know the trust](Self::knows_trust) of `dir` in `folder`, and is
+    /// not at work, so the session about to open gets a new one (`062`
+    /// FR-006); the others reconnect on their next message, as after the idle
+    /// stop.
+    fn replace_outdated(&mut self, id: &str, folder: &Path, dir: &Path, cx: &mut Context<Self>) {
         let at_work = |s: &SessionView| {
             let state = &s.info.state;
             s.info.agent_id == id
@@ -1194,7 +1227,7 @@ impl AgentSessions {
         // The forks of side chats and resolvers live in the process only.
         let forks = self.side.values().map(|s| &s.view);
         let mut forks = forks.chain(self.resolvers.values().map(|r| &r.view));
-        if !(self.is_outdated(id) || !self.knows_trust(id, folder))
+        if !(self.is_outdated(id) || !self.knows_trust(id, folder, dir))
             || self.sessions.iter().any(at_work)
             || forks.any(|v| v.info.agent_id == id)
             || self.drafts_on(id)
@@ -1238,9 +1271,11 @@ impl AgentSessions {
         for id in ids {
             self.close_after_trust_change(&id, cx);
         }
-        if (self.warm.as_ref()).is_some_and(|w| self.is_restricted(&w.folder)) {
+        let warm = self.warm.as_ref();
+        if warm.is_some_and(|w| w.with != self.may_bring(&w.agent_id, &w.folder, &w.folder)) {
             self.cool_down();
         }
+        self.look_at_sessions(cx);
     }
 
     /// Replaces the servers each folder's sessions get; open sessions keep
@@ -1264,20 +1299,24 @@ impl AgentSessions {
         CommandLookup::new(&self.env, self.agents_dir.clone()).with_declined(self.declined.clone())
     }
 
-    /// Hands the session its folder's servers before it is opened, and
-    /// records them with it (`051` FR-007).
-    fn send_mcp(&mut self, id: &SessionId) {
-        let Some((folder, own)) = self
-            .session(id)
-            .map(|s| (s.info.folder.clone(), self.gets_tools(&s.info)))
-        else {
-            return;
+    /// The servers and tools session `id` gets now.
+    fn launch_of(&self, id: &SessionId) -> coris_agent::mcp::McpLaunch {
+        let Some(session) = self.session(id) else {
+            return Default::default();
         };
-        let mut launch = self.mcp.get(&folder).cloned().unwrap_or_default();
+        let mut launch = self.mcp.get(&session.info.folder).cloned();
+        let launch = launch.get_or_insert_default();
         // Side chats and resolvers are not sessions of the list (`089`).
-        launch.own = own && self.sessions.iter().any(|s| s.info.id == *id);
-        launch.restricted = self.is_restricted(&folder);
-        let restricted = launch.restricted;
+        let listed = self.sessions.iter().any(|s| s.info.id == *id);
+        launch.own = listed && self.gets_tools(&session.info);
+        std::mem::take(launch)
+    }
+
+    /// Hands the session its folder's servers before it is opened, with what
+    /// the folder brings, and records them with it (`051` FR-007).
+    fn send_mcp(&mut self, id: &SessionId) {
+        let mut launch = self.launch_of(id);
+        self.add_what_it_brings(id, &mut launch);
         let Some(process) = self.process_of(id) else {
             return;
         };
@@ -1285,7 +1324,6 @@ impl AgentSessions {
         self.mcp_dismissed.remove(id);
         if let Some(session) = self.session_mut(id) {
             session.info.mcp = launch.record;
-            session.restricted = restricted;
         }
     }
 
@@ -1350,6 +1388,9 @@ impl AgentSessions {
         let dir = info.workdir.dir();
         policy.workdir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         self.add_to_policy(&info.id, &mut policy);
+        policy.guarded = self
+            .session(&info.id)
+            .map_or_else(Vec::new, |s| s.guarded.clone());
         process.set_policy(&info.id, policy);
         // Checkpoints for the sessions of the list, not side chats or
         // resolvers (`064` R10).
@@ -1411,6 +1452,7 @@ impl AgentSessions {
         self.selected = Some(id.clone());
         cx.emit(AgentSessionsEvent::Follow(id.clone(), due));
         self.check_checkpoints(id, cx);
+        self.look_at_session(id, cx);
         cx.notify();
     }
 
@@ -1565,8 +1607,10 @@ impl AgentSessions {
             .collect();
         waiting.sort_by_key(|(request, _)| *request);
         let mut waiting: Vec<&SessionId> = waiting.into_iter().map(|(_, id)| id).collect();
-        // Then those whose pull request needs the user (`074`).
-        let pulls = self.sessions.iter().filter(|s| s.pull_waits);
+        // Then those whose folder brings something new (`091`), and those
+        // whose pull request needs the user (`074`).
+        let asked = self.sessions.iter().filter(|s| s.asked.is_some());
+        let pulls = asked.chain(self.sessions.iter().filter(|s| s.pull_waits));
         for id in pulls.map(|s| &s.info.id) {
             if !waiting.contains(&id) {
                 waiting.push(id);
@@ -1600,6 +1644,10 @@ impl AgentSessions {
             .ok_or_else(|| format!("unknown agent: {}", start.agent_id))?
             .clone();
         let id = SessionId::new();
+        let dir = start.workdir.dir();
+        // Then it opens with its first message (`091` FR-008).
+        let asks = self.would_ask(&entry.definition.id, &start.folder, dir, &start.folders);
+        let opens = start.run_mode == RunMode::Chat && !asks;
         let part = start.part;
         let title = match &part {
             Some(part) => part.title.clone(),
@@ -1616,10 +1664,11 @@ impl AgentSessions {
             title,
             created_at: now_millis(),
             state: match start.run_mode {
+                RunMode::Chat if asks => SessionState::Idle,
                 RunMode::Chat => SessionState::Starting,
                 RunMode::Terminal => SessionState::Running,
             },
-            connected: start.run_mode == RunMode::Chat,
+            connected: opens,
             agent_session_id: None,
             in_terminal: false,
             remote_control: None,
@@ -1644,8 +1693,7 @@ impl AgentSessions {
             closed: false,
             commands: Vec::new(),
         };
-        if start.run_mode == RunMode::Chat {
-            let dir = start.workdir.dir();
+        if opens {
             self.process_for(&entry.definition.id, &start.folder, dir, cx)?;
         }
         let mut view = SessionView::new(info, Vec::new(), composer);
@@ -1655,7 +1703,9 @@ impl AgentSessions {
         if part.is_none() {
             self.selected = Some(id.clone());
         }
-        if start.run_mode == RunMode::Chat {
+        if !opens && let Some(session) = self.session_mut(&id) {
+            session.first_choices = start.choices;
+        } else if opens {
             self.send_mcp(&id);
             let left_out = self.send_folders(&id);
             let process = &self.processes[&entry.definition.id].0;
@@ -1667,6 +1717,8 @@ impl AgentSessions {
             if let Some(session) = self.session(&id) {
                 self.send_policy(&session.info);
             }
+        }
+        if start.run_mode == RunMode::Chat {
             let task = start.task.trim();
             if !task.is_empty() || !start.attachments.is_empty() {
                 // Files are read now, as at a Send (`043`).
@@ -1684,8 +1736,10 @@ impl AgentSessions {
                     if let Some(setup) = self.session_mut(&id).and_then(|s| s.setup.as_mut()) {
                         setup.held.push(message);
                     }
+                } else if asks {
+                    self.hold(&id, message, cx);
                 } else {
-                    process.prompt(&id, message);
+                    self.processes[&entry.definition.id].0.prompt(&id, message);
                 }
             }
         }
@@ -1719,6 +1773,9 @@ impl AgentSessions {
             return;
         }
         let id = SessionId::new();
+        let launch = self.hidden_launch(agent_id, folder, folder);
+        let with = !launch.restricted;
+        self.processes[agent_id].0.set_mcp(&id, launch);
         self.processes[agent_id].0.open_after(
             id.clone(),
             folder.to_path_buf(),
@@ -1730,6 +1787,7 @@ impl AgentSessions {
         self.warm = Some(Warm {
             agent_id: agent_id.to_owned(),
             folder: folder.to_path_buf(),
+            with,
             id,
             state: SessionState::Starting,
             config: None,
@@ -1754,8 +1812,8 @@ impl AgentSessions {
     }
 
     /// The process a session in `folder` opens in, started in `dir` if none
-    /// runs. An error when it still trusts a folder that is restricted now
-    /// and cannot be replaced yet.
+    /// runs. An error when it still trusts a folder whose settings no longer
+    /// count and cannot be replaced yet.
     fn process_for(
         &mut self,
         agent_id: &str,
@@ -1763,8 +1821,8 @@ impl AgentSessions {
         dir: &Path,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.replace_outdated(agent_id, folder, cx);
-        if self.is_restricted(folder) && !self.knows_trust(agent_id, folder) {
+        self.replace_outdated(agent_id, folder, dir, cx);
+        if !self.knows_trust(agent_id, folder, dir) && !self.may_bring(agent_id, folder, dir) {
             let name = self.registry.get(agent_id).map(|e| &e.definition.name);
             return Err(format!(
                 "{} still treats {} as trusted while it works in another session. \
@@ -1773,13 +1831,15 @@ impl AgentSessions {
                 coris_agent::folders::name(folder),
             ));
         }
-        self.ensure_process(agent_id, dir, cx)
+        self.ensure_process(agent_id, dir, Some(folder), cx)
     }
 
+    /// `folder`: whose session opens, if one does.
     fn ensure_process(
         &mut self,
         agent_id: &str,
         cwd: &Path,
+        folder: Option<&Path>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self
@@ -1790,6 +1850,10 @@ impl AgentSessions {
             return Ok(());
         }
         self.processes.remove(agent_id);
+        let trust = match agent_id {
+            CODEX => self.codex_trust(folder.map(|folder| (folder, cwd))),
+            _ => BTreeMap::new(),
+        };
         let entry = self
             .registry
             .get(agent_id)
@@ -1809,7 +1873,7 @@ impl AgentSessions {
                     env: self.env.clone(),
                     cwd: cwd.to_path_buf(),
                     suggestions: self.suggest,
-                    restricted: self.restricted_folders(),
+                    trust: trust.clone(),
                 })
             }
             #[cfg(test)]
@@ -1831,8 +1895,7 @@ impl AgentSessions {
             Some(program) => self.programs.insert(agent_id.to_owned(), program),
             None => self.programs.remove(agent_id),
         };
-        let restricted = self.restricted_folders();
-        self.told_restricted.insert(agent_id.to_owned(), restricted);
+        self.told.insert(agent_id.to_owned(), trust);
         // The process this one replaces may have run an older adapter.
         crate::adapter_updates::sweep_later(cx);
         self.pump(agent_id.to_owned(), generation, events, cx);
@@ -2324,6 +2387,7 @@ impl AgentSessions {
                 session.end_fix(turn, differs, last);
                 self.dirty.insert(id.clone());
             }
+            SessionEvent::Ended { reason: None } if session.let_go => session.let_go = false,
             SessionEvent::Ended { reason } => {
                 let next = match reason {
                     Some(reason) => SessionState::Failed { reason },
@@ -2429,6 +2493,9 @@ impl AgentSessions {
             cx.notify();
             return Ok(());
         }
+        let Some(message) = self.hold(id, message, cx) else {
+            return Ok(());
+        };
         self.reconnect(id, false, cx)?;
         let session = self.session_mut(id).expect("checked by reconnect");
         // Until the agent titles it, a session without a task is named by
@@ -2626,7 +2693,7 @@ impl AgentSessions {
             cx.notify();
             return;
         }
-        if self.reconnect(id, false, cx).is_err() {
+        if self.hold_retry(id, entry, cx) || self.reconnect(id, false, cx).is_err() {
             return;
         }
         self.part_works(id);
@@ -2712,6 +2779,9 @@ impl AgentSessions {
     /// first sign in the chat.
     fn send_queued(&mut self, id: &SessionId, message: OutgoingMessage, cx: &mut Context<Self>) {
         self.part_works(id);
+        if self.hold_queue(id, cx) {
+            return;
+        }
         if let Some(s) = self.session_mut(id) {
             s.suggestion.spend();
         }
@@ -2763,9 +2833,12 @@ impl AgentSessions {
             let resume = session.info.agent_session_id.clone();
             let turn = session.turn;
             // A session Coris has no copy of shows the agent's replay.
-            let replay = session.conversation.entries().is_empty();
+            let replay = resume.is_some() && session.conversation.entries().is_empty();
             // The agent may be back at its defaults (`085` R4).
-            let choices = coris_agent::kept_choices(&session.info.config);
+            let choices = match std::mem::take(&mut session.first_choices) {
+                first if first.is_empty() => coris_agent::kept_choices(&session.info.config),
+                first => first,
+            };
             self.send_mcp(id);
             let left_out = self.send_folders(id);
             let process = &self.processes[&agent].0;
@@ -4043,7 +4116,7 @@ const TASK_REDRAW: Duration = Duration::from_millis(100);
 const SAVE_BUDGET: Duration = Duration::from_millis(1);
 /// Between two such steps, for the window to draw and take input.
 const SAVE_PAUSE: Duration = Duration::from_millis(1);
-/// The agent that learns the restricted folders when its process starts.
+/// The agent that learns which folders count when its process starts.
 const CODEX: &str = "codex";
 
 /// How often idle agents are looked at, and how long they may idle (US5.10).
@@ -4487,6 +4560,13 @@ impl crate::Shell {
             AgentSessionsEvent::StateChanged { id, prev, next } => {
                 if !next.is_live_turn() {
                     self.follow_findings(id, Duration::ZERO, cx);
+                    // The agent may have made skills in a folder below.
+                    let session = self.agents.read(cx).session(id);
+                    if let Some(folder) = session.map(|s| s.info.folder.clone())
+                        && self.is_trusted_folder(&folder)
+                    {
+                        self.look_again(folder, crate::folder_contents::REST, cx);
+                    }
                 }
                 self.sync_composer_placeholder(id, window, cx);
                 self.compare_session_changed(id, window, cx);
@@ -4538,6 +4618,7 @@ impl crate::Shell {
             AgentSessionsEvent::PermissionElsewhere(id) => {
                 self.show_permission_elsewhere(id.clone(), window, cx)
             }
+            AgentSessionsEvent::ReviewNeeded(id) => self.review_session(id, window, cx),
             AgentSessionsEvent::QuestionAsked(id) => self.show_question(id, window, cx),
             AgentSessionsEvent::AllowedAlways { folder, command } => {
                 self.add_always_rules(folder, command, window, cx)
@@ -5350,18 +5431,13 @@ impl crate::Shell {
             return;
         };
         let name = coris_agent::folders::name(&folder);
-        let shell = cx.entity().downgrade();
-        let trust = Rc::new(
-            move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-                shell
-                    .update(cx, |this, cx| {
-                        this.set_folder_trust(folder.clone(), true, window, cx);
-                        this.warm_draft(cx);
-                    })
-                    .ok();
+        let words = crate::dialog::trust_draft_folder(&name, &agent);
+        let then = Rc::new(
+            |this: &mut crate::Shell, _: &mut gpui_kit::Window, cx: &mut Context<crate::Shell>| {
+                this.warm_draft(cx)
             },
         );
-        crate::dialog::trust_draft_folder(&name, &agent, trust, window, cx);
+        self.ask_trust(vec![folder], words, then, window, cx);
     }
 
     /// The draft shows in the Chat tab while no session is selected.
@@ -5404,31 +5480,26 @@ impl crate::Shell {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let shell = cx.entity().downgrade();
             let retry = request.clone();
             let dialog_again = dialog.clone();
-            cx.defer_in(window, move |_, window, cx| {
+            cx.defer_in(window, move |this, window, cx| {
                 dialog_again
                     .update(cx, |d, cx| {
                         d.failed("Trust the folder to create a worktree in it.".into(), cx)
                     })
                     .ok();
-                crate::dialog::trust_git(
-                    name.into(),
-                    Rc::new(move |window, cx| {
+                let folder = retry.folder.clone();
+                let then = Rc::new(
+                    move |this: &mut Self,
+                          window: &mut gpui_kit::Window,
+                          cx: &mut Context<Self>| {
                         let (retry, dialog) = (retry.clone(), dialog_again.clone());
-                        shell
-                            .update(cx, |this, cx| {
-                                let _ = this.state.set_trusted(&retry.folder, true);
-                                this.sync_git(window, cx);
-                                dialog.update(cx, |d, _| d.busy = true).ok();
-                                this.start_session_request(retry, dialog, window, cx)
-                            })
-                            .ok();
-                    }),
-                    window,
-                    cx,
+                        dialog.update(cx, |d, _| d.busy = true).ok();
+                        this.start_session_request(retry, dialog, window, cx)
+                    },
                 );
+                let words = crate::dialog::trust_git(&name);
+                this.ask_trust(vec![folder], words, then, window, cx);
             });
             return;
         }
@@ -9423,7 +9494,11 @@ pub(crate) mod window_tests {
         click(cx, o.window, "session-history");
         assert!(present(cx, o.window, "history-none"));
         // The agent starts for another reason while the popover is open.
-        cx.update(|cx| agents.update(cx, |a, cx| a.ensure_process("fake", &root, cx).unwrap()));
+        cx.update(|cx| {
+            agents.update(cx, |a, cx| {
+                a.ensure_process("fake", &root, None, cx).unwrap()
+            })
+        });
         wait_until(cx, "the agent's list", |cx| {
             present(cx, o.window, "history-row-0")
         });
@@ -10501,6 +10576,7 @@ pub(crate) mod window_tests {
         click(cx, o.window, "commit-ai-proj");
         assert!(present(cx, o.window, "dialog"));
         assert!(!log.calls().iter().any(|c| c == "session/new"));
+        assert!(present(cx, o.window, "brings-list"));
         click(cx, o.window, "dialog-confirm");
         wait_until(cx, "the message", |cx| commit_draft(cx, &o) == "Add notes");
     }

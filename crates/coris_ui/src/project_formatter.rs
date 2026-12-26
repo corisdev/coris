@@ -764,18 +764,15 @@ impl Shell {
         }
         let name = self.folder_name(&folder);
         // After the menu closed and gave the focus back.
-        cx.defer_in(window, move |_, window, cx| {
-            let shell = cx.entity().downgrade();
-            let trust = Rc::new(move |window: &mut Window, cx: &mut App| {
-                let folder = folder.clone();
-                shell
-                    .update(cx, |this, cx| {
-                        this.set_folder_trust(folder.clone(), true, window, cx);
-                        this.use_formatter(&folder, picked, window, cx);
-                    })
-                    .ok();
-            });
-            crate::dialog::trust_formatter(&name, picked.name(), trust, window, cx);
+        cx.defer_in(window, move |this, window, cx| {
+            let words = crate::dialog::trust_formatter(&name, picked.name());
+            let of = folder.clone();
+            let then = Rc::new(
+                move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.use_formatter(&of, picked, window, cx)
+                },
+            );
+            this.ask_trust(vec![folder], words, then, window, cx);
         });
     }
 
@@ -1628,6 +1625,7 @@ mod tests {
         act(cx, &o, |s, w, cx| s.set_folder_trust(root, false, w, cx));
         general(cx, &o);
         pick(cx, &o, 1);
+        assert!(present(cx, o.window, "brings-list"));
         click(cx, o.window, "dialog-cancel");
         assert_eq!(row(cx, &o).1, "Off");
         assert_eq!(answer(cx, &o), None);

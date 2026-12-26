@@ -144,7 +144,7 @@ pub(crate) fn failed(old: &[PathBuf], new: &[PathBuf], reason: &str) -> String {
 }
 
 /// The line for folders a saved session had and no longer gets.
-pub fn left_out(gone: &[PathBuf], untrusted: &[PathBuf]) -> Option<String> {
+pub fn left_out(gone: &[PathBuf], untrusted: &[PathBuf], declined: &[PathBuf]) -> Option<String> {
     let part = |folders: &[PathBuf], why: &str| {
         let verb = if folders.len() == 1 { "is" } else { "are" };
         (!folders.is_empty()).then(|| format!("{} {verb} {why}", names(folders)))
@@ -152,6 +152,7 @@ pub fn left_out(gone: &[PathBuf], untrusted: &[PathBuf]) -> Option<String> {
     let parts: Vec<String> = [
         part(gone, "no longer there"),
         part(untrusted, "not trusted any more"),
+        part(declined, "not allowed with what it brings"),
     ]
     .into_iter()
     .flatten()
@@ -160,7 +161,7 @@ pub fn left_out(gone: &[PathBuf], untrusted: &[PathBuf]) -> Option<String> {
         format!(
             "{}: the session goes on without {}.",
             parts.join(", "),
-            if gone.len() + untrusted.len() == 1 {
+            if gone.len() + untrusted.len() + declined.len() == 1 {
                 "it"
             } else {
                 "them"
@@ -239,13 +240,13 @@ mod tests {
             failed(&[], &list(&["web"]), "no such folder"),
             "web is not added: no such folder"
         );
-        assert_eq!(left_out(&[], &[]), None);
+        assert_eq!(left_out(&[], &[], &[]), None);
         assert_eq!(
-            left_out(&list(&["web"]), &[]).unwrap(),
+            left_out(&list(&["web"]), &[], &[]).unwrap(),
             "web is no longer there: the session goes on without it."
         );
         assert_eq!(
-            left_out(&list(&["web"]), &list(&["docs"])).unwrap(),
+            left_out(&list(&["web"]), &list(&["docs"]), &[]).unwrap(),
             "web is no longer there, docs is not trusted any more: \
              the session goes on without them."
         );

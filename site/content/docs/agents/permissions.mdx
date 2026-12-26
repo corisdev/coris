@@ -89,6 +89,36 @@ the session.
 Trust is kept in Coris's own data on your computer, never in a file. A repository cannot mark itself as
 trusted.
 
+## What a folder brings
+
+A repository can hold settings for agents: hooks and MCP servers that start by themselves, and rules that let an
+agent do more without asking. Before you trust a folder, Coris lists them, each with its command and file. It only
+reads the files; nothing runs to make the list.
+
+You are asked again when something in the list is new or changed, before the agent gets your next message:
+
+- **Allow Changes** starts the agent with them.
+- **Start Without Them** starts it without any settings of the folder. A line over the message box says so, and
+  **Review…** asks again.
+- **Cancel** sends nothing, and your message stays in the box.
+
+A change to the text of a skill or of `CLAUDE.md` does not ask. A change to a script that a hook starts does. If you
+turn on a folder's switch in Settings, nothing in its list is allowed yet: the first agent asks.
+
+To see the list at any time, run **Agent: Show What This Folder Brings…** from the command palette, or follow the link
+next to the folder in Settings › Permissions.
+
+While an agent works, changed settings of the folder do not count, and an edit of these files asks in every mode
+unless it is denied. One exception: with Claude Code's `disableAllHooks`, or an organization that allows only its own
+hooks, a new allow rule can count within the turn.
+
+Some things the list cannot know:
+
+- What a listed script or server starts in turn. If the agent changes such a script with a command, and an allowed
+  hook starts it in the same turn, the new script runs.
+- Skills in folders that git ignores.
+- Agents other than Claude Code and Codex, and sessions in a terminal. They follow their own rules.
+
 ## In settings files
 
 ```jsonc title="~/.config/coris/settings.json"

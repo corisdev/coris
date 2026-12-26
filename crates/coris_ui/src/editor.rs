@@ -2162,6 +2162,7 @@ pub fn center_tab_id(tab: CenterTab) -> String {
         CenterTab::Diff(id) => format!("center-tab-diff-{}", id.0),
         CenterTab::Merge(id) => format!("center-tab-merge-{}", id.0),
         CenterTab::TaskOutput(id) => format!("center-tab-output-{}", id.0),
+        CenterTab::Contents(id) => format!("center-tab-contents-{}", id.0),
     }
 }
 

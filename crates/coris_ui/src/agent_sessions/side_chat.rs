@@ -136,6 +136,9 @@ impl AgentSessions {
         if side.forked_at.is_some() && !failed {
             return Ok(false);
         }
+        let Some(message) = self.hold(id, message, cx) else {
+            return Ok(true);
+        };
         let main_open = self.session(&main).is_some_and(|s| {
             s.info.connected && !s.info.state.is_ended() && s.info.agent_session_id.is_some()
         });
@@ -179,6 +182,7 @@ impl AgentSessions {
         side.view.info.connected = true;
         let id = side.view.info.id.clone();
         let workdir = side.view.info.workdir.dir().to_path_buf();
+        self.send_mcp(&id);
         let Some((process, _)) = self.processes.get(&agent) else {
             return;
         };
@@ -404,6 +408,7 @@ impl AgentSessions {
         };
         resolver.forked = true;
         resolver.view.info.connected = true;
+        self.send_mcp(id);
         let Some((process, _)) = self.processes.get(&agent) else {
             return;
         };

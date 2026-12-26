@@ -136,7 +136,9 @@ impl Shell {
             GeneralScope::User => LayerSource::User,
             GeneralScope::Workspace => LayerSource::Workspace,
             GeneralScope::Folder(root) => LayerSource::Folder {
-                trusted: self.is_trusted_folder(root),
+                // What it lets agents do more counts once the user allowed
+                // it (`091` US2.8).
+                trusted: self.is_trusted_folder(root) && self.own_rules_count(root),
             },
         }
     }
@@ -201,6 +203,8 @@ impl Shell {
                     roots: roots.clone(),
                     workdir: canonical(&p.root),
                     workdir_trusted: self.is_trusted_folder(&p.root),
+                    // Each session has its own.
+                    guarded: Vec::new(),
                 };
                 (p.root.clone(), policy)
             })
@@ -247,10 +251,16 @@ impl Shell {
     /// Sends every session the policy of its folder, after a settings or
     /// trust change (US4.7).
     pub(crate) fn refresh_policies(&mut self, cx: &mut Context<Self>) {
+        self.refresh_own_rules();
+        self.look_at_folders(cx);
         let policies = self.permission_policies();
+        let answers = self.answers_now();
         self.refresh_added_folders(&[], cx);
-        self.agents
-            .update(cx, |agents, cx| agents.set_policies(policies, cx));
+        self.agents.update(cx, |agents, cx| {
+            agents.set_answers(answers);
+            agents.set_policies(policies, cx)
+        });
+        self.pages_read_again(cx);
         self.refresh_mcp(cx);
         self.refresh_lsp(cx);
     }
@@ -964,16 +974,24 @@ impl Shell {
         for (n, (name, root)) in projects.into_iter().enumerate() {
             let trusted = self.is_trusted_folder(&root);
             let (state, description) = if trusted {
-                (
-                    "Trusted",
-                    "Language servers and tasks may run code from this folder",
-                )
+                ("Trusted", "Its code may run")
             } else {
-                (
-                    "Restricted",
-                    "Opened read-only for tools; nothing from it is executed",
-                )
+                ("Restricted", "Nothing from it runs")
             };
+            let contents = self.contents_line(&root).map(|line| {
+                let root = root.clone();
+                let open = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_folder_contents(&root, cx)
+                });
+                let id = SharedString::from(format!("perm-trust-{n}-contents"));
+                crate::chat::link(id.into(), line.clone())
+                    .role(gpui_kit::Role::Link)
+                    .aria_label(format!("What {name} brings for agents: {line}"))
+                    .min_w_0()
+                    .truncate()
+                    .on_click(open)
+                    .test_support()
+            });
             card = card.child(
                 div()
                     .id(SharedString::from(format!("perm-trust-{n}")))
@@ -1002,13 +1020,22 @@ impl Shell {
                             .id(SharedString::from(format!("perm-trust-{n}-description")))
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .gap(size(theme::SPACE_4))
                             .text_size(theme::text(theme::TEXT_SM))
                             .text_color(color(theme::MUTED))
                             .whitespace_nowrap()
                             .overflow_hidden()
-                            .text_ellipsis()
                             .aria_label(description)
                             .child(description)
+                            .children(contents.map(|c| {
+                                div()
+                                    .flex()
+                                    .min_w_0()
+                                    .gap(size(theme::SPACE_4))
+                                    .child("\u{b7}")
+                                    .child(c)
+                            }))
                             .test_support(),
                     )
                     .child(
@@ -1361,8 +1388,20 @@ mod tests {
         assert!(policy.values.allow.is_empty());
         assert_eq!(policy.values.mode, Mode::Ask);
 
-        // Trusted, the folder's own layer may loosen.
+        // Trusted, the folder's own layer may loosen, once the user allowed
+        // that too (`091` US2.8).
         click_trust(cx, &o);
+        assert_eq!(policy_of(cx, &o).values.mode, Mode::Ask);
+        let root = proj(&o);
+        let own = coris_project::brings::read_own(&root);
+        let answers = crate::folder_contents::answers_to(own.runs(), true);
+        cx.update(|cx| {
+            o.shell.update(cx, |s, cx| {
+                s.state.answer_contents(&root, &answers).unwrap();
+                s.refresh_policies(cx);
+            })
+        });
+        cx.run_until_parked();
         assert_eq!(
             label(cx, o.window, "perm-mode-hint"),
             "The agent decides. Deny rules and untrusted folders still apply. Messages to a session, archiving and splitting work still ask."
@@ -1377,7 +1416,7 @@ mod tests {
         assert_eq!(label(cx, o.window, "perm-trust-0-state"), "Restricted");
         assert_eq!(
             label(cx, o.window, "perm-trust-0-description"),
-            "Opened read-only for tools; nothing from it is executed"
+            "Nothing from it runs"
         );
         assert!(!policy_of(cx, &o).workdir_trusted);
         let before: Vec<_> = std::fs::read_dir(proj(&o)).unwrap().collect();
@@ -1385,7 +1424,7 @@ mod tests {
         assert_eq!(label(cx, o.window, "perm-trust-0-state"), "Trusted");
         assert_eq!(
             label(cx, o.window, "perm-trust-0-description"),
-            "Language servers and tasks may run code from this folder"
+            "Its code may run"
         );
         let trusted = cx.update(|cx| o.shell.read(cx).state.is_trusted(&proj(&o)).unwrap());
         assert!(trusted);

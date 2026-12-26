@@ -745,22 +745,14 @@ impl Shell {
         } else {
             vec![programs.join(", ").into()]
         };
-        let shell = cx.entity().downgrade();
-        crate::dialog::trust_lsp(
-            &name,
-            programs,
-            Rc::new(move |window, cx| {
-                let root = root.clone();
-                shell
-                    .update(cx, |this, cx| {
-                        this.lsp.update(cx, |lsp, _| lsp.on.insert(root.clone()));
-                        this.set_folder_trust(root.clone(), true, window, cx);
-                    })
-                    .ok();
-            }),
-            window,
-            cx,
-        );
+        let words = crate::dialog::trust_lsp(&name, programs);
+        let folder = root.clone();
+        let then = Rc::new(move |this: &mut Self, _: &mut _, cx: &mut Context<Self>| {
+            this.lsp.update(cx, |lsp, _| lsp.on.insert(root.clone()));
+            this.refresh_lsp(cx);
+            cx.notify();
+        });
+        self.ask_trust(vec![folder], words, then, window, cx);
     }
 
     /// View Logs: the server's stderr and protocol log in a read-only tab

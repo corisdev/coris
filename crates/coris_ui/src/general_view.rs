@@ -362,7 +362,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = self.settings.write(self.general.scope.scope(), key, value);
+        let scope = self.general.scope.clone();
+        let result = self.write_as_allowed(&scope, |this| {
+            this.settings.write(scope.scope(), key, value)
+        });
         self.after_general_write(result, window, cx);
     }
 

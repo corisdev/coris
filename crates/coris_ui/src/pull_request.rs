@@ -559,7 +559,7 @@ impl crate::Shell {
         };
         cx.open_url(&url.url);
         view.update(cx, |pr, cx| pr.close(cx));
-        crate::dialog::close_top(window, cx);
+        crate::dialog::close(window, cx);
         crate::toast::show(crate::toast::Toast::note(note), window, cx);
     }
 }

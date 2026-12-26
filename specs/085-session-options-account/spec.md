@@ -121,7 +121,7 @@ A change in the API needs one in the web client. The developer lets the session 
 
 1. **Given** a draft, **When** the user opens the folder picker, **Then** "Also work in" lists the other folders of the workspace with a check each, and "Another Folder…". The picker reads "api +1", and the line under the composer names the added ones.
 2. **Given** a running session, **When** the user picks "Add folder…" in the composer's "+", **Then** a list of the session's folders opens, with "Add Folder…" and a × on each added one.
-3. **Given** a folder that is not trusted, **When** the user adds it, **Then** Coris asks "Trust web?" and says that hooks and skills in it may run. Cancel adds nothing.
+3. **Given** a folder that is not trusted, **When** the user adds it, **Then** Coris asks "Trust web?" and lists the hooks, servers and rules it brings (`091`). Cancel adds nothing.
 4. **Given** a turn that goes on, **When** a folder is added or removed, **Then** it happens after the turn, with a line that says so and Cancel. The conversation is kept and no message is sent. While background tasks of the session run it waits for them too; "Add Now" asks first and names what ends.
 5. **Given** an added folder, **When** the agent edits a file in it, **Then** the rules of Permissions hold as in the session's own folder, the change shows in the chat and in Review diff with the folder's name, and it can be kept or rejected.
 6. **Given** a session in a worktree, **When** a folder is added, **Then** the list says "Edits in web go straight into that folder, not into a worktree. Checkpoints do not cover it."
@@ -188,7 +188,7 @@ The developer types `/logout` out of habit and is shown Coris's own control.
 **Folders**
 
 - **FR-014**: Only the user MUST be able to add a folder, in Coris. No settings layer, no file of a repository and no agent MUST add one (constitution III).
-- **FR-015**: An added folder MUST be trusted. When trust is taken away it MUST leave the session before the next turn.
+- **FR-015**: An added folder MUST be trusted, and what it brings for agents allowed (`091`); a session does without one whose contents the user declined. When trust is taken away it MUST leave the session before the next turn.
 - **FR-016**: The limits on where an agent may read and write, and the action "Read or write outside the workspace", MUST treat an added folder as the session's own, and MUST still refuse everything else.
 - **FR-017**: Rules of Permissions MUST hold unchanged there. A folder's own settings MUST only make them stricter, as in `015` FR-014.
 - **FR-018**: A change in an added folder MUST be recorded for review like any other and name its folder. Restoring a checkpoint MUST NOT touch it, and the Restore dialog MUST say so when there is one.

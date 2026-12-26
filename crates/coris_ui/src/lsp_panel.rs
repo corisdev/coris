@@ -1409,6 +1409,7 @@ pub(crate) mod tests {
         click(cx, o.window, "lsp-folder-toggle-proj");
         assert!(present(cx, o.window, "dialog-confirm"));
         assert!(!present(cx, o.window, "lsp-panel"), "it makes way");
+        assert!(present(cx, o.window, "brings-list"));
         click(cx, o.window, "dialog-cancel");
         assert_eq!(user_text(&o), before, "Cancel writes nothing");
         assert!(script.recorder.messages().is_empty());

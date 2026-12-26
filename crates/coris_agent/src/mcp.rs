@@ -16,6 +16,7 @@ pub mod session;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -499,13 +500,67 @@ pub struct McpLaunch {
     pub own: bool,
     /// Its id for this opening of the session, set by the driver.
     pub own_id: Option<String>,
-    /// The session's folder is not trusted: Claude Code leaves out the
-    /// settings the folder brings, with their hooks and MCP servers (`015`
-    /// FR-017).
+    /// The session's folder is not trusted, or the user did not allow what it
+    /// brings: Claude Code leaves out the settings of the folder, with their
+    /// hooks and MCP servers (`015` FR-017, `091` FR-008).
     pub restricted: bool,
+    /// Files of the checkout, relative to it, that what runs there names. An
+    /// edit of them asks (`091` FR-011).
+    pub guarded: Vec<String>,
+    /// Asked each time the session opens, unless it is `restricted`.
+    pub brings: Option<Brings>,
+    /// The folder is no longer what the user allowed, and the agent cannot
+    /// leave out what it brings: the session does not open.
+    pub refused: bool,
 }
 
+/// What the folder brings now, as the driver opens sessions again by itself,
+/// long after Coris last looked (`091` R7).
+#[derive(Clone)]
+pub struct Brings {
+    look: Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>,
+    leaves_out: bool,
+}
+
+impl Brings {
+    /// `look` gives [`McpLaunch::guarded`], or `None` when it is not what the
+    /// user allowed. `leaves_out`: the agent can still be told to do without
+    /// it. Codex cannot, which learns that when its process starts.
+    pub fn new(
+        leaves_out: bool,
+        look: impl Fn() -> Option<Vec<String>> + Send + Sync + 'static,
+    ) -> Self {
+        let look = Arc::new(look);
+        Self { look, leaves_out }
+    }
+}
+
+impl std::fmt::Debug for Brings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Brings")
+    }
+}
+
+impl PartialEq for Brings {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.look, &other.look)
+    }
+}
+
+impl Eq for Brings {}
+
 impl McpLaunch {
+    /// Looks at the folder again, right before the session opens.
+    pub(crate) fn look_again(&mut self) {
+        let Some(brings) = self.brings.as_ref().filter(|_| !self.restricted) else {
+            return;
+        };
+        match (brings.look)() {
+            Some(guarded) => self.guarded = guarded,
+            None => (self.restricted, self.refused) = (true, !brings.leaves_out),
+        }
+    }
+
     /// Without the HTTP or SSE servers an agent does not accept, and without
     /// Coris's own when it takes none over its connection.
     pub fn for_agent(&self, http: bool, sse: bool, own: bool) -> McpLaunch {

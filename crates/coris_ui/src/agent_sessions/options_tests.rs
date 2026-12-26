@@ -598,6 +598,7 @@ fn a_draft_in_an_untrusted_folder_says_so_and_trusts_it(cx: &mut TestAppContext)
         "proj is not trusted yet. Trust it to see Fake\u{2019}s models and skills."
     );
     click(cx, o.window, "draft-trust");
+    assert!(present(cx, o.window, "brings-list"));
     click(cx, o.window, "dialog-cancel");
     assert!(script.calls().is_empty(), "no agent started");
     assert!(!cx.update(|cx| o.shell.read(cx).is_trusted_folder(&root)));

@@ -6,7 +6,7 @@
 //! line reader.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::path::PathBuf;
@@ -32,8 +32,9 @@ pub struct Spawn {
     pub cwd: PathBuf,
     /// Declare that suggested next messages are taken (`059` R2).
     pub suggestions: bool,
-    /// The folders that are not trusted (`015` FR-017).
-    pub restricted: BTreeSet<PathBuf>,
+    /// Whether the settings of each folder count (`015` FR-017, `091` R8).
+    /// Codex learns it when it starts, the others with each session.
+    pub trust: BTreeMap<PathBuf, bool>,
 }
 
 impl Spawn {
@@ -55,10 +56,10 @@ impl Spawn {
         for (key, value) in &self.agent.env {
             set(key, value);
         }
-        if self.agent.id == "codex" && !self.restricted.is_empty() {
+        if self.agent.id == "codex" && !self.trust.is_empty() {
             let own = env.iter().find(|(k, _)| k == CODEX_CONFIG);
             let own = own.map(|(_, v)| v.to_string_lossy().into_owned());
-            if let Some(config) = restrict_codex(own.as_deref(), &self.restricted) {
+            if let Some(config) = codex_config(own.as_deref(), &self.trust) {
                 env.retain(|(k, _)| k != CODEX_CONFIG);
                 env.push((CODEX_CONFIG.into(), config.into()));
             }
@@ -69,12 +70,11 @@ impl Spawn {
 
 const CODEX_CONFIG: &str = "CODEX_CONFIG";
 
-/// `CODEX_CONFIG` with `folders` as projects that are not trusted. Codex's
-/// adapter trusts every folder Codex has no word on, and Codex then starts
+/// `CODEX_CONFIG` with a word on each of `folders`. Codex's adapter trusts every folder Codex has no word on, and Codex then starts
 /// the MCP servers of its `.codex/config.toml`; this wins over a word in the
 /// user's own Codex settings too. `None` when `own` does not read: the
 /// adapter then refuses to start and says so.
-fn restrict_codex(own: Option<&str>, folders: &BTreeSet<PathBuf>) -> Option<String> {
+fn codex_config(own: Option<&str>, folders: &BTreeMap<PathBuf, bool>) -> Option<String> {
     let mut config: Value = match own {
         Some(own) if !own.is_empty() => serde_json::from_str(own).ok()?,
         _ => serde_json::json!({}),
@@ -84,10 +84,11 @@ fn restrict_codex(own: Option<&str>, folders: &BTreeSet<PathBuf>) -> Option<Stri
         .entry("projects")
         .or_insert_with(|| serde_json::json!({}))
         .as_object_mut()?;
-    for folder in folders {
+    for (folder, trusted) in folders {
+        let level = if *trusted { "trusted" } else { "untrusted" };
         projects.insert(
             folder.to_string_lossy().into_owned(),
-            serde_json::json!({ "trust_level": "untrusted" }),
+            serde_json::json!({ "trust_level": level }),
         );
     }
     Some(config.to_string())
@@ -927,7 +928,7 @@ mod tests {
             ],
             cwd: PathBuf::from("/"),
             suggestions: true,
-            restricted: BTreeSet::new(),
+            trust: BTreeMap::new(),
         }
     }
 
@@ -951,10 +952,12 @@ mod tests {
 
     /// `015` FR-017: only Codex is told, beside what `CODEX_CONFIG` holds.
     #[test]
-    fn codex_is_told_which_folders_are_restricted() {
+    fn codex_is_told_which_folders_are_trusted() {
         let config = |id: &str, own: &[(&str, &str)], folders: &[&str]| {
             let mut spawn = spawn(id, own);
-            spawn.restricted = folders.iter().map(PathBuf::from).collect();
+            // `+` before a trusted one.
+            let word = |f: &&str| (f.trim_start_matches('+').into(), f.starts_with('+'));
+            spawn.trust = folders.iter().map(word).collect();
             let found = (spawn.environment().into_iter()).filter(|(k, _)| k == CODEX_CONFIG);
             let found: Vec<_> = found.map(|(_, v)| v.into_string().unwrap()).collect();
             assert!(found.len() <= 1, "{found:?}");
@@ -967,6 +970,12 @@ mod tests {
         assert_eq!(
             json(config("codex", &[], &["/w", "/x y"])),
             serde_json::json!({ "projects": { "/w": no, "/x y": no } })
+        );
+        // A worktree has a word of its own (`091` R8).
+        let yes = serde_json::json!({ "trust_level": "trusted" });
+        assert_eq!(
+            json(config("codex", &[], &["+/w", "/tree"])),
+            serde_json::json!({ "projects": { "/w": yes, "/tree": no } })
         );
         let own = r#"{"model":"m","projects":{"/w":{"trust_level":"trusted"},"/z":{}}}"#;
         assert_eq!(

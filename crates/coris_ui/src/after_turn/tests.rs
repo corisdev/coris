@@ -412,6 +412,7 @@ fn a_folder_that_is_not_trusted_asks_for_trust_first(cx: &mut TestAppContext) {
         !present(cx, o.window, "dialog-commands"),
         "trust comes first"
     );
+    assert!(present(cx, o.window, "brings-list"));
     click(cx, o.window, "dialog-cancel");
     assert!(!present(cx, o.window, "dialog"));
     turn_on(cx);

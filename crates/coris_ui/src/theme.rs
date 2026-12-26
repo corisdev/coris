@@ -330,6 +330,16 @@ pub const DIALOG_LIST_HEIGHT: f32 = 240.;
 /// Dialogs (`Dialogs.dc.html`): width, and width with the error details open.
 pub const DIALOG_WIDTH: f32 = 440.;
 pub const DIALOG_WIDTH_WIDE: f32 = 520.;
+/// The question after a change (`FolderContents.dc.html`, card 4), and the
+/// columns of its page (card 9): name, agent and place.
+pub const CONTENTS_DIALOG_WIDTH: f32 = 500.;
+pub const CONTENTS_NAME: f32 = 128.;
+pub const CONTENTS_AGENT: f32 = 92.;
+pub const CONTENTS_PLACE: f32 = 178.;
+pub const CONTENTS_ROW: f32 = 28.;
+/// The bar over the page's groups while something waits for a yes.
+pub const CONTENTS_BAR: u32 = 0x38322f;
+pub const CONTENTS_BAR_BORDER: u32 = APPROVAL_BORDER;
 /// The circle holding a dialog's level icon, and the icon in it.
 pub const DIALOG_ICON_SIZE: f32 = 32.;
 pub const DIALOG_ICON_GLYPH: f32 = 18.;

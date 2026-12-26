@@ -44,6 +44,7 @@ mod editor;
 mod editor_menu;
 mod files;
 mod find_bar;
+mod folder_contents;
 mod folder_dialog;
 mod follow_view;
 mod formatting;
@@ -174,7 +175,7 @@ use gpui_kit::{
 use crate::diff_view::{DiffId, Diffs};
 use crate::editor::{DocId, Editors, EditorsEvent, FileView, TabInfo};
 use crate::files::{FilesEvent, FilesPanel, SharedWatcher};
-use crate::git_panel::{GitPanel, TrustFolder};
+use crate::git_panel::{AskTrust, GitPanel};
 use crate::search::{SearchEvent, SearchPanel};
 use crate::startup::Boot;
 use crate::theme::{color, size};
@@ -212,6 +213,8 @@ pub enum CenterTab {
     Results(results_tab::ResultsTabId),
     /// The output of a background task (`073` US4).
     TaskOutput(task_output::OutputId),
+    /// What a folder brings for agents (`091` US3).
+    Contents(folder_contents::page::ContentsTabId),
 }
 
 /// Tabs of the right sidebar.
@@ -695,6 +698,8 @@ pub struct Shell {
     /// Whether each available folder was trusted when the git panel last
     /// read it; another window may change that (`036` R10).
     trusted_seen: Vec<bool>,
+    /// What the folders bring for agents (`091`).
+    contents: folder_contents::FolderContents,
     /// How many times this window drew itself (`036` SC-006).
     #[cfg(test)]
     renders: std::cell::Cell<usize>,
@@ -814,6 +819,7 @@ impl Shell {
             |this, _, event: &FilesEvent, window, cx| match event {
                 FilesEvent::AddFolder => this.pick_folder_to_add(window, cx),
                 FilesEvent::RemoveFolder(id) => this.request_remove_folder(*id, window, cx),
+                FilesEvent::ShowContents(root) => this.open_folder_contents(root, cx),
                 FilesEvent::OpenToSide(path) => this.open_to_side(path.clone(), window, cx),
                 FilesEvent::Reveal(path) => this.reveal_in_os(path.clone(), window, cx),
                 FilesEvent::Terminal(dir) => this.new_terminal_in(dir.clone(), window, cx),
@@ -1055,6 +1061,7 @@ impl Shell {
             placement: Some(placement_of(window, cx)),
             watcher,
             trusted_seen: Vec::new(),
+            contents: Default::default(),
             #[cfg(test)]
             renders: std::cell::Cell::new(0),
             settings_watched: BTreeSet::new(),
@@ -1099,12 +1106,9 @@ impl Shell {
         shell.lsp_read_expanded();
         // File tabs show each file's git status (`012` US3).
         cx.observe(&shell.git, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&shell.git, |this, _, event: &TrustFolder, cx| {
-            // Saved in the user's data, never in the folder (FR-019).
-            if let Err(e) = this.state.set_trusted(&event.0, true) {
-                this.error_toast(format!("Could not save the trusted folder: {e}"), cx);
-            }
-            this.refresh_policies(cx);
+        cx.subscribe_in(&shell.git, window, |this, _, ask: &AskTrust, window, cx| {
+            let (folder, then) = (ask.folder.clone(), ask.then.clone());
+            this.ask_trust_for_git(folder, &ask.name, then, window, cx)
         })
         .detach();
         cx.subscribe(&shell.git, |this, _, event: &git_panel::OpenDiff, cx| {
@@ -1261,7 +1265,11 @@ impl Shell {
         let shown = self.git.read(cx).repos.iter().map(|b| &b.root);
         if self.trusted_now(cx) != self.trusted_seen || !shown.eq(sources.iter().map(|s| &s.root)) {
             self.sync_git(window, cx);
+        } else if self.answered_elsewhere() {
+            self.refresh_policies(cx);
         }
+        self.questions_follow(window, cx);
+        self.look_at_folders_again(cx);
     }
 
     fn git_sources(&self) -> Vec<git_panel::Source> {
@@ -1333,6 +1341,7 @@ impl Shell {
             self.git
                 .update(cx, |git, cx| git.on_dir_changed(dir, window, cx));
             self.tasks_dir_changed(dir, cx);
+            self.contents_dir_changed(dir, cx);
             self.tests_dir_changed(dir, cx);
             self.timeline_dir_changed(dir, cx);
             self.lsp_dir_changed(dir, cx);
@@ -1399,6 +1408,7 @@ impl Shell {
                 | CenterTab::Diagram(_)
                 | CenterTab::Results(_)
                 | CenterTab::TaskOutput(_)
+                | CenterTab::Contents(_)
         ) {
             self.scroll_to_tab(tab, cx);
         }
@@ -1484,6 +1494,7 @@ impl Render for Shell {
                     | CenterTab::Diagram(_)
                     | CenterTab::Results(_)
                     | CenterTab::TaskOutput(_)
+                    | CenterTab::Contents(_)
             );
         let merge_active = matches!(self.center, CenterTab::Merge(_));
         let has_repo = !self.git.read(cx).repos.is_empty();
@@ -1709,6 +1720,9 @@ impl Render for Shell {
                         this.request_close_merges(vec![id], window, cx);
                     } else if let CenterTab::TaskOutput(id) = this.center {
                         this.close_task_output(id, cx);
+                        this.focus_center(window, cx);
+                    } else if let CenterTab::Contents(id) = this.center {
+                        this.close_contents(id, window, cx);
                         this.focus_center(window, cx);
                     } else if this.center == CenterTab::Rebase {
                         this.close_rebase_tab(cx);

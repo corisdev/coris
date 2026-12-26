@@ -36,7 +36,7 @@ fn trust(cx: &mut TestAppContext, o: &Opened, on: bool) {
 
 /// For each time a session was opened: the settings Claude Code may read,
 /// `None` for all.
-fn sources(script: &Script) -> Vec<Option<String>> {
+pub(super) fn sources(script: &Script) -> Vec<Option<String>> {
     let calls = script.calls();
     let opened = calls.iter().filter_map(|c| {
         let (_, json) = c.strip_prefix("mcp:")?.split_once(':')?;
@@ -48,7 +48,7 @@ fn sources(script: &Script) -> Vec<Option<String>> {
         .collect()
 }
 
-fn user_only() -> Option<String> {
+pub(super) fn user_only() -> Option<String> {
     Some(r#"["user"]"#.into())
 }
 
@@ -71,6 +71,7 @@ fn a_session_reads_the_folders_settings_only_while_it_is_trusted(cx: &mut TestAp
 
     trust(cx, &o, true);
     assert!(!connected(cx, &o, &id));
+    assert_eq!(state(cx, &o, &id), SessionState::Idle, "it did not end");
     assert_eq!(sources(&script).len(), 1, "nothing starts by itself");
     send(cx, &o, &id, "more");
     wait_idle(cx, &o, &id);
@@ -176,7 +177,7 @@ fn codex_starts_again_when_a_folder_is_restricted(cx: &mut TestAppContext) {
     wait_idle(cx, &o, &first);
     assert_eq!(started.get(), 2);
     cx.update(|cx| {
-        let told = &agents.read(cx).told_restricted["codex"];
-        assert!(told.contains(&o.proj()), "{told:?}");
+        let told = &agents.read(cx).told["codex"];
+        assert!(!told[&o.proj()], "{told:?}");
     });
 }

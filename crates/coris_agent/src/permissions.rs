@@ -384,6 +384,9 @@ pub struct Policy {
     /// Where the session's commands run.
     pub workdir: PathBuf,
     pub workdir_trusted: bool,
+    /// Files that what a folder brings names, such as the script of a hook:
+    /// an edit of one asks in every mode (`091` FR-011).
+    pub guarded: Vec<PathBuf>,
 }
 
 impl Default for Policy {
@@ -400,6 +403,7 @@ impl Default for Policy {
             workdir: PathBuf::new(),
             // Nothing is known yet: ask rather than refuse.
             workdir_trusted: true,
+            guarded: Vec::new(),
         }
     }
 }
@@ -449,7 +453,8 @@ pub enum Decision {
 
 impl Policy {
     /// FR-006, in order: Deny rules and actions set to Deny; restricted
-    /// folders; Allow rules; the mode over the actions; else ask.
+    /// folders; edits of what a folder brings for agents, which ask (`091`);
+    /// Allow rules; the mode over the actions; else ask.
     pub fn decide(&self, call: &Call) -> Decision {
         let values = &self.values;
         let base = match call.kind {
@@ -513,7 +518,12 @@ impl Policy {
             };
         }
 
-        // 3. Allow rules: every command of a plain line must match one.
+        // 3. What agents run by themselves is not changed behind the user.
+        if call.kind == PermissionKind::Edit && paths.iter().any(|p| self.is_guarded(p)) {
+            return Decision::Ask;
+        }
+
+        // 4. Allow rules: every command of a plain line must match one.
         if let Some(split) = &split
             && !split.opaque
             && !split.commands.is_empty()
@@ -532,7 +542,7 @@ impl Policy {
             }
         }
 
-        // 4. The mode over the actions.
+        // 5. The mode over the actions.
         let level = actions
             .iter()
             .map(|a| effective(values.mode, *a, values.level(*a)))
@@ -556,6 +566,15 @@ impl Policy {
 
     fn inside_workspace(&self, path: &Path) -> bool {
         path.starts_with(&self.workdir) || self.roots.iter().any(|(r, _)| path.starts_with(r))
+    }
+
+    fn is_guarded(&self, path: &Path) -> bool {
+        // A worktree may itself be somewhere under `.claude`.
+        let tops = self.roots.iter().map(|(root, _)| root);
+        let tops = tops.chain([&self.workdir]).filter(|t| path.starts_with(t));
+        let top = tops.max_by_key(|t| t.components().count());
+        let inside = top.and_then(|t| path.strip_prefix(t).ok()).unwrap_or(path);
+        brings(inside) || self.guarded.iter().any(|g| g == path)
     }
 
     /// The name of the restricted folder an edit or a command would touch.
@@ -593,6 +612,29 @@ impl Policy {
         }
         None
     }
+}
+
+/// Whether agents take what they run or may do from this file of a folder
+/// (`091` R2). Letters count as equal in either case, as most disks of a Mac
+/// have it.
+fn brings(path: &Path) -> bool {
+    let names: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    names.iter().enumerate().any(|(at, name)| {
+        let next = names.get(at + 1).map(String::as_str);
+        match name.as_str() {
+            ".codex" | ".agents" => true,
+            ".mcp.json" => next.is_none(),
+            ".coris" => next == Some("settings.json"),
+            ".claude" => matches!(
+                next,
+                Some("settings.json" | "settings.local.json" | "skills" | "commands" | "agents")
+            ),
+            _ => false,
+        }
+    })
 }
 
 /// An action's level once the mode is applied (FR-012).
@@ -860,6 +902,7 @@ mod tests {
             roots: vec![(PathBuf::from("/w/api"), trusted)],
             workdir: PathBuf::from("/w/api"),
             workdir_trusted: trusted,
+            guarded: Vec::new(),
         }
     }
 
@@ -1147,6 +1190,52 @@ mod tests {
         assert_eq!(p.decide(&call(PermissionKind::Edit, "a.rs")), restricted);
         assert_eq!(p.decide(&command("ls")), restricted);
         assert!(allowed(&p.decide(&call(PermissionKind::Read, "a.rs"))));
+    }
+
+    /// `091` FR-011: in every mode, after Deny and a restricted folder.
+    #[test]
+    fn an_edit_of_what_a_folder_brings_asks() {
+        let rules = json!([{ "kind": "allow", "pattern": "*" }]);
+        for mode in ["ask", "accept_edits", "auto"] {
+            let values = values(json!({ "mode": mode, "edit": "allow", "rules": rules }));
+            let mut p = policy(values, true);
+            p.guarded = vec!["/w/api/tools/run.js".into()];
+            for path in [
+                ".claude/settings.json",
+                ".claude/settings.local.json",
+                ".claude/skills/a/SKILL.md",
+                "src/../.Claude/Settings.json",
+                "app/.mcp.json",
+                ".codex/hooks.json",
+                ".agents/skills/a/agents/openai.yaml",
+                ".coris/settings.json",
+                "tools/run.js",
+                ".claude/worktrees/x/.claude/settings.json",
+            ] {
+                assert_eq!(p.decide(&call(PermissionKind::Edit, path)), Decision::Ask);
+            }
+            for path in [
+                "src/a.rs",
+                ".claude/worktrees/x/src/a.rs",
+                ".claude/rules/a.md",
+                "CLAUDE.md",
+            ] {
+                let decision = p.decide(&call(PermissionKind::Edit, path));
+                assert_eq!(allowed(&decision), mode != "ask", "{mode} {path}");
+            }
+            assert!(allowed(&p.decide(&call(PermissionKind::Read, ".mcp.json"))));
+        }
+        let hook = call(PermissionKind::Edit, ".claude/settings.json");
+        let no = policy(values(json!({ "mode": "auto", "edit": "deny" })), true);
+        assert!(denied(&no.decide(&hook)));
+        let restricted = policy(values(json!({ "mode": "auto" })), false);
+        assert!(denied(&restricted.decide(&hook)));
+        // A worktree under `.claude` is a folder like any other.
+        let mut tree = policy(values(json!({ "mode": "auto" })), true);
+        tree.workdir = "/w/api/.claude/skills/x".into();
+        assert!(allowed(
+            &tree.decide(&call(PermissionKind::Edit, "src/a.rs"))
+        ));
     }
 
     #[test]

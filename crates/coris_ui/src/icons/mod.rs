@@ -145,12 +145,14 @@ pub enum Codicon {
     Tools,
     Trash,
     Unfold,
+    Unlock,
     Vm,
     Wand,
     Warning,
     Watch,
     WholeWord,
     Worktree,
+    Zap,
     /// The Commands button's own drawing (`assets/icons/commands.svg`): the
     /// one interface icon that is not a codicon, as in the design (063 R6).
     Commands,
@@ -301,12 +303,14 @@ codicons! {
     Tools => "tools",
     Trash => "trash",
     Unfold => "unfold",
+    Unlock => "unlock",
     Vm => "vm",
     Wand => "wand",
     Warning => "warning",
     Watch => "watch",
     WholeWord => "whole-word",
     Worktree => "worktree",
+    Zap => "zap",
 }
 
 const CODICON_PREFIX: &str = "icons/codicons/";

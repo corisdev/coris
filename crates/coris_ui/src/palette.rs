@@ -233,6 +233,19 @@ const COMMANDS: &[PaletteCommand] = &[
         },
     },
     PaletteCommand {
+        id: "agent.folder_contents",
+        category: "Agent",
+        name: "Show What This Folder Brings\u{2026}",
+        action: None,
+        available: |shell, _| {
+            let mut open = shell.workspace.projects.iter();
+            (open.any(|p| p.available))
+                .then_some(())
+                .ok_or("no folder is open")
+        },
+        run: |shell, window, cx| shell.show_folder_contents(window, cx),
+    },
+    PaletteCommand {
         id: "session.show_context",
         category: "Session",
         name: "Show Context",
@@ -2686,6 +2699,7 @@ impl Shell {
         // each folder (`071`).
         let of_folders = self.task_commands().into_iter().chain(self.lsp_commands());
         let of_folders = of_folders.chain(self.terminal_folder_commands());
+        let of_folders = of_folders.chain(self.contents_commands());
         for (id, title) in of_folders.chain(self.after_turn_commands()) {
             commands.push((
                 Candidate {
@@ -2927,6 +2941,7 @@ impl Shell {
             && (self.run_task_command(id, window, cx)
                 || self.run_lsp_command(id, window, cx)
                 || self.run_terminal_folder_command(id, window, cx)
+                || self.run_contents_command(id, cx)
                 || self.run_after_turn_command(id, window, cx))
         {
             return;
@@ -3994,6 +4009,7 @@ pub(crate) mod tests {
                     .map(|verb| format!("Language servers: {verb} for proj")),
             )
             .chain(["New Terminal in Folder: proj".to_owned()])
+            .chain(["Show What This Folder Brings: proj".to_owned()])
             .chain(
                 ["Off \u{b7} in use", "Changed Packages", "All Tests"]
                     .map(|c| format!("Run Tests After Each Turn: proj \u{203a} {c}")),

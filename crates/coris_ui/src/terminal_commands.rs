@@ -220,9 +220,7 @@ impl Shell {
             let name = file_name(&path);
             self.when_trusted(
                 &folder,
-                |folder, confirm, window, cx| {
-                    dialog::trust_file(folder, &name, confirm, window, cx)
-                },
+                |folder| dialog::trust_file(folder, &name),
                 Rc::new(move |this, window, cx| this.save_and_run(id, window, cx)),
                 window,
                 cx,
@@ -861,6 +859,7 @@ pub(crate) mod tests {
         let saved = |o: &Opened| std::fs::read_to_string(o.proj().join("go.sh")).unwrap();
         run(cx, &o, RunActiveFile);
         assert!(present(cx, o.window, "dialog-confirm"));
+        assert!(present(cx, o.window, "brings-list"));
         press(cx, &o, "escape");
         assert_eq!(tab_count(cx, &o), 0);
         assert!(!saved(&o).contains("dited"), "nothing is saved either");

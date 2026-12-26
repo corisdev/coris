@@ -18,7 +18,7 @@ use coris_project::tasks::{
 use coris_terminal::{ExitState, TerminalId};
 use coris_workspace::{CachedTask, CachedTasks, Layout, PinnedTask};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, SharedString, Window};
+use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, Window};
 
 use crate::agent_sessions::SessionView;
 use crate::tasks_panel::{MenuItem, folder_name};
@@ -40,7 +40,7 @@ const STOP_COMMAND: &str = "task.stop";
 const COMMAND_SEP: &str = "\u{1f}";
 
 /// What waits for a folder to be trusted.
-type WhenTrusted = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+pub(crate) type WhenTrusted = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
 /// Where a task runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,32 +137,11 @@ impl Shell {
             .iter()
             .map(|root| folder_name(self, root))
             .collect();
-        let shell = cx.entity().downgrade();
-        dialog::trust_task_listing(
-            names.join(", ").into(),
-            Rc::new(move |window, cx| {
-                shell
-                    .update(cx, |this, cx| {
-                        for root in &untrusted {
-                            // Saved in the user's data, never in the folder.
-                            if let Err(e) = this.state.set_trusted(root, true) {
-                                crate::toast::show(
-                                    crate::toast::Toast::error(format!(
-                                        "Could not save the trusted folder: {e}"
-                                    )),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-                        this.sync_git(window, cx);
-                        this.list_with_tools(cx);
-                    })
-                    .ok();
-            }),
-            window,
-            cx,
-        );
+        let words = dialog::trust_task_listing(&names);
+        let then = Rc::new(|this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.list_with_tools(cx)
+        });
+        self.ask_trust(untrusted, words, then, window, cx);
     }
 
     /// Runs the build tool of every tool-listed source of the trusted
@@ -436,7 +415,7 @@ impl Shell {
     pub(crate) fn when_trusted(
         &mut self,
         folder: &Path,
-        ask: impl FnOnce(SharedString, dialog::Action, &mut Window, &mut App),
+        ask: impl FnOnce(&str) -> dialog::TrustWords,
         then: WhenTrusted,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -447,31 +426,8 @@ impl Shell {
             then(self, window, cx);
             return;
         }
-        let name = folder_name(self, &owner);
-        let shell = cx.entity().downgrade();
-        ask(
-            name.into(),
-            Rc::new(move |window, cx| {
-                shell
-                    .update(cx, |this, cx| {
-                        // Saved in the user's data, never in the folder.
-                        if let Err(e) = this.state.set_trusted(&owner, true) {
-                            crate::toast::show(
-                                crate::toast::Toast::error(format!(
-                                    "Could not save the trusted folder: {e}"
-                                )),
-                                window,
-                                cx,
-                            );
-                        }
-                        this.sync_git(window, cx);
-                        then(this, window, cx);
-                    })
-                    .ok();
-            }),
-            window,
-            cx,
-        );
+        let words = ask(&folder_name(self, &owner));
+        self.ask_trust(vec![owner], words, then, window, cx);
     }
 
     /// A task that "asks first" runs only once the user confirmed its

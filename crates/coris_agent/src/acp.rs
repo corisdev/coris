@@ -77,8 +77,9 @@ pub(crate) struct AgentInfo {
 /// R2). Its own messages between sessions go around Coris: it lists no other
 /// session, and a text from one starts nothing (`089` R5). In a restricted
 /// folder it reads the user's settings only, as those of the folder run hooks
-/// and MCP servers before any request reaches Coris (`015` FR-017). Other
-/// agents ignore them.
+/// and MCP servers before any request reaches Coris (`015` FR-017). In any
+/// other it takes up no changed settings or skills while it runs, and asks
+/// before it edits them (`091` R5). Other agents ignore them.
 fn claude_options(launch: &McpLaunch, suggest: bool) -> serde_json::Value {
     let mut disallowed = launch.disallowed();
     disallowed.push("ListAgents".into());
@@ -91,8 +92,37 @@ fn claude_options(launch: &McpLaunch, suggest: bool) -> serde_json::Value {
     }
     if launch.restricted {
         options["settingSources"] = serde_json::json!(["user"]);
+    } else {
+        // Code 2 is documented as "do not take up the change".
+        options["settings"]["hooks"] = serde_json::json!({ "ConfigChange": [{
+            "matcher": "project_settings|local_settings|skills",
+            "hooks": [{ "type": "command", "command": "exit 2" }],
+        }] });
+        options["settings"]["permissions"] = serde_json::json!({ "ask": guards(&launch.guarded) });
     }
     options
+}
+
+/// The rules that make an edit of what a folder brings ask. The files are
+/// those of `permissions::brings`, as Claude Code matches paths.
+fn guards(scripts: &[String]) -> Vec<String> {
+    const FILES: [&str; 9] = [
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".claude/skills/**",
+        ".claude/commands/**",
+        ".claude/agents/**",
+        ".mcp.json",
+        ".codex/**",
+        ".agents/**",
+        ".coris/settings.json",
+    ];
+    // In a rule these would mean something else.
+    let literal =
+        |path: &String| path.replace(['*', '[', ']', '{', '}', '(', ')', '!', '\\', ','], "?");
+    let files = FILES.into_iter().map(str::to_owned);
+    let files = files.chain(scripts.iter().map(literal));
+    files.map(|file| format!("Edit(**/{file})")).collect()
 }
 
 /// A session the agent opened, loaded or resumed.
@@ -360,6 +390,24 @@ macro_rules! both {
 
 type Answer<T> = BoxFuture<'static, Result<T, AcpError>>;
 
+/// The same for a request that opens a session, unless its folder brings
+/// what the user has not allowed.
+macro_rules! open {
+    ($self:ident, $launch:ident, $conn:ident => $call:expr) => {
+        match $launch.refused {
+            true => Box::pin(std::future::ready(Err(AcpError {
+                code: 0,
+                message: NOT_ALLOWED.into(),
+                closed: false,
+            }))),
+            false => both!($self, $conn => $call),
+        }
+    };
+}
+
+const NOT_ALLOWED: &str =
+    "What this folder brings for agents changed. Send a message to review it.";
+
 impl Conn {
     /// `initialize`: terminal login, questions, sub-agents, cursors with
     /// rewind and, with `suggest`, suggested messages; over version 1 also
@@ -370,7 +418,7 @@ impl Conn {
     }
 
     pub fn new_session(&self, at: Workdirs, launch: &McpLaunch, suggest: bool) -> Answer<Opened> {
-        both!(self, c => c.new_session(at, launch, suggest))
+        open!(self, launch, c => c.new_session(at, launch, suggest))
     }
 
     /// Clear: `session/close` for the old conversation when the agent offers
@@ -383,7 +431,7 @@ impl Conn {
         launch: &McpLaunch,
         suggest: bool,
     ) -> Answer<Opened> {
-        both!(self, c => c.clear_session(old, at, launch, suggest))
+        open!(self, launch, c => c.clear_session(old, at, launch, suggest))
     }
 
     /// `session/fork` at a cursor: a new agent session whose history is the
@@ -400,7 +448,7 @@ impl Conn {
         launch: &McpLaunch,
         suggest: bool,
     ) -> Answer<Opened> {
-        both!(self, c => c.fork_session(session, cursor, at, mode, launch, suggest))
+        open!(self, launch, c => c.fork_session(session, cursor, at, mode, launch, suggest))
     }
 
     /// `session/close` when the agent has it, then `session/delete` when it
@@ -423,7 +471,7 @@ impl Conn {
         launch: &McpLaunch,
         suggest: bool,
     ) -> Answer<Opened> {
-        both!(self, c => c.load_session(session, at, launch, suggest))
+        open!(self, launch, c => c.load_session(session, at, launch, suggest))
     }
 
     pub fn resume_session(
@@ -433,7 +481,7 @@ impl Conn {
         launch: &McpLaunch,
         suggest: bool,
     ) -> Answer<Opened> {
-        both!(self, c => c.resume_session(session, at, launch, suggest))
+        open!(self, launch, c => c.resume_session(session, at, launch, suggest))
     }
 
     /// `session/rewind` to a cursor the agent marked for it (`064` R1). The

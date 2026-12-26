@@ -121,6 +121,11 @@ struct Row {
     pending: usize,
     /// Its pull request needs the user (`074`).
     pull_waits: bool,
+    /// A message waits for the user's answer about what its folder brings
+    /// (`091`).
+    review: bool,
+    /// "1 hook, 1 server": what the user declined and it works without.
+    without: Option<String>,
     /// The oldest request that waits is a question, not a permission.
     asks: bool,
     /// It is about a plan (`069`).
@@ -216,6 +221,8 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                         + s.conversation.pending_questions()
                         + usize::from(agents.waiting_call(&s.info.id).is_some()),
                     pull_waits: s.pull_waits,
+                    review: s.waits_for_review(),
+                    without: (s.brought()).filter(|b| !b.asks).map(|b| b.counts.clone()),
                     asks: match (s.pending_request(), s.pending_question()) {
                         (Some(p), Some(q)) => q.id < p.id,
                         (None, Some(_)) => true,
@@ -365,7 +372,8 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
             let selected = selected_id.as_ref() == Some(&session.info.id);
             // A folded group still shows the selected session and those
             // waiting for an answer.
-            let hidden = folded && !selected && session.pending == 0 && !session.pull_waits;
+            let waits = session.pending > 0 || session.pull_waits || session.review;
+            let hidden = folded && !selected && !waits;
             (!hidden, selected)
         };
         // A part stands under the session that proposed it (`090`).
@@ -562,6 +570,9 @@ fn header_counts(shell: &Shell, cx: &mut Context<Shell>) -> Vec<AnyElement> {
             let asked = s.conversation.pending_permissions() + questions;
             let call = agents.waiting_call(&s.info.id).is_some();
             let why = match (questions, s.conversation.pending_permissions()) {
+                _ if s.waits_for_review() && asked == 0 && !call => {
+                    "what its folder brings".to_owned()
+                }
                 _ if s.pull_waits && asked == 0 && !call => "its pull request".to_owned(),
                 (0, _) => approval.to_owned(),
                 (1, 0) => "a question".to_owned(),
@@ -1247,6 +1258,16 @@ fn state(session: &Row) -> AnyElement {
             .test_support()
             .into_any_element();
     }
+    if session.review {
+        return chip()
+            .id(row_id("session-review", &session.info.id))
+            .h(theme::room(theme::STATE_CHIP_HEIGHT, theme::TEXT_BASE))
+            .border_color(color(theme::APPROVAL_BORDER))
+            .text_color(color(theme::AGENT))
+            .child("Review")
+            .test_support()
+            .into_any_element();
+    }
     if session.pull_waits && !session.info.state.is_live_turn() {
         return text("Needs you".into(), theme::AGENT);
     }
@@ -1507,8 +1528,23 @@ fn detail(session: &Row, split_folded: Option<bool>, mono: &gpui_kit::SharedStri
         SessionWorkdir::Project(_) if session.info.run_mode == RunMode::Terminal => {
             row.child("in a terminal")
         }
+        // What follows says more than where it works.
+        SessionWorkdir::Project(_) if session.without.is_some() => row,
         SessionWorkdir::Project(_) => row.child("in your working copy"),
     };
+    if let Some(without) = &session.without {
+        if session.info.workdir.branch().is_some() || split_folded.is_some() {
+            row = row.child("\u{b7}");
+        }
+        row = row.child(
+            div()
+                .id(row_id("session-without", &session.info.id))
+                .min_w_0()
+                .truncate()
+                .child(format!("works without {without}"))
+                .test_support(),
+        );
+    }
     if let Some(folded) = split_folded {
         if session.info.workdir.branch().is_some() {
             row = row.child("\u{b7}");

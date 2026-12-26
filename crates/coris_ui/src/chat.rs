@@ -45,6 +45,7 @@ pub struct GroupBar<'a> {
     pub diagram_tabs: &'a [crate::diagram_tab::DiagramTabInfo],
     pub results_tabs: &'a [crate::results_tab::ResultsTabInfo],
     pub output_tabs: &'a [crate::task_output::OutputTabInfo],
+    pub contents_tabs: &'a [crate::folder_contents::page::ContentsTabInfo],
     /// The active merge or diff tab's title toolbar (`032`, `041`).
     pub title_toolbar: Option<AnyElement>,
     /// The Chat tab shows the new session draft.
@@ -120,6 +121,7 @@ fn tab_bar(
         diagram_tabs,
         results_tabs,
         output_tabs,
+        contents_tabs,
         title_toolbar,
         draft,
         graph,
@@ -162,6 +164,10 @@ fn tab_bar(
     }
     for tab in output_tabs {
         files = files.child(output_tab(tab, active, focused, cx));
+    }
+    for tab in contents_tabs {
+        let base = center_tab(CenterTab::Contents(tab.id), active, focused, cx);
+        files = files.child(crate::folder_contents::page::tab(tab, base, cx));
     }
     // "Split right" acts on the group's active tab; on Chat it is the
     // session split of User Story 1.
@@ -1060,6 +1066,9 @@ fn chat_view(
         });
     }
     let text_open = (agents.read(cx).session(&info.id)).and_then(|s| s.attached_text);
+    let brought = (agents.read(cx).session(&info.id))
+        .and_then(|s| s.brought().cloned())
+        .filter(|_| !side);
     let mono = Fonts::mono(cx);
     // Where room is short these give way, not what can be pressed after them.
     let name = |text: String| div().min_w_0().truncate().child(text);
@@ -1844,6 +1853,7 @@ fn chat_view(
                 .children(composer::queue(&info, shown_row, &composer, cx))
                 .children(composer::reopen_notice(&info))
                 .children(composer::context_notice(&info, cx))
+                .children(brought.map(|b| crate::folder_contents::ask::bar(&info.id, &b, cx)))
                 .children(servers_notice(&agents, &info.id, cx))
                 .children(crate::mcp_popover::mcp_notice_card(&agents, &info.id, cx))
                 .children(crate::browser_check::notes(&agents, &info.id, cx))

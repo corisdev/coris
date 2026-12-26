@@ -2250,6 +2250,7 @@ impl Driver {
             self.servers.insert(server.clone(), id.clone());
             launch.own_id = Some(server);
         }
+        launch.look_again();
         launch
     }
 

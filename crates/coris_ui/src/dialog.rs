@@ -995,65 +995,53 @@ pub fn approve_plan(d: ApprovePlan, window: &mut Window, cx: &mut App) {
     );
 }
 
-/// The warning before git first writes in a folder that is not trusted:
-/// "Trust and continue" runs `on_confirm`; Cancel is the default.
-pub fn trust_git(folder: SharedString, on_confirm: Action, window: &mut Window, cx: &mut App) {
+/// What a question about trust says. `folder_contents` shows it, with what the
+/// folder brings below (`091`).
+#[derive(Clone)]
+pub struct TrustWords {
+    pub title: SharedString,
+    /// Before `names`, which stand in the code font, and `text` after them.
+    pub lead: &'static str,
+    pub names: Vec<SharedString>,
+    pub text: SharedString,
+    pub confirm: &'static str,
+}
+
+/// Before git first writes in a folder that is not trusted.
+pub fn trust_git(folder: &str) -> TrustWords {
     trust(
-        format!("Trust {folder} and run git?").into(),
+        format!("Trust {folder} and run git?"),
         "Git runs this repository\u{2019}s hooks and the programs its config names, \
          such as core.fsmonitor and filters. Only do this for folders you trust.",
-        on_confirm,
-        window,
-        cx,
-    );
+    )
 }
 
 /// "Trust web?" (`085` US4.3), before a folder that is not trusted is added
 /// to a session.
-pub fn trust_folder(
-    folder: &str,
-    agent: &str,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    warning(
-        format!("Trust {folder}?").into(),
-        Vec::new(),
-        format!(
+pub fn trust_folder(folder: &str, agent: &str) -> TrustWords {
+    TrustWords {
+        text: format!(
             "{agent} may run hooks and load skills from this folder, as it does from the \
              session\u{2019}s own. Add it only if you trust its code."
         )
         .into(),
-        "Trust and Add",
-        on_confirm,
-        window,
-        cx,
-    );
+        confirm: "Trust and Add",
+        ..trust(format!("Trust {folder}?"), "")
+    }
 }
 
 /// The question before an agent starts in a folder for its draft (`085`
 /// US1.2).
-pub fn trust_draft_folder(
-    folder: &str,
-    agent: &str,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    warning(
-        format!("Trust {folder}?").into(),
-        Vec::new(),
-        format!(
+pub fn trust_draft_folder(folder: &str, agent: &str) -> TrustWords {
+    TrustWords {
+        text: format!(
             "{agent} starts in this folder and may run its hooks and load its skills. \
              Trust it only if you trust its code."
         )
         .into(),
-        "Trust Folder",
-        on_confirm,
-        window,
-        cx,
-    );
+        confirm: "Trust Folder",
+        ..trust(format!("Trust {folder}?"), "")
+    }
 }
 
 /// "Add Now" (`085` US4.4): the folders of a session change without waiting
@@ -1083,36 +1071,22 @@ pub fn folders_now(
     );
 }
 
-/// The warning before a task of a folder that is not trusted first runs
-/// (`033` FR-007).
-pub fn trust_task(folder: SharedString, on_confirm: Action, window: &mut Window, cx: &mut App) {
+/// Before a task of a folder that is not trusted first runs (`033` FR-007).
+pub fn trust_task(folder: &str) -> TrustWords {
     trust(
-        format!("Trust {folder} and run its tasks?").into(),
+        format!("Trust {folder} and run its tasks?"),
         "A task runs this folder\u{2019}s scripts and the programs they name. \
          Only do this for folders you trust.",
-        on_confirm,
-        window,
-        cx,
-    );
+    )
 }
 
-/// The warning before a file of a folder that is not trusted first runs
-/// (`071` US4.7).
-pub fn trust_file(
-    folder: SharedString,
-    file: &str,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// Before a file of a folder that is not trusted first runs (`071` US4.7).
+pub fn trust_file(folder: &str, file: &str) -> TrustWords {
     trust(
-        format!("Trust {folder} and run {file}?").into(),
+        format!("Trust {folder} and run {file}?"),
         "The file runs in the terminal with your access to files and the network. \
          Only do this for folders you trust.",
-        on_confirm,
-        window,
-        cx,
-    );
+    )
 }
 
 /// Before a file outside the workspace runs, each time: there is no folder
@@ -1132,20 +1106,20 @@ pub fn run_outside_file(path: String, on_confirm: Action, window: &mut Window, c
 
 /// Refresh in folders that are not trusted, when a source is listed by its
 /// build tool (`033` User Story 4, scenario 7).
-pub fn trust_task_listing(
-    folders: SharedString,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn trust_task_listing(folders: &[String]) -> TrustWords {
+    let title = match folders.split_last() {
+        Some((last, [])) => format!("Trust {last} and list its tasks?"),
+        Some((last, more)) => {
+            let more = more.join(", ");
+            format!("Trust {more} and {last} and list their tasks?")
+        }
+        None => String::new(),
+    };
     trust(
-        format!("Trust {folders} and list its tasks?").into(),
+        title,
         "Listing these tasks runs the project\u{2019}s build scripts. \
          Only do this for folders you trust.",
-        on_confirm,
-        window,
-        cx,
-    );
+    )
 }
 
 /// Before a task that "asks first" runs (`033` FR-003): the command and
@@ -1242,55 +1216,35 @@ pub fn tests_after_turn(
 }
 
 /// "Turn on language servers for <folder>?" (`019` US1.3): the programs
-/// that would start; "Trust and turn on" runs `on_confirm`, which trusts
-/// the folder; Cancel is the default.
-pub fn trust_lsp(
-    folder: &str,
-    programs: Vec<SharedString>,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// that would start.
+pub fn trust_lsp(folder: &str, programs: Vec<SharedString>) -> TrustWords {
     let (lead, after) = match programs.len() {
         0 => ("", "Language servers run code from the folder."),
         1 => ("This starts ", ", which runs code from the folder."),
         _ => ("This starts ", ", which run code from the folder."),
     };
-    warning_with(
-        format!("Turn on language servers for {folder}?").into(),
+    TrustWords {
+        title: format!("Turn on language servers for {folder}?").into(),
         lead,
-        programs,
-        format!("{after} Only do this for folders you trust.").into(),
-        "Trust and turn on",
-        on_confirm,
-        window,
-        cx,
-    );
+        names: programs,
+        text: format!("{after} Only do this for folders you trust.").into(),
+        confirm: "Trust and turn on",
+    }
 }
 
 /// "Format <folder> with Prettier?" (`086` US3.4), before a formatter is
 /// turned on in a folder that is not trusted.
-pub fn trust_formatter(
-    folder: &str,
-    formatter: &str,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    warning(
-        format!("Format {folder} with {formatter}?").into(),
-        Vec::new(),
-        format!(
+pub fn trust_formatter(folder: &str, formatter: &str) -> TrustWords {
+    TrustWords {
+        text: format!(
             "Saving a file then runs the {formatter} installed in this project. Its \
              configuration and plugins are code from the repository. Only do this for folders \
              you trust."
         )
         .into(),
-        "Trust and turn on",
-        on_confirm,
-        window,
-        cx,
-    );
+        confirm: "Trust and turn on",
+        ..trust(format!("Format {folder} with {formatter}?"), "")
+    }
 }
 
 /// "Trust and start “name”?" (`051` US4.1): what the server runs or where
@@ -1424,45 +1378,20 @@ pub fn trust_mcp(d: TrustMcp, window: &mut Window, cx: &mut App) {
     );
 }
 
-/// The warning before code of a folder that is not trusted first runs:
-/// "Trust and continue" runs `on_confirm`; Cancel is the default.
-fn trust(
-    title: SharedString,
-    body: &'static str,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    warning(
-        title,
-        Vec::new(),
-        body.into(),
-        "Trust and continue",
-        on_confirm,
-        window,
-        cx,
-    );
+fn trust(title: String, text: &'static str) -> TrustWords {
+    TrustWords {
+        title: title.into(),
+        lead: "",
+        names: Vec::new(),
+        text: text.into(),
+        confirm: "Trust and continue",
+    }
 }
 
 /// A risk the user can accept: Cancel is the default and the accepting
 /// button is neutral.
 pub(crate) fn warning(
     title: SharedString,
-    names: Vec<SharedString>,
-    text: SharedString,
-    confirm: &'static str,
-    on_confirm: Action,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    warning_with(title, "", names, text, confirm, on_confirm, window, cx);
-}
-
-/// [`warning`] with text before the names.
-#[allow(clippy::too_many_arguments)]
-fn warning_with(
-    title: SharedString,
-    lead: &'static str,
     names: Vec<SharedString>,
     text: SharedString,
     confirm: &'static str,
@@ -1496,7 +1425,7 @@ fn warning_with(
                     width: theme::DIALOG_WIDTH,
                     level: Level::Warning,
                     title: title.clone(),
-                    body: named_text(lead, &names, &text, cx).into_any_element(),
+                    body: named_text("", &names, &text, cx).into_any_element(),
                     footer_left: None,
                     footer,
                 },
@@ -3495,7 +3424,7 @@ pub(crate) struct Frame {
 }
 
 /// Opens a dialog with the focus on its default button.
-fn open(
+pub(crate) fn open(
     default: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
@@ -3505,13 +3434,8 @@ fn open(
     default.focus(window, cx);
 }
 
-/// Closes the dialog on top, for a dialog whose work ends elsewhere.
-pub(crate) fn close_top(window: &mut Window, cx: &mut App) {
-    close(window, cx);
-}
-
 /// Closes the dialog on top and lets what waited for it go on.
-fn close(window: &mut Window, cx: &mut App) {
+pub(crate) fn close(window: &mut Window, cx: &mut App) {
     window.close_dialog(cx);
     closed(window, cx);
 }
@@ -3536,7 +3460,12 @@ pub(crate) fn handles<const N: usize>(cx: &mut App) -> [FocusHandle; N] {
 
 /// A dialog's sentence with names in the code font: `before`, the names,
 /// then `after`. One text, so it wraps as a sentence does.
-fn named_text(before: &str, names: &[SharedString], after: &str, cx: &App) -> StyledText {
+pub(crate) fn named_text(
+    before: &str,
+    names: &[SharedString],
+    after: &str,
+    cx: &App,
+) -> StyledText {
     let fonts = cx.global::<Fonts>();
     let named = names.join(" ");
     // A space after the names, unless there are none or punctuation follows.
@@ -3999,7 +3928,7 @@ mod tests {
             ),
             (
                 "warning",
-                |action, w, cx| trust_git("infra".into(), action, w, cx),
+                |action, w, cx| run_task("ls".into(), "web".into(), action, w, cx),
                 false,
             ),
             (

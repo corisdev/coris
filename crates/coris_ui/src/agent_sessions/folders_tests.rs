@@ -123,6 +123,7 @@ fn a_folder_joins_the_draft_once_it_is_trusted(cx: &mut TestAppContext) {
     open_draft(cx, &o);
     add_to_draft(cx, &o, &web);
     assert!(present(cx, o.window, "dialog"), "it asks for trust");
+    assert!(present(cx, o.window, "brings-list"));
     // Cancel adds nothing and trusts nothing.
     click(cx, o.window, "dialog-cancel");
     let summary = |cx: &mut TestAppContext| {

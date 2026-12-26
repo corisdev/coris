@@ -53,7 +53,7 @@ Sizes and colors follow the spec's User Stories 1–3 (from `SettingsPermissions
 
 - One row `perm-trust-<n>` per workspace folder, 38 high:
   - the name;
-  - the description: "Language servers and tasks may run code from this folder" when trusted, "Opened read-only for tools; nothing from it is executed" when restricted;
+  - the description: "Its code may run" when trusted, "Nothing from it runs" when restricted, then what the folder brings as a link (`091`);
   - "Trusted" / "Restricted";
   - switch `perm-trust-<n>-switch`.
 - The switch writes to the state database at once (US3.4). The git panel's sources follow (`GitPanel` refresh). Every running session's policy is re-sent (R2).

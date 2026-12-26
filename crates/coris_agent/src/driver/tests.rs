@@ -571,6 +571,7 @@ fn policy_with(dir: &Path, permissions: serde_json::Value) -> Policy {
         roots: vec![(dir.canonicalize().unwrap(), true)],
         workdir: dir.canonicalize().unwrap(),
         workdir_trusted: true,
+        guarded: Vec::new(),
     }
 }
 
@@ -5450,6 +5451,55 @@ fn every_open_request_says_the_folders() {
     let requests: Vec<&str> = told.iter().map(|(r, _)| r.as_str()).collect();
     assert_eq!(requests, ["new", "fork", "new", "load"]);
     assert!(told.iter().all(|(_, f)| *f == folders), "{told:?}");
+}
+
+/// `091` R7: also where the driver opens a session by itself, long after the
+/// window looked at the folder.
+#[test]
+fn every_open_request_looks_at_what_the_folder_brings() {
+    for leaves_out in [true, false] {
+        let tmp = dir();
+        let mut script = with_folders();
+        script.fork = true;
+        let mut h = Harness::new(script.clone());
+        h.ready();
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let now = allowed.clone();
+        let brings = crate::mcp::Brings::new(leaves_out, move || {
+            now.load(Ordering::SeqCst).then(|| vec!["run.sh".into()])
+        });
+        let launch = crate::mcp::McpLaunch {
+            brings: Some(brings),
+            ..Default::default()
+        };
+        let id = SessionId::new();
+        h.process.set_mcp(&id, launch);
+        h.process.open(id.clone(), tmp.path().to_path_buf(), None);
+        h.until_state(&id, SessionState::Idle);
+        let options =
+            |method: &str| mcp_sent(&script, method)["meta"]["claudeCode"]["options"].clone();
+        let new = options("new");
+        assert!(new["settingSources"].is_null());
+        let asks = new["settings"]["permissions"]["ask"].to_string();
+        assert!(asks.contains("Edit(**/run.sh)"), "{asks}");
+
+        allowed.store(false, Ordering::SeqCst);
+        let fork = SessionId::new();
+        h.process
+            .fork(&id, fork.clone(), "c".into(), tmp.path().to_path_buf());
+        if leaves_out {
+            h.until_state(&fork, SessionState::Idle);
+            let user = serde_json::json!(["user"]);
+            assert_eq!(options("fork")["settingSources"], user);
+        } else {
+            h.until("the refusal", |e| {
+                matches!(e, AgentEvent::Session { session, event: SessionEvent::State(SessionState::Failed { reason }) }
+                    if *session == fork && reason.contains("What this folder brings"))
+            });
+            let sent = script.calls();
+            assert!(!sent.iter().any(|c| c.starts_with("mcp:fork:")), "{sent:?}");
+        }
+    }
 }
 
 #[test]
