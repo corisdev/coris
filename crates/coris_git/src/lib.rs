@@ -53,7 +53,7 @@ pub use rebase::{
 pub use remote::{
     CompareRequest, CompareUrl, Forge, compare_url, mask_url, remote_file_url, web_repository,
 };
-pub use repo::GitRepository;
+pub use repo::{GitRepository, blob_id};
 pub use rules::{commit_action, group, rows, status_letter};
 pub use tree::{TreeEntry, layout as tree_layout};
 

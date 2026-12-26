@@ -40,6 +40,14 @@ fn remote_branch(repo: &git2::Repository, name: &str) -> Result<(String, String)
         .ok_or_else(|| GitError::Command(format!("'{name}' is not a branch of '{remote}'")))
 }
 
+/// The id git gives a file with these bytes; two texts with one id are the
+/// same.
+pub fn blob_id(bytes: &[u8]) -> String {
+    git2::Oid::hash_object(git2::ObjectType::Blob, bytes)
+        .map(|id| id.to_string())
+        .unwrap_or_default()
+}
+
 /// A repository on disk. Holds no open handle: every call opens it again, so
 /// one instance can be shared across threads (research R3).
 #[derive(Debug, Clone)]
@@ -1432,6 +1440,16 @@ mod tests {
         git2::Repository::init(dir.path()).unwrap();
         let repo = GitRepository::open(dir.path()).unwrap();
         (dir, repo)
+    }
+
+    /// The ids of `git hash-object`.
+    #[test]
+    fn a_blobs_id_is_gits() {
+        assert_eq!(blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        assert_eq!(
+            blob_id(b"a\r\nb\r\n"),
+            "c30dea8a3641ea99b125d04d599d843712292759"
+        );
     }
 
     #[test]
