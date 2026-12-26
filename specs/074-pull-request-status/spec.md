@@ -28,6 +28,12 @@ See `docs/DESIGN-SYNC.md` for how to update this spec when the design changes.
 - Q: What if the pull request becomes ready between the question and the press? → A: Then turning it on would merge at once, which the question did not say. Coris must not let that happen: it asks again, with "now" (User Story 7, scenario 4). (Choice of this spec)
 - Q: What does "Merge Now" merge? → A: The commit the dialog was drawn for. If another was pushed meanwhile, nothing is merged and Coris asks again. (Choice of this spec)
 
+### Planning 2026-12-26
+
+- Q: Which hosts are GitHub? → A: `github.com` and `*.ghe.com`. GitHub Enterprise Server and names that only the SSH configuration knows show nothing (research R3).
+- Q: Does a try of "Fix failing checks" ask for the push? → A: Yes. Its message ends with "Commit the fix and push it to <branch>.", else it would end without a new commit. The mode and the rules of `015` still decide on the push.
+- Q: What if an administrator could merge past the rules? → A: GitHub does not ask then. Coris reads the state right before and sends nothing unless GitHub reports it as ready (research R7).
+
 ## Relation to other specs
 
 - `014-settings-general`: a new event "Pull request needs you" under notifications.
@@ -106,7 +112,7 @@ While the developer writes in another app, Coris tells them that a check failed.
 
 **Acceptance Scenarios**:
 
-1. **Given** Coris is in the background, **When** all checks have ended and one failed, or a reviewer requests changes, **Then** one system notification names the session and the number, with "A check failed" or "Changes requested"; a click opens the session. Its row under Settings › General › Notifications is "Pull request needs you", by default when Coris is in the background.
+1. **Given** Coris is in the background, **When** all checks have ended and one failed, or a reviewer requests changes, **Then** one system notification names the session and the number, with "A check failed" or "Changes requested"; a click opens the session. The same goes for "Merged into <base>" and for GitHub turning "Merge when ready" off (Planning, 2026-12-26). Its row under Settings › General › Notifications is "Pull request needs you", by default when Coris is in the background.
 2. **Given** the same state is read again, **When** nothing changed, **Then** there is no further notification; a new commit starts anew.
 3. **Given** Coris starts, **When** it finds a state that was there before, **Then** it does not notify.
 4. **Given** the pull request is merged, **When** Coris reads it, **Then** the session shows "#<n> was merged into <base>" with "Archive…", which opens `065`'s dialog with "Merged in #<n>". This holds also when the commits were squashed and the branch itself is not in the base.
@@ -126,7 +132,7 @@ The checks take 20 minutes. The developer switches on "Fix failing checks" for t
 **Acceptance Scenarios**:
 
 1. **Given** an open pull request, **When** its popover renders, **Then** at its foot is a switch "Fix failing checks", off for every new pull request, with "Each try uses your plan".
-2. **Given** it is on, **When** all checks of the newest commit have ended and at least one failed, **Then** Coris sends the message of User Story 2 for the failed checks, in one message, visible in the chat and marked "Sent by Fix failing checks".
+2. **Given** it is on, **When** all checks of the newest commit have ended and at least one failed, **Then** Coris sends the message of User Story 2 for the failed checks, in one message that also asks to commit and push (Planning, 2026-12-26), visible in the chat and marked "Sent by Fix failing checks".
 3. **Given** the agent works, a request waits for the user, messages are queued, or the message box has a draft, **When** a try is due, **Then** it waits, and is dropped if the checks have changed meanwhile.
 4. **Given** 3 tries were made, or the same checks fail with the same error after a try, or the agent ended a try without a new commit on the pull request, **When** the next would be due, **Then** it switches off, says why in the chat, and the session counts in "N need you".
 5. **Given** the user stops the turn of a try, **When** it ends, **Then** the switch goes off.
@@ -150,7 +156,7 @@ The developer has no `gh`. Coris says once what it would be good for, and otherw
 2. **Given** `gh` without a login for that host, **When** the popover or the hint renders, **Then** it says so and offers "Open terminal", which opens a terminal with `gh auth login` typed and not run.
 3. **Given** "Show status from GitHub" is switched off, **When** a session renders, **Then** there is no chip and no hint, and Coris does not run `gh`.
 4. **Given** no network, or GitHub refuses because of too many requests, **When** a read fails, **Then** the chip stays with its last state in grey, its tooltip says when it was read, and the next read waits longer each time, up to 30 minutes, or as long as GitHub asks.
-5. **Given** a remote on GitLab or another host that is not GitHub, **When** the session renders, **Then** nothing of this shows.
+5. **Given** a remote on GitLab or another host that is not `github.com` or `*.ghe.com`, **When** the session renders, **Then** nothing of this shows.
 
 ### User Story 7 - Merge when ready (Priority: P2)
 
@@ -164,12 +170,12 @@ The review is done and two checks still run. The developer turns on "Merge when 
 
 1. **Given** an open pull request, **When** its popover renders, **Then** "Merge when ready" stands under "Fix failing checks", off for every new pull request, with "Off · GitHub merges it once checks and review pass".
 2. **Given** the switch is off, **When** the user turns it on, **Then** a dialog asks "Merge #<n> once it is ready?" with the title, both branches, the merge method, what GitHub still waits for, and that what is pushed until then goes in too. Cancel has the focus, and nothing has changed on GitHub yet.
-3. **Given** the methods, **When** the dialog renders, **Then** only those the repository allows are offered, and one alone is a line of text. With a merge queue on the base branch the queue chooses, and the text says "GitHub adds it to the merge queue".
+3. **Given** the methods, **When** the dialog renders, **Then** only those the repository allows are offered, and one alone is a line of text. With a merge queue on the base branch the queue chooses, and the text says "GitHub adds it to the merge queue". Once it is in the queue, a line says so in place of the switch (Planning, 2026-12-26).
 4. **Given** "Merge When Ready" pressed, **When** Coris reads the state again and it has changed, **Then** the dialog shows the new state and asks again. A pull request that is ready by then is never merged by this button.
 5. **Given** the request was sent, **When** GitHub has not answered, **Then** the row reads "Turning on…"; **When** GitHub reports it, **Then** "On · <method> · waits for …". On a failure it is off again, with the reason and "Try again".
 6. **Given** a pull request for which GitHub waits for nothing, **When** the popover renders, **Then** a button "Merge Now…" stands in place of the switch. Its dialog says "Merge #<n> into <base> now?" and that this cannot be undone here.
 7. **Given** the base branch requires no checks and one runs or has failed, **When** that dialog opens, **Then** it names the check and says that GitHub does not wait for it.
-8. **Given** the switch is on, **When** a check fails, the branch conflicts, or changes are requested, **Then** it stays on, and the line says what holds the merge, with "Add to message", "Open Merge Editor" or "Show".
+8. **Given** the switch is on, **When** a check fails, the branch conflicts, or changes are requested, **Then** it stays on, and the line says what holds the merge, with "Add to message", "Open Merge Editor" or "Show". "Open Merge Editor" asks first, then merges the base into the branch in the session's working copy and leaves the conflicts there (Planning, 2026-12-26).
 9. **Given** the switch is on, **When** the user turns it off, **Then** it goes off without a question.
 10. **Given** someone turned it on or off on GitHub, **When** this is read, **Then** the switch follows and names who. When GitHub itself turned it off, Coris says why as far as GitHub tells, does not turn it on again, and the session counts in "need you".
 11. **Given** it is not possible, **When** the popover renders, **Then** the switch is dimmed, can be reached with Tab, and gives the reason: auto-merge is off in the repository, no write access, a draft, `gh` not signed in, or offline with the time of the last read.
@@ -223,9 +229,9 @@ The developer lets the agent fix failing checks and GitHub merge the result.
 - **FR-001**: Coris MUST read pull requests only through `gh`. It MUST NOT ask for, read, store, log or send a token, and MUST NOT run `gh` commands that print one (constitution IV).
 - **FR-002**: Coris MUST only read, with one exception: turning GitHub's auto-merge on or off, and merging a pull request that is ready, as in User Story 7. It MUST NOT create, approve, answer, resolve, close or run anything on GitHub, MUST NOT merge past a rule of the repository with an administrator's rights, and MUST have no code path to do so.
 - **FR-003**: `gh` MUST be run outside the user's folders and be told the repository, so that nothing in a folder can change what it does (constitution III); never through a shell; with its prompts, pager and update notice off.
-- **FR-004**: Reads MUST be made only for sessions listed under an open folder that is trusted, not in Done, whose branch is on GitHub; one at a time per repository, joined where one request can answer several.
+- **FR-004**: Reads MUST be made only for sessions listed under an open folder that is trusted, not in Done, whose branch is on GitHub; one at a time per host (Planning, 2026-12-26), joined where one request can answer several.
 - **FR-005**: Reading MUST NOT use an agent or the user's plan.
-- **FR-006**: What was read MUST be kept in memory; only the number, the last state and whether it was notified are saved with the session.
+- **FR-006**: What was read MUST be kept in memory; only the number, the last state and whether it was notified are saved with the session, and the lines of the chat with the chat (Planning, 2026-12-26).
 
 **Handing over**
 
@@ -271,6 +277,7 @@ The developer lets the agent fix failing checks and GitHub merge the result.
 | Card 8 | Asks again if the state has changed | The same, and never merges at once from this button | GitHub merges at once when nothing is left to wait for; the question said it would wait. |
 | Card 9 | "Merge Now" | Only the commit that was shown | A push in between would be merged unseen. |
 | Card 12 | The second switch asks in a small dialog | When the second is "Merge when ready", the sentence is in its own dialog | Two questions for one press. |
+| Card 10 | "Open Merge Editor" | Asks before it merges the base into the branch | The merge changes the working copy. |
 | `SettingsGit.dc.html` | No switch | "Show status from GitHub" | The user must be able to keep Coris from asking GitHub. |
 
 ## Success Criteria *(mandatory)*
@@ -285,13 +292,13 @@ The developer lets the agent fix failing checks and GitHub merge the result.
 
 ## Assumptions
 
-- `gh` gives checks, reviews, open threads and logs of failed steps with the login the user made with `gh auth login`; the least version that does is found in the plan. The number of requests per read is measured there too (SC-003).
+- Tried on 2026-12-26 with `gh` 2.108.0 (research R1, R4): one request gives checks, reviews, open threads and the rules of the base; ten sessions need about a twentieth of the hourly limit. Any `gh` of the last years does.
 - Logs can be read only for checks of GitHub Actions; other services give a link.
 - The agent pushes by itself where the mode or the user allows it. Coris does not push for it in this version.
 - A log can hold text that others control, for example from a dependency or a test. FR-011 keeps people's comments out, and the permission rules are what stops the rest; this is why User Story 5 is off by default and limited.
 - GitLab has a tool of the same kind and can follow later; the words "pull request" and the parts of the interface are chosen so that it fits.
-- Seen on 2026-12-25 with `gh` 2.108.0: it turns auto-merge on and off, takes the method, can require a given head commit, and reports who turned auto-merge on. Its own command to turn it on merges at once when nothing is left to wait for, so the plan must find a way that does not (FR-017). Whether the repository allows auto-merge is not among the fields of `gh repo view`; the plan finds where to read it, and measures again the requests of SC-003.
-- GitHub turns auto-merge off by itself, for example when someone without write access pushes. Whether it tells the reason in every case is checked in the plan; without one, Coris says only that GitHub turned it off.
+- `gh`'s own command to turn auto-merge on merges at once when nothing is left to wait for, so Coris sends GitHub's request for it instead, which is refused then (research R6). Whether the repository allows it, and what is missing, is reported also to someone who can only read (R8). The requests that change something were not tried yet: quickstart, by hand.
+- When auto-merge goes off, GitHub names the person, or a reason of its own; Coris shows that reason as it comes (R9).
 - The merge is made with the user's login in `gh`, so GitHub names the user as the one who merged.
 - User Stories 7 and 8 can ship after 1 to 6.
 - Out of scope: approving, answering comments, running checks again, a list of all pull requests, and reviewing other people's pull requests.
