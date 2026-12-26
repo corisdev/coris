@@ -189,6 +189,27 @@ pub fn web_repository(fetch_url: &str) -> Option<String> {
     Web::of(fetch_url).map(|web| web.repo)
 }
 
+/// The host of a remote on GitHub, as its API is asked, and `owner/repo`
+/// (`074` research R3): `github.com` and `*.ghe.com`.
+pub(crate) fn on_github(url: &str) -> Option<(String, String)> {
+    let web = Web::of(url)?;
+    let host = web.host.to_ascii_lowercase();
+    let host = match host.as_str() {
+        // GitHub's SSH over the HTTPS port.
+        "github.com" | "www.github.com" | "ssh.github.com" => "github.com".to_owned(),
+        // It goes into a command the user is offered.
+        other
+            if other.ends_with(".ghe.com")
+                && other.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && (other.chars()).all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) =>
+        {
+            other.to_owned()
+        }
+        _ => return None,
+    };
+    (web.repo.split('/').count() == 2).then_some((host, web.repo))
+}
+
 /// Where a pull request is opened (`031` R7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forge {

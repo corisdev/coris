@@ -1055,28 +1055,30 @@ fn chat_view(
                 .ok();
         });
     }
+    let text_open = (agents.read(cx).session(&info.id)).and_then(|s| s.attached_text);
     let mono = Fonts::mono(cx);
+    // Where room is short these give way, not what can be pressed after them.
+    let name = |text: String| div().min_w_0().truncate().child(text);
+    let label = || chip().flex_shrink_1().min_w_0();
+    let folder = info.folder.file_name().map(|n| n.to_string_lossy());
     let mut chips = div()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(size(theme::SPACE_8))
-        .child(chip().child(info.agent_name.clone()))
-        .child(
-            chip().child(
-                info.folder
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            ),
-        );
+        .child(label().child(name(info.agent_name.clone())))
+        .child(label().child(name(folder.unwrap_or_default().into_owned())));
     if let Some(branch) = info.workdir.branch() {
         chips = chips.child(
-            chip()
+            label()
                 .font_family(mono.clone())
                 .text_size(theme::code(theme::TEXT_XS))
                 .child(worktree_icon("chat-worktree"))
-                .child(branch.to_owned()),
+                .child(name(branch.to_owned())),
         );
+    }
+    if kind == ChatKind::Main {
+        chips = chips.children(crate::github::chip::in_header(&agents, &info, cx));
     }
     // Run, and Archive once the branch is merged (`065`).
     if !side {
@@ -1817,7 +1819,12 @@ fn chat_view(
         })
         .when(!info.read_only, |d| {
             d.children(worktree_notes(&agents, &info, cx))
-                .children(composer::attachments(&info, &attached, cx))
+                .children(
+                    (!side)
+                        .then(|| crate::github::bars::bar(&info, cx))
+                        .flatten(),
+                )
+                .children(composer::attachments(&info, &attached, text_open, cx))
                 .children(composer::queue(&info, shown_row, &composer, cx))
                 .children(composer::reopen_notice(&info))
                 .children(composer::context_notice(&info, cx))
@@ -1849,6 +1856,11 @@ fn chat_view(
                 ))
                 .child(composer_cap(&agents, &info.id, &composer))
         })
+        .children(
+            (!side)
+                .then(|| crate::github::popover::popover(&agents, &info, cx))
+                .flatten(),
+        )
         .child(
             div()
                 .id("drop-zone")
@@ -3106,6 +3118,7 @@ fn entry_element(
         ),
         Entry::Notice(notice) => notice_element(ix, &notice, &item, shell, sid),
         Entry::SelfStarted { reason, .. } => self_started_element(ix, reason.as_deref()),
+        Entry::PullRequest(line) => pull_request_element(ix, &line),
         Entry::TurnSummary { .. } => summary_element(ix, &item, shell, sid),
         Entry::Compaction {
             status,
@@ -4246,6 +4259,46 @@ fn self_started_element(ix: usize, reason: Option<&str>) -> AnyElement {
         .into_any_element()
 }
 
+/// What became of the pull request (`PullRequest.dc.html` card 13).
+fn pull_request_element(ix: usize, line: &coris_agent::pull_request::PrLine) -> AnyElement {
+    use coris_agent::pull_request::PrLineKind;
+    let (icon, token) = match &line.kind {
+        PrLineKind::Merged { .. } => (Codicon::GitMerge, theme::PURPLE),
+        PrLineKind::Closed => (Codicon::GitPullRequestClosed, theme::DANGER),
+        PrLineKind::TurnedOff { .. } => (Codicon::Warning, theme::WARNING),
+    };
+    let time = turn_time(line.at, &jiff::tz::TimeZone::system()).0;
+    let text = format!("{} \u{b7} {time}", line.text());
+    let rule = || {
+        div()
+            .flex_1()
+            .min_w(size(theme::SPACE_12))
+            .h(size(1.))
+            .bg(color(theme::BORDER_STRONG))
+    };
+    div()
+        .id(eid("pr-line", ix))
+        .aria_label(text.clone())
+        .flex()
+        .items_center()
+        .gap(size(theme::SPACE_10))
+        .text_size(theme::text(theme::TEXT_SM))
+        .text_color(color(theme::MUTED))
+        .child(rule())
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_6))
+                .child(codicon(icon, theme::TASK_ROW_ICON, token))
+                .child(div().min_w_0().child(text)),
+        )
+        .child(rule())
+        .test_support()
+        .into_any_element()
+}
+
 /// "Context compacted · 180k → 21k tokens ⌄": counts only when both are
 /// known, and the summary under it when opened (US6.5).
 #[allow(clippy::too_many_arguments)]
@@ -5140,6 +5193,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.pull_has_keys(id, window, cx) {
+            // Its own presses are no answers to a request of the agent.
+            return key == "escape" && self.close_pull(id, window, cx);
+        }
         // An open popup takes Esc.
         if key == "escape" && self.close_composer_menu(id, cx) {
             return true;

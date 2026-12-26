@@ -102,7 +102,8 @@ fn saved_as(
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(_, v)| !v.is_null())
+        // The status is the user's own (`074`).
+        .filter(|(k, v)| !v.is_null() && *k != "status")
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     if repo.is_some() && !set.is_empty() {
@@ -604,6 +605,19 @@ impl Shell {
             self.issue_rows(cx),
             cx,
         );
+        let status = self.general_section(
+            "pull-status",
+            "PULL REQUEST STATUS \u{b7} USER ONLY",
+            vec![self.switch_row(
+                "pr-status",
+                "Show status from GitHub",
+                "Reads checks and reviews with gh, GitHub\u{2019}s own tool.",
+                "git.pull_request.status",
+                pull.status,
+                cx,
+            )],
+            cx,
+        );
         let pulls = self.repo_section(
             "pulls",
             "PULL REQUEST CREATION · PER REPOSITORY",
@@ -679,7 +693,7 @@ impl Shell {
                     .child(column_with(1., [graph_section, user, saved_section]))
                     .child(column_with(
                         theme::GIT_RIGHT_COLUMN_FLEX,
-                        [remotes_section, issues, pulls],
+                        [remotes_section, issues, pulls, status],
                     )),
             )
             .test_support()
@@ -1718,6 +1732,21 @@ mod tests {
         click(cx, o.window, "general-switch-git-firstp");
         cx.run_until_parked();
         assert!(summaries(cx, &o).contains(&"topic work".to_owned()));
+    }
+
+    /// `074` FR-004: on at first, and the user's own wherever the page is.
+    #[gpui_kit::test]
+    fn the_pull_request_status_is_switched_off_for_the_user(cx: &mut TestAppContext) {
+        let o = open_proj(cx, repository);
+        open_page(cx, &o);
+        let down =
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-2000.)));
+        with(cx, o.window, |w, cx| w.scroll("git-page", down, cx));
+        assert_eq!(label(cx, o.window, "general-switch-pr-status"), "On");
+        click(cx, o.window, "general-switch-pr-status");
+        assert_eq!(label(cx, o.window, "general-switch-pr-status"), "Off");
+        let user = o.dir.path().join("user").join("settings.json");
+        assert!(read(&user).contains("\"status\": false"));
     }
 
     #[gpui_kit::test]

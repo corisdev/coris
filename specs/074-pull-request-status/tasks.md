@@ -10,30 +10,30 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 The stand-in `crates/coris_git/tests/fixtures/gh`: writes down arguments, environment, folder and input, answers from files, can hang; `serde_json` in `crates/coris_git/Cargo.toml`. Used by T002
+- [x] T001 The stand-in `crates/coris_git/tests/fixtures/gh`: writes down arguments, environment, folder and input, answers from files, can hang; `serde_json` in `crates/coris_git/Cargo.toml`. Used by T002
 
 ## Phase 2: Foundational
 
-- [ ] T002 The process in new `crates/coris_git/src/github/gh.rs`: `contracts/gh.md` "Reading the answer", research R1, R2 (FR-001, FR-003). Tests: each row; environment and folder; 20 s; no token in arguments (depends on T001)
-- [ ] T003 `place`, `Place` in new `crates/coris_git/src/github.rs`: `Place.repo`, `.branch`, `.tip`, `.pushed` as in `data-model.md` "In memory" (research R3, R4). Tests: upstream of another name, no upstream, never pushed, detached, worktree, GitLab, Enterprise Server
-- [ ] T004 `PullRequest`, `Check`, `Review`, `Merging`, `Mark`, `Trouble` in `github.rs`; find and read in new `crates/coris_git/src/github/query.rs`: each field and both tables of `data-model.md` "In memory" (research R4, R8, R9; US1.7; FR-014). Tests: `quickstart.md` "Core" rows 2 to 4; an unknown word (depends on T002, T003)
-- [ ] T005 [P] `Schedule` in new `crates/coris_git/src/github/schedule.rs` (research R10; SC-001, SC-003). Tests: the table; ten sessions for an hour
-- [ ] T006 [P] `git.pull_request.status` in `crates/coris_settings/src/lib.rs`, user only, on by default; `hint_closed`, schema 18, in `crates/coris_workspace/src/state.rs` (`data-model.md` "Saved for the computer"). Tests: a folder's file cannot set it; a version 17 database
-- [ ] T007 The reader of all windows in new `crates/coris_ui/src/github.rs`: which places, one request at a time for a host, ref changes every 15 s, off with the setting (FR-004, FR-005, FR-006; SC-005). Window tests: untrusted, Done and switched off run nothing; two windows, one read; a push reads at once (depends on T004, T005, T006)
+- [x] T002 The process in new `crates/coris_git/src/github/gh.rs`: `contracts/gh.md` "Reading the answer", research R1, R2 (FR-001, FR-003). Tests: each row; environment and folder; 20 s; no token in arguments (depends on T001)
+- [x] T003 `place`, `Place` in new `crates/coris_git/src/github.rs`: `Place.repo`, `.branch`, `.tip`, `.pushed` as in `data-model.md` "In memory" (research R3, R4). Tests: upstream of another name, no upstream, never pushed, detached, worktree, GitLab, Enterprise Server
+- [x] T004 `PullRequest`, `Check`, `Review`, `Merging`, `Mark`, `Trouble` in `github.rs`; find and read in new `crates/coris_git/src/github/query.rs`: each field and both tables of `data-model.md` "In memory" (research R4, R8, R9; US1.7; FR-014). Tests: `quickstart.md` "Core" rows 2 to 4; an unknown word (depends on T002, T003)
+- [x] T005 [P] `Schedule` in new `crates/coris_git/src/github/schedule.rs` (research R10; SC-001, SC-003). Tests: the table; ten sessions for an hour
+- [x] T006 [P] `git.pull_request.status` in `crates/coris_settings/src/lib.rs`, user only, on by default; `hint_closed`, schema 18, in `crates/coris_workspace/src/state.rs` (`data-model.md` "Saved for the computer"). Tests: a folder's file cannot set it; a version 17 database
+- [x] T007 The reader of all windows in new `crates/coris_ui/src/github.rs`: which places, one request at a time for a host, ref changes every 15 s, off with the setting (FR-004, FR-005, FR-006; SC-005). Window tests: untrusted, Done and switched off run nothing; two windows, one read; a push reads at once (depends on T004, T005, T006)
 
 ## Phase 3: User Story 1 — How the pull request stands (P1)
 
 **Goal**: a look at the session tells it. **Independent test**: one failed and seven passed checks: "#128" with the failed mark, the failed check first in the popover.
 
-- [ ] T008 [P] [US1] The codicons `git-pull-request`, `git-pull-request-draft`, `git-pull-request-closed` in `assets/icons/codicons/`, `assets/icons/README.md`, `crates/coris_ui/src/icons/mod.rs`
-- [ ] T009 [US1] The chip in new `crates/coris_ui/src/github/chip.rs`, `chat.rs`, `sessions.rs`: `contracts/ui.md` "Chip" (US1.1, 1.2, 1.5). Window tests: each mark, none, the row, the name for a screen reader (depends on T007, T008)
-- [ ] T010 [US1] The popover in new `crates/coris_ui/src/github/popover.rs`: `contracts/ui.md` "Popover" (US1.3, 1.4). Window tests: the independent test; the passed ones open; "Check now"; Tab and Esc (depends on T009)
+- [x] T008 [P] [US1] The codicons `git-pull-request`, `git-pull-request-draft`, `git-pull-request-closed` in `assets/icons/codicons/`, `assets/icons/README.md`, `crates/coris_ui/src/icons/mod.rs`
+- [x] T009 [US1] The chip in new `crates/coris_ui/src/github/chip.rs`, `chat.rs`, `sessions.rs`: `contracts/ui.md` "Chip" (US1.1, 1.2, 1.5). Window tests: each mark, none, the row, the name for a screen reader (depends on T007, T008)
+- [x] T010 [US1] The popover in new `crates/coris_ui/src/github/popover.rs`: `contracts/ui.md` "Popover" (US1.3, 1.4). Window tests: the independent test; the passed ones open; "Check now"; Tab and Esc (depends on T009)
 
 ## Phase 4: User Story 6 — Set it up, or leave it (P2)
 
 **Independent test**: without `gh` the hint shows; closed, it stays away after a restart.
 
-- [ ] T011 [US6] The hint, "Open terminal" with the command typed and not run, the grey chip in new `crates/coris_ui/src/github/bars.rs`, `terminal_commands.rs`; the switch in `git_settings_view.rs` (US6.1 to 6.5; FR-013). Window tests: each scenario; nothing was run in the terminal (depends on T010)
+- [x] T011 [US6] The hint, "Open terminal" with the command typed and not run, the grey chip in new `crates/coris_ui/src/github/bars.rs`, `terminal_commands.rs`; the switch in `git_settings_view.rs` (US6.1 to 6.5; FR-013). Window tests: each scenario; nothing was run in the terminal (depends on T010)
 
 **Checkpoint**: US1 and US6 ship together.
 
@@ -41,24 +41,24 @@
 
 **Independent test**: "Add to message" puts sentence and log in the message box; the fake agent got nothing before Enter.
 
-- [ ] T012 [P] [US2] The end of a log in new `crates/coris_git/src/github/log.rs` (research R5). Tests: later steps, colours, times, a line of 1 MB, no step known, `gh` before and after 2.97 (depends on T002)
-- [ ] T013 [P] [US2] `AttachmentSource::Text` in `crates/coris_agent/src/compose.rs`, `saved.rs`, `transcript.rs`: `AttachmentSource::Text.content` as in `data-model.md` "Saved with the session"; `check_message` in new `crates/coris_agent/src/pull_request.rs` (US2.1, 2.4; FR-008, FR-009). Tests: with and without embedded context, there and back, no log, a check of another service (depends on T004)
-- [ ] T014 [US2] "Add to message" and the attachment's chip in `popover.rs`, `composer.rs` (US2.1 to 2.5; FR-007). Window tests: the independent test; a draft stays; the exact text; ×; the agent works (depends on T010, T012, T013)
+- [x] T012 [P] [US2] The end of a log in new `crates/coris_git/src/github/log.rs` (research R5). Tests: later steps, colours, times, a line of 1 MB, no step known, `gh` before and after 2.97 (depends on T002)
+- [x] T013 [P] [US2] `AttachmentSource::Text` in `crates/coris_agent/src/compose.rs`, `saved.rs`, `transcript.rs`: `AttachmentSource::Text.content` as in `data-model.md` "Saved with the session"; `check_message` in new `crates/coris_agent/src/pull_request.rs` (US2.1, 2.4; FR-008, FR-009). Tests: with and without embedded context, there and back, no log, a check of another service (depends on T004)
+- [x] T014 [US2] "Add to message" and the attachment's chip in `popover.rs`, `composer.rs` (US2.1 to 2.5; FR-007). Window tests: the independent test; a draft stays; the exact text; ×; the agent works (depends on T010, T012, T013)
 
 ## Phase 6: User Story 3 — Review comments to the agent (P2)
 
 **Independent test**: two of three ticked: the message box holds those two.
 
-- [ ] T015 [US3] `threads` in `query.rs`, `thread_quotes` in `pull_request.rs` (US3.1, 3.5, 3.6; FR-009). Tests: resolved ones out, replies, order of files, bots, an outdated line (depends on T013)
-- [ ] T016 [US3] The list in new `crates/coris_ui/src/github/comments.rs` (US3.1 to 3.6). Window tests: the independent test; a place that is there, moved, gone (depends on T010, T015)
+- [x] T015 [US3] `threads` in `query.rs`, `thread_quotes` in `pull_request.rs` (US3.1, 3.5, 3.6; FR-009). Tests: resolved ones out, replies, order of files, bots, an outdated line (depends on T013)
+- [x] T016 [US3] The list in new `crates/coris_ui/src/github/comments.rs` (US3.1 to 3.6). Window tests: the independent test; a place that is there, moved, gone (depends on T010, T015)
 
 ## Phase 7: User Story 4 — Be told, and finish (P2)
 
 **Independent test**: running to failed in the background: one notification; merged: Archive is offered and nothing removed.
 
-- [ ] T017 [US4] `SavedPullRequest`, `told`, `PrLine`, `Entry::PullRequest` in `pull_request.rs`, `conversation.rs`, `saved.rs`, `transcript.rs`; `note` in `driver.rs` (`data-model.md` "Saved with the session", "What is told"; research R13). Tests: each row, once; a start; a new commit; an older session without the field (depends on T004)
-- [ ] T018 [P] [US4] `left_over`, and `-D` for a squashed branch in `crates/coris_git/src/repo.rs` (research R12). Tests: squash, commits after, the commit not here
-- [ ] T019 [US4] Notifications with `notifications.pull_request` in `coris_settings`, `general_view.rs`; the merged line, the bar, "Merged in #n" in `bars.rs`, `worktree_run.rs`, `dialog.rs` (US4.1 to 4.6). Window tests: the independent test; commits left over; `sessions.remove_after_merge` removes nothing because of this (depends on T011, T017, T018)
+- [x] T017 [US4] `SavedPullRequest`, `told`, `PrLine`, `Entry::PullRequest` in `pull_request.rs`, `conversation.rs`, `saved.rs`, `transcript.rs`; `note` in `driver.rs` (`data-model.md` "Saved with the session", "What is told"; research R13). Tests: each row, once; a start; a new commit; an older session without the field (depends on T004)
+- [x] T018 [P] [US4] `left_over`, and `-D` for a squashed branch in `crates/coris_git/src/repo.rs` (research R12). Tests: squash, commits after, the commit not here
+- [x] T019 [US4] Notifications with `notifications.pull_request` in `coris_settings`, `general_view.rs`; the merged line, the bar, "Merged in #n" in `bars.rs`, `worktree_run.rs`, `dialog.rs` (US4.1 to 4.6). Window tests: the independent test; commits left over; `sessions.remove_after_merge` removes nothing because of this (depends on T011, T017, T018)
 
 **Checkpoint**: US1 to US4 and US6 can ship. Coris only reads until here.
 

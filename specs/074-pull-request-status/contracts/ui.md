@@ -13,13 +13,13 @@ In the sidebar it goes first when room is short; a press opens the session and t
 At most as wide as the chat, scrolls when it is higher than the window. Tab goes top to bottom, Esc closes and gives the keys back to the chip. It is drawn from what was read last and
 changes in place; the focus stays on the same row.
 
-"6 passed" opens to the names. "Check now" reads at once and reads "Checking…" meanwhile. The comments (card 4) replace the popover's body, with a back arrow; the ticks go when it closes.
+"6 passed" opens to the names. "Check now" reads at once and reads "Checking…" meanwhile. The comments (card 4) replace the popover's body, with a back arrow; the ticks go when it closes. A press beside the popover closes it.
 
 "Add to message" reads "Reading the log…" while it waits, then closes the popover and puts the focus in the message box. A press on the place of a comment opens the file and closes the popover.
 
 ## The log's chip in the message box (card 3)
 
-As an attachment. A press opens the exact text in a read-only tab, as the output of a tool does.
+As an attachment. A press opens the exact text over the message box, read-only; a second press closes it.
 
 ## Dialogs (cards 8, 9, 12)
 
@@ -35,7 +35,7 @@ Over the message box, one at a time, in this order: "GitHub turned it off …" w
 
 A message of "Fix failing checks" has "Sent by Fix failing checks · 1 of 3" where the time stands.
 
-The archive dialog: "Merged in #125"; "Merge when ready stays on: GitHub merges #128 without this session."
+The archive dialog: "was merged into main in #125"; "Merge when ready stays on: GitHub merges #128 without this session."
 
 ## Hint (card 6)
 
@@ -43,4 +43,4 @@ The archive dialog: "Merged in #125"; "Merge when ready stays on: GitHub merges 
 
 ## Settings
 
-Git › Pull request creation: "Show status from GitHub", "Reads checks and reviews with gh, GitHub's own tool." General › Notifications: "Pull request needs you".
+Git › Pull request status, a section of its own since it is for the user only and "Pull request creation" is kept for each repository: "Show status from GitHub", "Reads checks and reviews with gh, GitHub's own tool." General › Notifications: "Pull request needs you".

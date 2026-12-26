@@ -2,7 +2,7 @@
 //! with the design by eye (`docs/DESIGN-SYNC.md`):
 //!
 //! ```sh
-//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|sessions[=picker|ask|read|rename|archive|paused|received|queue|kept|tasks|task|draft|narrow]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
+//! cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> [files|search[=query]|replace=<find>:<text>|results=<query>|changes|graph|rebase=<summary>|chat[=review|model|mode|plus|folders|own|usage|more|queue|history|agents|long|mcp|mcp-add]|plan[=menu|tab|changes|answered|shown]|findings[=ticked|fixed|moved|again|none|many|stopped|failed|diff|review|narrow]|browser[=menu|narrow|starting|offer|choose|add|trust|untrusted|failed|stopped|ended|silent]|sessions[=picker|ask|read|rename|archive|paused|received|queue|kept|tasks|task|draft|narrow]|pull[=popover|passed|comments|message|old|merged|left|closed|hint|signin|narrow]|diagrams[=mistakes|nested|tab|plan|preview]|new-session[=model|folders]|settings|agents|general[=user]|git[=user]|permissions|keymap|palette[=query]|quick-pick=<files|commands|recent>|welcome|dialog=<info|confirm|warning|destructive|typed|error|error-open|unsaved|permission|install-command|replace-command>|toasts|banners|timeline[=file]|terminal-find[=text]|tasks-running[=cards]|task-output[=none]|find=<file>:<text>|formatter=<ask|later|failed|on|off>:<file>|references[=word]|tests[=<file>[:card|menu|failed]]|theme-picker|appearance[=fonts|ui-font|code-font|chat-width|reduce-motion|list|missing|compact]][@<theme>]
 //! ```
 //!
 //! `dialog=<name>` opens that dialog of `Dialogs.dc.html` over the window,
@@ -62,6 +62,13 @@
 //! `=paused` the cards that ask, `=received`, `=queue` and `=kept` the other
 //! session, `=tasks` and `=task` suggestions, `=draft` the draft of one, and
 //! `=narrow` a card in a narrow window.
+//!
+//! `pull` shows a session whose branch has a pull request, as
+//! `PullRequest.dc.html` draws it (`074`): `pull` the chip, `=popover` and
+//! `=passed` what it opens, `=comments` the list to pick from, `=message` a
+//! failed check in the message box, `=old` a read that failed, `=merged`,
+//! `=left` and `=closed` the bars, `=hint` and `=signin` what is missing,
+//! `=narrow` the popover in a narrow window.
 //!
 //! `diagrams` shows Mermaid diagrams in a message, as `Diagrams.dc.html`
 //! draws them (`079`); `diagrams=mistakes` ones that cannot be drawn,
@@ -687,6 +694,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         "findings" => Some(findings_folder()),
         "browser" => Some(browser_folder()),
         "sessions" => Some(sessions_folder()),
+        "pull" => Some(sessions_folder()),
         _ => None,
     };
     let folder = sample.as_deref().unwrap_or(folder);
@@ -711,6 +719,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
             | "findings"
             | "browser"
             | "sessions"
+            | "pull"
             | "diagrams"
             | "tasks-running"
             | "task-output"
@@ -790,7 +799,7 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
         .open_offscreen_window(
             size(
                 px(match (view, query) {
-                    ("findings" | "browser" | "sessions", "narrow") => NARROW_WINDOW,
+                    ("findings" | "browser" | "sessions" | "pull", "narrow") => NARROW_WINDOW,
                     _ => theme::WINDOW_WIDTH,
                 }),
                 px(theme::WINDOW_HEIGHT),
@@ -1947,6 +1956,9 @@ pub fn screenshot(folder: &Path, out: &Path, view: &str) {
     if view == "sessions" {
         sample_sessions(&mut cx, window.into(), &shell, query, folder);
     }
+    if view == "pull" {
+        sample_pull(&mut cx, window.into(), &shell, query, folder);
+    }
     if view == "diagrams" {
         let folder = folder.canonicalize().expect("the folder exists");
         cx.update_window(window.into(), |_, window, cx| {
@@ -2680,6 +2692,59 @@ fn sample_browser(
                 }
             }
         })
+    })
+    .expect("the window is open");
+}
+
+/// The states of `PullRequest.dc.html`: what a read of GitHub would bring.
+fn sample_pull(
+    cx: &mut VisualTestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &gpui_kit::Entity<Shell>,
+    query: &str,
+    folder: &Path,
+) {
+    let id = cx
+        .update_window(window, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell
+                    .state
+                    .set_trusted(folder, true)
+                    .expect("it is trusted");
+                let composer = shell.new_composer("Fake", window, cx);
+                let start = crate::agent_sessions::StartSession {
+                    agent_id: "fake".into(),
+                    folder: folder.into(),
+                    workdir: coris_agent::SessionWorkdir::Project(folder.into()),
+                    run_mode: coris_agent::RunMode::Chat,
+                    task: "Add refund endpoint".into(),
+                    attachments: Vec::new(),
+                    setup: None,
+                    attempt: None,
+                    choices: Vec::new(),
+                    folders: Vec::new(),
+                };
+                shell
+                    .agents
+                    .update(cx, |a, cx| a.start(start, composer, cx))
+            })
+        })
+        .expect("the window is open")
+        .expect("the fake agent starts");
+    let agents = cx.update(|cx| shell.read(cx).agents.clone());
+    for _ in 0..200 {
+        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_millis(50));
+        let idle = |s: &crate::agent_sessions::SessionView| {
+            s.info.state == coris_agent::SessionState::Idle
+        };
+        if cx.update(|cx| agents.read(cx).session(&id).is_some_and(idle)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    cx.update_window(window, |_, window, cx| {
+        crate::github::sample::show(shell, &id, query, folder, window, cx)
     })
     .expect("the window is open");
 }

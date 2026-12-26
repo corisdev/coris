@@ -14,6 +14,7 @@ pub mod checkpoint;
 mod clone;
 mod diff;
 mod drafts;
+pub mod github;
 mod graph;
 mod history;
 mod lanes;
@@ -653,6 +654,13 @@ pub trait Repository: Send + Sync {
     /// `branch`'s tip. `None` when it is not merged (`065` US3).
     fn merged_at(&self, branch: &str, into: &str) -> Result<Option<i64>, GitError> {
         let _ = (branch, into);
+        Err(GitError::Unsupported)
+    }
+    /// How many commits of `tip`, a local branch or a commit, `merged` does
+    /// not reach: what a pull request that ended there did not take. `None` when
+    /// `merged` is not in the repository (`074` US4.5).
+    fn left_over(&self, tip: &str, merged: &CommitId) -> Result<Option<usize>, GitError> {
+        let _ = (tip, merged);
         Err(GitError::Unsupported)
     }
     /// Which commit last changed each line of `path` (relative to the

@@ -751,6 +751,27 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_cannot_turn_the_pull_request_status_on_or_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        assert!(s.resolve(None).git.pull_request.status, "on by default");
+        let api = project(
+            dir.path(),
+            "api",
+            r#"{ "git": { "pull_request": { "status": false, "provider": "github" } } }"#,
+        );
+        s.add_project(&api);
+        let pull = s.resolve(Some(&api)).git.pull_request;
+        assert!(pull.status && pull.provider.is_some());
+        user(
+            dir.path(),
+            r#"{ "git": { "pull_request": { "status": false } } }"#,
+        );
+        s.reload(&dir.path().join("settings.json"));
+        assert!(!s.resolve(Some(&api)).git.pull_request.status);
+    }
+
+    #[test]
     fn a_repository_cannot_turn_off_automatic_updates() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());

@@ -49,6 +49,7 @@ mod formatting;
 mod general_view;
 mod git_panel;
 mod git_settings_view;
+mod github;
 mod graph_view;
 mod groups_view;
 mod history;
@@ -301,6 +302,9 @@ pub fn run(launch: Launch) {
             automatic,
             cx,
         );
+        let state = &cx.global::<windows::AppState>().state;
+        let hint = state.is_hint_closed(github::bars::HINT).unwrap_or(false);
+        github::start(coris_workspace::user_data_dir(), hint, cx);
         let opening = if launch.start == Start::ForCommand {
             commanding::wait_for_the_first(cx);
             Vec::new()
@@ -770,12 +774,14 @@ pub struct Shell {
 
 impl Shell {
     fn new(boot: Boot, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let agents = cx.new(|_| {
-            agent_sessions::AgentSessions::new(
+        let agents = cx.new(|cx| {
+            let mut agents = agent_sessions::AgentSessions::new(
                 boot.settings.agents(),
                 Self::initial_agent_env(window),
                 boot.agents_dir.clone(),
-            )
+            );
+            agents.pull_chip = Some(cx.focus_handle().tab_stop(true).tab_index(0));
+            agents
         });
         if let Some(adapters) = adapter_updates::AdapterUpdates::global(cx) {
             let declined = adapters.read(cx).declined();
@@ -941,6 +947,7 @@ impl Shell {
                 // An answer about a formatter given there counts here too.
                 this.formatters_follow(window, cx);
                 command_link::refresh(cx);
+                cx.defer(github::activated);
                 // macOS does not tell when its choice changes (`016`).
                 gpui_kit::base::apply_system_reduce_motion(cx);
                 // The menus are this window's now (`036` FR-010).

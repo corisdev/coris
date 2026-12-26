@@ -560,7 +560,24 @@ refs/heads/<b>:refs/heads/<b>`, never forced, through the git panel. Then
 `coris_git::compare_url` builds the GitHub or GitLab compare page with the
 title and body (no user, password or token of the remote URL; a body past
 8,000 bytes goes to the clipboard), and the browser opens it. Coris calls no
-provider API and holds no token.
+provider API itself and holds no token.
+
+**Pull request status (`074`).** `gh`, GitHub's own tool, is optional: with it
+Coris reads how the pull request of a session's branch stands, with the login
+`gh` has. Coris never asks `gh` for its token, and does not read one from the
+environment. `coris_git::github` holds what is asked and when: `Gh` runs
+`gh api` in a folder of Coris's own, without a shell, with the query on
+standard input and 20 seconds at most; `place` finds a branch on GitHub from
+git alone (`github.com` and `*.ghe.com`); `query` and `log` turn the answers
+into Coris's own types, so no JSON of GitHub leaves the module; `Schedule` says
+when something is read again (30 s while checks run and Coris is in use, else
+5 minutes, longer after a failure). `gh` runs only for a branch that was pushed
+to GitHub, and not at all with `git.pull_request.status` off, a user setting.
+`coris_ui::github` is one reader for all windows, one request at a time for
+each host. What is told in the chat and by a notification is decided in
+`coris_agent::pull_request::told` and saved with the session, so nothing is told
+twice. Logs and comments are read when the user asks for them and reach an agent
+only in a message the user sends; they are marked there as other people's words.
 
 ### Commit graph
 
@@ -882,6 +899,8 @@ Built by [`specs/027-agent-sessions`](../specs/027-agent-sessions/spec.md).
   has `sessions.remove_after_merge` on: a worktree whose branch is merged into
   its base (`coris_git::Repository::is_merged`, read through `git2`) and that
   has no changes is removed through the `git` CLI; the branch is kept.
+  When its pull request is merged (`074`), Archive treats a squashed branch as
+  merged too, if git finds no commit the merge did not take (`left_over`).
 - **Chat details (`028`).** Coris keeps a per-session message queue
   (`coris_agent::queue`): one message goes out per finished turn, and a
   stop pauses it. Steering goes through the agent's `_session/steering`

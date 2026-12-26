@@ -2607,6 +2607,10 @@ pub struct ArchiveSession {
     pub base: SharedString,
     /// "2 hours ago" when merged; `None` when not merged.
     pub merged: Option<SharedString>,
+    /// The pull request that merged it (`074`).
+    pub pull: Option<u64>,
+    /// The commits a merged pull request did not take.
+    pub left: usize,
     /// The worktree's path and size, when it is still there.
     pub worktree: Option<(SharedString, SharedString)>,
     /// Files with changes in the worktree, lost when it is removed.
@@ -2625,6 +2629,8 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
         branch,
         base,
         merged,
+        pull,
+        left,
         worktree,
         changed,
         runs,
@@ -2668,6 +2674,7 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
                     .child(code(&branch))
                     .child("was merged into")
                     .child(code(&base))
+                    .children(pull.map(|n| format!("in #{n}")))
                     .child(format!("{when}."))
                     .test_support(),
                 None => div()
@@ -2679,7 +2686,11 @@ pub fn archive_session(d: ArchiveSession, window: &mut Window, cx: &mut App) {
                     .child(code(&branch))
                     .child("is not merged into")
                     .child(code(&base))
-                    .child(". The branch is kept.")
+                    .child(match left {
+                        0 => ". The branch is kept.".to_owned(),
+                        1 => ": 1 commit is only here. The branch is kept.".into(),
+                        n => format!(": {n} commits are only here. The branch is kept."),
+                    })
                     .test_support(),
             };
             let mut body = div()

@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::Shell;
 use crate::icons::{Codicon, codicon};
 use crate::theme::{self, color, size};
-use crate::widgets::dot;
+use crate::widgets::{Fonts, dot};
 
 const STARTING: &str = "Starting\u{2026}";
 
@@ -516,9 +516,10 @@ pub fn context_notice(
 pub fn attachments(
     info: &SessionInfo,
     attached: &[coris_agent::Attachment],
+    open: Option<u32>,
     cx: &mut Context<Shell>,
 ) -> Option<impl IntoElement + use<>> {
-    use coris_agent::AttachmentState;
+    use coris_agent::{AttachmentSource, AttachmentState};
     if attached.is_empty() {
         return None;
     }
@@ -541,7 +542,13 @@ pub fn attachments(
                 reason = why;
             }
             let (id, att) = (info.id.clone(), a.id);
-            let remove = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            let remove = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                // The chip of a text takes the keys, and it is about to go.
+                if let Some(session) = this.agents.read(cx).session(&id) {
+                    let input = session.composer.read(cx);
+                    window.focus(&gpui_kit::Focusable::focus_handle(input, cx), cx);
+                }
                 this.agents
                     .update(cx, |a, cx| a.remove_attachment(&id, att, cx));
             });
@@ -563,6 +570,19 @@ pub fn attachments(
                 .id(eid("attachment", ix))
                 .aria_label(format!("{} {}", a.name, size_text(a.size)))
                 .border_color(color(tone))
+                .when(matches!(a.source, AttachmentSource::Text { .. }), |c| {
+                    let id = info.id.clone();
+                    c.role(Role::Button)
+                        .aria_expanded(open == Some(att))
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .hover(|c| c.bg(color(theme::SELECTED)))
+                        .focus_visible(|c| c.border_color(color(theme::PRIMARY)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.agents
+                                .update(cx, |a, cx| a.toggle_attached_text(&id, att, cx));
+                        }))
+                })
                 .child(a.name.clone())
                 .child(
                     div()
@@ -586,6 +606,11 @@ pub fn attachments(
                 .into_any_element()
         })
         .collect();
+    let text = attached.iter().find(|a| Some(a.id) == open);
+    let text = text.and_then(|a| match &a.source {
+        AttachmentSource::Text { content } => Some(gpui_kit::SharedString::from(content.clone())),
+        _ => None,
+    });
     Some(
         div()
             .id("attachments")
@@ -603,6 +628,22 @@ pub fn attachments(
                     .gap(size(theme::SPACE_6))
                     .children(chips),
             )
+            // Exactly what the agent gets (`PullRequest.dc.html` card 3).
+            .children(text.map(|text| {
+                div()
+                    .id("attachment-text")
+                    .aria_label(text.clone())
+                    .max_h(size(theme::ATTACHED_TEXT_HEIGHT))
+                    .overflow_y_scroll()
+                    .py(size(theme::SPACE_8))
+                    .px(size(theme::SPACE_10))
+                    .rounded(size(theme::RADIUS_BUTTON))
+                    .bg(color(theme::SUNKEN))
+                    .font_family(Fonts::mono(cx))
+                    .text_size(theme::code(theme::TEXT_SM))
+                    .child(text)
+                    .test_support()
+            }))
             .children(reason.map(|reason| {
                 div()
                     .id("attachment-reason")

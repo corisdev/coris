@@ -685,7 +685,14 @@ fn session_row(
                 }))
                 .child(state(session)),
         )
-        .child(detail(session, mono))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(size(theme::SPACE_8))
+                .child(detail(session, mono).flex_1().min_w_0())
+                .children(crate::github::chip::in_row(&session.info, cx)),
+        )
         // The selected session lists its running sub-agents; a click scrolls
         // the chat to one (`049` US5).
         .when(selected, |card| {
@@ -1208,7 +1215,7 @@ fn done_row(
 
 /// "Agent · branch · +added −removed", the branch after a worktree icon, or
 /// "Agent · in your working copy".
-fn detail(session: &Row, mono: &gpui_kit::SharedString) -> impl IntoElement {
+fn detail(session: &Row, mono: &gpui_kit::SharedString) -> Div {
     let mut row = div()
         .flex()
         .items_center()

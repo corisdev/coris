@@ -516,6 +516,7 @@ impl Shell {
                 &runs,
                 (project, worktree, branch),
                 changed,
+                None,
                 window,
                 cx,
             );

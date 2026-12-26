@@ -70,6 +70,28 @@ fn an_unmerged_branch_needs_force() {
     );
 }
 
+/// `074` US4.5: squashed on GitHub, so git does not see it as merged.
+#[test]
+fn what_a_merged_pull_request_did_not_take_is_counted() {
+    let f = topic();
+    let merged = rev(&f, "topic");
+    f.git(&["merge", "-q", "--squash", "topic"]);
+    f.git(&["commit", "-q", "-m", "topic (#1)"]);
+    assert!(!f.repo.is_merged("topic", "main").unwrap());
+    assert_eq!(f.repo.left_over("topic", &merged), Ok(Some(0)));
+    f.git(&["switch", "-q", "topic"]);
+    for n in ["1", "2"] {
+        f.write("t.txt", n);
+        f.commit_all(n);
+    }
+    assert_eq!(f.repo.left_over("topic", &merged), Ok(Some(2)));
+    let tip = rev(&f, "topic").0;
+    assert_eq!(f.repo.left_over(&tip, &merged), Ok(Some(2)));
+    let elsewhere = CommitId("1".repeat(40));
+    assert_eq!(f.repo.left_over("topic", &elsewhere), Ok(None));
+    assert!(f.repo.left_over("nope", &merged).is_err());
+}
+
 #[test]
 fn a_merged_branch_is_deleted_and_the_current_one_is_refused() {
     let f = topic();

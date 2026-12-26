@@ -77,6 +77,9 @@ pub enum AttachmentSource {
         #[serde(skip)]
         bytes: Option<Arc<[u8]>>,
     },
+    /// Text that is in no file, such as the end of a check's log (`074`).
+    /// Saved with the message.
+    Text { content: String },
 }
 
 /// Anything other than `Ok` blocks Send.
@@ -166,6 +169,8 @@ pub struct SessionContext {
 
 /// Where the summary of a forked session is sent from.
 const SUMMARY_URI: &str = "coris://session-summary";
+/// Where an attached text that is in no file is sent from (`074`).
+const TEXT_URI: &str = "coris://attached-text";
 
 /// One mention read at Send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -714,6 +719,15 @@ pub fn compose_prompt(
                     data: data.clone(),
                 });
             }
+            AttachmentSource::Text { content } => parts.push(if caps.embedded_context {
+                PromptPart::Embedded {
+                    uri: TEXT_URI.to_owned(),
+                    mime: Some("text/plain".to_owned()),
+                    text: content.clone(),
+                }
+            } else {
+                PromptPart::Text(content.clone())
+            }),
             AttachmentSource::File {
                 path,
                 text,

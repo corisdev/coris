@@ -2,27 +2,27 @@
 
 ## In memory: what was read (`coris_git::github`)
 
-`Place { host, repo, branch, tip, pushed }`: where a working copy's branch is on GitHub. `repo` is `owner/name`, `branch` its name there, `tip` the local commit, `pushed` the
+`Place { host, repo, branch, tip, pushed: Option }`: where a working copy's branch is on GitHub. `repo` is `owner/name`, `branch` its name there, `tip` the local commit, `pushed` the
 remote-tracking one. None for a detached HEAD, a branch never pushed, a host of research R3 that is not GitHub.
+`is_of_branch(root, tip, pr)`: an ended pull request belongs to the branch only while one of the two holds the other's last commit, so that a name used again shows nothing old.
 
 `PullRequest`:
 
 | Field | Type | Rule |
 |---|---|---|
-| `id` | `String` | GitHub's; only for requests |
+| `id`, `host` | `String` | `id` is GitHub's; both only for requests |
 | `repo`, `number`, `url`, `title` | | `repo` is the one it goes to |
 | `state` | `Open`, `Draft`, `Merged`, `Closed` | |
 | `head` | `Head { repo, branch, commit }` | `commit` is what "Merge Now" merges |
 | `base` | `String` | |
 | `additions`, `deletions`, `files`, `opened_at` | | |
 | `ended_at`, `merged_by` | `Option` | |
-| `checks` | `Vec<Check>` | failed first, then running, waiting, passed, skipped; each group by name |
-| `check_counts` | `Counts` | of all, also those not listed |
-| `review` | `Review { decision, reviewers, approvals, open_threads }` | `decision`: `None`, `Required`, `ChangesRequested`, `Approved` |
+| `checks` | `Vec<Check>` | failed first, then running, waiting, passed, skipped; each group by name; of one that ran twice for the same event the later. The counts are of these |
+| `review` | `Review { decision, reviewers, approvals, changes_at, open_threads }` | `decision`: `None`, `Required`, `ChangesRequested`, `Approved` |
 | `merge` | `Merging` | below |
 | `read_at` | `u64` | Unix milliseconds |
 
-`Check { name, workflow, state, cancelled, required, started_at, ended_at, url, log, summary }`. `state`: `Waiting`, `Running`, `Passed`, `Failed`, `Skipped`. `log`: the job's number, for checks of GitHub Actions only.
+`Check { name, workflow, state, cancelled, required, started_at, ended_at, url, log, summary }`. `state`: `Waiting`, `Running`, `Passed`, `Failed`, `Skipped`. `log`: the job's repository and number, for checks of GitHub Actions only.
 
 | GitHub says | `Check.state` |
 |---|---|
@@ -32,13 +32,13 @@ remote-tracking one. None for a detached HEAD, a branch never pushed, a host of 
 | `SKIPPED`, `STALE` | `Skipped` |
 | `FAILURE`, `ERROR`, `TIMED_OUT`, `CANCELLED`, `STARTUP_FAILURE`, and what is not known | `Failed`, with `cancelled` for the fourth |
 
-`Merging { ready, unknown, on, waits, methods, method, queue, queued, blocked, turned_off }`:
+`Merging { ready, unknown, conflict, on, waits, methods, method, queue, queued, blocked, turned_off }`:
 
 | Field | Rule |
 |---|---|
 | `ready` | open, no draft, and GitHub's state is `CLEAN`, `HAS_HOOKS` or `UNSTABLE` |
 | `unknown` | GitHub is still working it out |
-| `on` | `Option<On { by, by_you, method, since }>` |
+| `on` | `Option<AutoMerge { by, by_you, method }>` |
 | `waits` | `Vec<Wait>`: `Check(name, state)`, `Approvals(n)`, `Changes`, `Conversations(n)`, `Conflict`, `Behind`, `Rules`; empty when `ready` |
 | `methods` | those the repository and the base allow, in the order Squash, Merge commit, Rebase |
 | `blocked` | `Option<Impossible>`: `Draft`, `NoAccess`, `OffInRepository`, `Other`; `OffInRepository` only while not `ready` |
@@ -46,7 +46,7 @@ remote-tracking one. None for a detached HEAD, a branch never pushed, a host of 
 
 `Trouble`, why a read brought nothing: `NoGh`, `NotSignedIn { host }`, `Offline`, `Limit { until }`, `Failed(line)`. The last `PullRequest` stays, with its `read_at`.
 
-`Thread { place: Option<(path, line)>, line_text, author, bot, text, url, replies, id }`: read when the user presses Show, not kept after the list closes.
+`Threads { open, general, more }` of `Thread { place: Option<(path, Option<line>)>, line_text, author, bot, text, url, replies, id }`: read when the user presses Show, not kept after the list closes.
 `Log { step, lines, cut }`: read at the press.
 
 ## Saved with the session
@@ -57,8 +57,9 @@ remote-tracking one. None for a detached HEAD, a branch never pushed, a host of 
 |---|---|
 | `SavedPullRequest.repo`, `.number` | |
 | `SavedPullRequest.state` | `Open`, `Draft`, `Merged`, `Closed` |
-| `SavedPullRequest.told` | what was told already: the commit with "failed", the review with "changes", "merged", "closed", "turned off" with its time |
+| `SavedPullRequest.told` | what was told already: `failed`, the commit whose checks failed; `changes`, when the changes were requested; `turned_off`, when it went off. Merged and closed follow from `state` |
 | `SavedPullRequest.awaited` | "Merge when ready" was on when it was last read |
+| `SavedPullRequest.put_away` | the `state` whose bar the user closed |
 
 Another branch, or another pull request for it, replaces it.
 
@@ -66,11 +67,11 @@ Another branch, or another pull request for it, replaces it.
 
 | `kind` | Drawn as |
 |---|---|
-| `Checks { failed, passed }` | "Checks run again · 8 passed". Only for the commit a try of "Fix failing checks" pushed |
-| `Merged { base, by_github, left: Option<usize> }` | "GitHub merged #128 into main · 17:20"; "#128 was merged into main" when it was not awaited; `left` is the commits that are only here |
+| `Checks { failed, passed }` (T025) | "Checks run again · 8 passed". Only for the commit a try of "Fix failing checks" pushed |
+| `Merged { base, by_github }` | "GitHub merged #128 into main · 17:20"; "#128 was merged into main" when it was not awaited. The commits that are only here can change: the bar counts them |
 | `Closed` | "#128 was closed without merging · 17:20" |
-| `TurnedOff(why)` | "Merge when ready went off: …" |
-| `FixingEnded(why)` | "Fix failing checks went off: …" |
+| `TurnedOff { reason }` | "Merge when ready went off: …" |
+| `FixingEnded(why)` (T025) | "Fix failing checks went off: …" |
 
 `OutgoingMessage.fixing: Option<FixOf { number, try_no, checks }>`: the message was sent by "Fix failing checks". No Edit and no Fork before it.
 
@@ -111,7 +112,7 @@ What happens next, in this order; the first that applies:
 | GitHub turned "Merge when ready" off | "Merge when ready went off" | yes |
 | "Fix failing checks" is over | "Fix failing checks went off" | yes, but for `Stopped` and `Gone` |
 
-While "Fix failing checks" is on, "A check failed" is not told: a try follows. The first read after Coris starts tells nothing in the system; "merged" and "turned off" still get their line in the chat.
+While "Fix failing checks" is on, "A check failed" is not told: a try follows. The first read after Coris starts tells nothing in the system, and a pull request that is over when it is first seen is no news at all; "merged" and "turned off" still get their line in the chat.
 "Need you" ends when the user opens the pull request's popover or sends a message in the session.
 
 ## The switch "Merge when ready"

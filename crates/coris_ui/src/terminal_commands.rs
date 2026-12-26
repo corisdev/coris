@@ -195,7 +195,7 @@ impl Shell {
             selected
         };
         let text = text[range].to_owned();
-        self.type_command(text, window, cx);
+        self.type_command(text, true, window, cx);
     }
 
     /// The file in front as a command, when it may be run.
@@ -262,14 +262,30 @@ impl Shell {
             return;
         }
         if let Some(command) = quote_path(&path) {
-            self.type_command(command, window, cx);
+            self.type_command(command, true, window, cx);
         }
+    }
+
+    /// Types `text` at a prompt for the user to run: Coris does not.
+    pub(crate) fn type_at_prompt(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.type_command(text, false, window, cx);
     }
 
     /// Types `text` at the prompt of the active terminal, or of a new one
     /// when that one is not at its prompt: no program but a shell gets it
     /// (FR-013).
-    fn type_command(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn type_command(
+        &mut self,
+        text: String,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if command_bytes(&text, false).is_empty() {
             return;
         }
@@ -277,7 +293,7 @@ impl Shell {
             && tab.pane.read(cx).terminal.at_prompt()
         {
             let pane = tab.pane.clone();
-            pane.read(cx).terminal.run(&text);
+            type_in(&pane.read(cx).terminal, &text, run);
             self.select_center(CenterTab::Terminal, cx);
             TerminalPane::focus_pane(&pane, window, cx);
             return;
@@ -302,12 +318,14 @@ impl Shell {
                     // A shell asks for bracketed paste when it reads a line.
                     let ready = terminal.modes().bracketed_paste || waited >= SAYS_NOTHING;
                     if ready && terminal.at_prompt() {
-                        terminal.run(&text);
+                        type_in(terminal, &text, run);
                         return true;
                     }
                     let given_up = waited >= GIVE_UP || terminal.exit().is_some();
                     if given_up {
-                        let text = "Nothing was run: the new terminal is not at a prompt";
+                        let what = if run { "run" } else { "typed" };
+                        let text =
+                            format!("Nothing was {what}: the new terminal is not at a prompt");
                         toast::show(Toast::error(text), window, cx);
                     }
                     given_up
@@ -319,6 +337,14 @@ impl Shell {
             }
         })
         .detach();
+    }
+}
+
+/// Types `text` at a prompt, and Enter only to `run` it.
+fn type_in(terminal: &coris_terminal::Terminal, text: &str, run: bool) {
+    match run {
+        true => terminal.run(text),
+        false => terminal.paste(text),
     }
 }
 
@@ -706,6 +732,26 @@ pub(crate) mod tests {
 
     fn trust(cx: &mut TestAppContext, o: &Opened, folder: &Path) {
         cx.update(|cx| o.shell.read(cx).state.set_trusted(folder, true).unwrap());
+    }
+
+    /// `074` US6.2: the command stands at the prompt and did not run.
+    #[gpui_kit::test]
+    fn a_command_can_be_typed_for_the_user_to_run(cx: &mut TestAppContext) {
+        let o = with_shell(cx);
+        for tabs in [1, 1] {
+            act(cx, &o, |s, w, cx| {
+                s.type_at_prompt("echo r''an".into(), w, cx)
+            });
+            let p = pane(cx, &o);
+            wait_text(cx, &p, "echo r''an");
+            wait(cx, 200);
+            assert!(!screen_text(cx, &p).contains("\nran"));
+            assert_eq!(tab_count(cx, &o), tabs);
+            assert!(terminal_in_front(cx, &o));
+        }
+        press(cx, &o, "enter");
+        let p = pane(cx, &o);
+        wait_text(cx, &p, "\nran");
     }
 
     /// US4.4 and 4.5: the line of the cursor, then a selection of several

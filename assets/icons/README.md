@@ -21,7 +21,9 @@ that `gpui-kit`'s dialog, button and input ask for are answered with codicons by
   2026-12-24; `save-as` (`079`) taken from the design's `Diagrams.dc.html`, 2026-12-24;
   `wand` (`086`) taken from the design's `ProjectFormatter.dc.html`, 2026-12-25; `code-review` (`087`)
   taken from the design's `CodeReview.dc.html`, 2026-12-26; `mail`, `list-unordered` and
-  `debug-pause` (`089`) taken from the design's `SessionMessages.dc.html`, 2026-12-26.
+  `debug-pause` (`089`) taken from the design's `SessionMessages.dc.html`, 2026-12-26; `git-pull-request`,
+  `git-pull-request-draft`, `git-pull-request-closed` and `comment-unresolved` (`074`) taken from the design's
+  `PullRequest.dc.html`, 2026-12-26.
 - License: CC BY 4.0, in `codicons/LICENSE`.
 - Only the icons named in the `codicons!` table of `crates/coris_ui/src/icons/mod.rs` are kept. To add
   one, copy its SVG from the source into this folder and add a variant to that table. The SVGs draw

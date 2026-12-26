@@ -562,7 +562,7 @@ impl Shell {
     }
 }
 
-fn append_quote(
+pub(crate) fn append_quote(
     input: &Entity<gpui_kit::component::input::TextareaState>,
     text: &str,
     window: &mut Window,

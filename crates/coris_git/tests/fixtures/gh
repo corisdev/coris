@@ -1,0 +1,36 @@
+#!/bin/sh
+# Stands in for `gh` in the tests (`074`): writes down how it was called in
+# `log` beside it and answers from files there, named after what is asked:
+# `Find`, `Read`, `Checks`, `Threads`, `job`, `logs`, `version`. Beside an
+# answer, `<name>.exit`, `<name>.err` and `<name>.head` change how it ends,
+# what it complains and the headers. A file `hang` makes it never answer.
+here=$(dirname "$0")
+input=
+case " $* " in *" --input - "*) input=$(cat) ;; esac
+case "$*" in
+--version) name=version ;;
+*/logs) name=logs ;;
+*/actions/jobs/*) name=job ;;
+*) name=$(printf '%s' "$input" | sed -n 's/^{"query":"[a-z]* \([A-Za-z]*\).*/\1/p') ;;
+esac
+{
+    printf 'RUN %s\n' "$name"
+    for arg in "$@"; do printf 'ARG %s\n' "$arg"; done
+    printf 'DIR %s\n' "$(pwd -P)"
+    env | sed 's/^/ENV /'
+    printf 'IN %s\n' "$input"
+} >>"$here/log"
+[ -f "$here/hang" ] && exec sleep 60
+case " $* " in
+*" -i "*)
+    if [ -f "$here/$name.head" ]; then
+        cat "$here/$name.head"
+    elif [ -f "$here/$name" ]; then
+        printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4999\r\n\r\n'
+    fi
+    ;;
+esac
+[ -f "$here/$name" ] && cat "$here/$name"
+[ -f "$here/$name.err" ] && cat "$here/$name.err" >&2
+[ -f "$here/$name.exit" ] && exit "$(cat "$here/$name.exit")"
+[ -f "$here/$name" ]

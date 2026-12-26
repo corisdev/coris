@@ -759,6 +759,8 @@ pub const RADIUS_POPOVER: f32 = 10.;
 
 /// Dropdown menu (`Menus.dc.html`): 240 wide, 5 above and below the items.
 pub const MENU_WIDTH: f32 = 240.;
+/// The most an attached text takes over the message box (`074`).
+pub const ATTACHED_TEXT_HEIGHT: f32 = 220.;
 /// The blame commit card (`EditorDetails.dc.html` card 4).
 pub const BLAME_CARD_WIDTH: f32 = 300.;
 /// Quick fixes (`CodeEdits.dc.html` cards 1 and 2): the most the menu and

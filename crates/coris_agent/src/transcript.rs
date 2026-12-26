@@ -579,6 +579,7 @@ pub fn to_markdown(info: &SessionInfo, entries: &[Entry]) -> String {
                 }
                 line
             }
+            Entry::PullRequest(line) => format!("_{}_", line.text()),
             Entry::TurnEnd { record, .. } => {
                 let mut parts = vec![format!("{} steps", record.steps)];
                 if let Some(model) = &record.model {

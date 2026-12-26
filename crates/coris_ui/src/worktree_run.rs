@@ -800,6 +800,13 @@ impl Shell {
             project.clone(),
             worktree.clone(),
         );
+        let pull = crate::github::shown(&worktree, cx).and_then(|s| s.pr);
+        let pull = pull.filter(|pr| pr.state == coris_git::github::PrState::Merged);
+        let (number, ended) = pull
+            .as_ref()
+            .map_or((None, None), |pr| (Some(pr.number), pr.ended_at));
+        let taken = pull.map(|pr| coris_git::CommitId(pr.head.commit.clone()));
+        let of = taken.clone();
         let task = cx.background_executor().spawn(async move {
             let repo = coris_git::GitRepository::open(&p).ok();
             // When the base took the branch in.
@@ -807,7 +814,12 @@ impl Shell {
                 .as_ref()
                 .and_then(|r| r.merged_at(&b, &bs).ok())
                 .flatten();
-            let merged = when.is_some();
+            // A pull request that was squashed leaves the branch outside the
+            // base; what counts is that it took all of it (`074` US4.4).
+            let left = repo
+                .as_ref()
+                .zip(of)
+                .and_then(|(r, taken)| r.left_over(&b, &taken).ok().flatten());
             let there = w.is_dir();
             let size = there.then(|| dir_size(&w));
             let changed = if there {
@@ -815,16 +827,20 @@ impl Shell {
             } else {
                 0
             };
-            (merged, when, size, changed)
+            (when, left, size, changed)
         });
         let id = id.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let (merged, when, size, changed) = task.await;
+            let (when, left, size, changed) = task.await;
             this.update_in(cx, |this, window, cx| {
                 let shell = cx.entity().downgrade();
                 let tasks = this.agents.read(cx).ending_tasks(std::slice::from_ref(&id));
-                let merged_text =
-                    merged.then(|| when.map_or_else(|| SharedString::from(""), |t| ago(t).into()));
+                let by_pull = left == Some(0);
+                let when = when.or(ended.filter(|_| by_pull).map(|at| (at / 1000) as i64));
+                let merged_text = match by_pull {
+                    true => Some(when.map(ago).unwrap_or_default().into()),
+                    false => when.map(|t| SharedString::from(ago(t))),
+                };
                 let labels = runs.iter().map(|r| SharedString::from(r.label())).collect();
                 let (b, p, w) = (branch.clone(), project.clone(), worktree.clone());
                 crate::dialog::archive_session(
@@ -833,6 +849,8 @@ impl Shell {
                         branch: branch.clone().into(),
                         base: base.clone().into(),
                         merged: merged_text,
+                        pull: number.filter(|_| by_pull),
+                        left: left.unwrap_or(0),
                         worktree: size.map(|s| {
                             (
                                 SharedString::from(worktree.display().to_string()),
@@ -845,6 +863,7 @@ impl Shell {
                         on_archive: Rc::new(move |choice, window, cx| {
                             let (id, runs, b, p, w) =
                                 (id.clone(), runs.clone(), b.clone(), p.clone(), w.clone());
+                            let taken = taken.clone();
                             shell
                                 .update(cx, |this, cx| {
                                     this.run_archive(
@@ -853,6 +872,7 @@ impl Shell {
                                         &runs,
                                         (p, w, b),
                                         changed,
+                                        taken,
                                         window,
                                         cx,
                                     )
@@ -877,6 +897,7 @@ impl Shell {
         runs: &[RunningCommand],
         (project, worktree, branch): (PathBuf, PathBuf, String),
         changed: usize,
+        taken: Option<coris_git::CommitId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -902,10 +923,13 @@ impl Shell {
                     failures.push(format!("The worktree was not removed: {e}"));
                 }
             }
-            if choice.delete_branch
-                && let Err(e) = repo.delete_branch(&branch, false)
-            {
-                failures.push(format!("{branch} was not deleted: {e}"));
+            if choice.delete_branch {
+                // Git does not see a squashed branch as merged. It goes all
+                // the same when, still, nothing of it is only here.
+                let taken = taken.is_some_and(|t| repo.left_over(&branch, &t) == Ok(Some(0)));
+                if let Err(e) = repo.delete_branch(&branch, taken) {
+                    failures.push(format!("{branch} was not deleted: {e}"));
+                }
             }
             failures
         });
@@ -1048,7 +1072,7 @@ pub(crate) fn size_text(bytes: u64) -> String {
 }
 
 /// "2 hours ago" for Unix seconds `at`.
-fn ago(at: i64) -> String {
+pub(crate) fn ago(at: i64) -> String {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -1728,7 +1752,7 @@ pub(crate) fn reopen_banner(id: &SessionId, branch: &str, cx: &mut Context<Shell
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
@@ -1743,7 +1767,7 @@ mod tests {
     use crate::files::tests::{Opened, write};
     use crate::git_panel::tests::{click, label, present, with};
 
-    fn settings(trees: &Path) -> String {
+    pub(crate) fn settings(trees: &Path) -> String {
         format!(
             r#""sessions": {{ "worktree_location": {} }}"#,
             serde_json::Value::from(trees.display().to_string())
@@ -1751,7 +1775,7 @@ mod tests {
     }
 
     /// A repository whose `.env` is ignored and whose config is `config`.
-    fn project(proj: &Path, config: &str) {
+    pub(crate) fn project(proj: &Path, config: &str) {
         repo(proj);
         write(proj, ".gitignore", ".env\n");
         write(proj, ".env", "SECRET=1\n");
@@ -1780,7 +1804,7 @@ mod tests {
     }
 
     /// A worktree session started with `task` from New session.
-    fn start_on_worktree(cx: &mut TestAppContext, o: &Opened, task: &str) -> SessionId {
+    pub(crate) fn start_on_worktree(cx: &mut TestAppContext, o: &Opened, task: &str) -> SessionId {
         click(cx, o.window, "new-session");
         pick(cx, o, "draft-agent", "draft-agent-fake");
         type_task(cx, o.window, task);
@@ -1791,7 +1815,7 @@ mod tests {
         selected(cx, o)
     }
 
-    fn worktree_of(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> PathBuf {
+    pub(crate) fn worktree_of(cx: &mut TestAppContext, o: &Opened, id: &SessionId) -> PathBuf {
         let agents = agents(cx, o);
         let workdir = cx.update(|cx| agents.read(cx).session(id).unwrap().info.workdir.clone());
         match workdir {

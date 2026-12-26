@@ -32,6 +32,7 @@ use crate::conversation::{
 use crate::mcp::own;
 use crate::permissions::{self, Decision, Policy};
 use crate::process::{self, AgentChild, Pipes, Spawn, TrafficLog};
+use crate::pull_request::PrLine;
 use crate::queue::TurnOutcome;
 use crate::review::ChangeSource;
 use crate::{
@@ -372,6 +373,10 @@ enum AgentCommand {
         session: SessionId,
         step: Box<SessionStep>,
     },
+    Note {
+        session: SessionId,
+        line: PrLine,
+    },
     EndCall {
         session: SessionId,
         step: Box<SessionStep>,
@@ -685,6 +690,15 @@ impl AgentProcess {
         self.send(AgentCommand::ShowStep {
             session: session.clone(),
             step: Box::new(step),
+        });
+    }
+
+    /// A line of Coris in the chat about the pull request (`074` R13); the
+    /// agent is not told.
+    pub fn note(&self, session: &SessionId, line: PrLine) {
+        self.send(AgentCommand::Note {
+            session: session.clone(),
+            line,
         });
     }
 
@@ -1751,6 +1765,9 @@ impl Driver {
             ),
             AgentCommand::HandOff { session } => self.hand_off(&session),
             AgentCommand::ShowStep { session, step } => self.show_step(&session, step),
+            AgentCommand::Note { session, line } => {
+                self.apply(&session, Update::PullRequest(line));
+            }
             AgentCommand::EndCall {
                 session,
                 step,

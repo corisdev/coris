@@ -6121,6 +6121,32 @@ fn a_call_waits_and_is_answered_with_what_came_of_it() {
     assert_eq!(notes.count(), 1);
 }
 
+/// `074` R13: a line of Coris is in the transcript, and the agent does not
+/// hear of it.
+#[test]
+fn a_line_about_the_pull_request_is_not_told_to_the_agent() {
+    use crate::pull_request::{PrLine, PrLineKind};
+    let tmp = dir();
+    let script = Script::default();
+    let log = script.clone();
+    let mut h = Harness::new(script);
+    h.ready();
+    let id = h.open(tmp.path());
+    let line = PrLine {
+        number: 128,
+        at: 7,
+        kind: PrLineKind::Closed,
+    };
+    let before = log.calls();
+    h.process.note(&id, line.clone());
+    h.until("the line", |e| {
+        matches!(e, AgentEvent::Session { event: SessionEvent::Conversation(changes), .. }
+            if changes.iter().any(|(_, e)| *e == Entry::PullRequest(line.clone())))
+    });
+    assert_eq!(h.entries(&id), [Entry::PullRequest(line)]);
+    assert_eq!(log.calls(), before);
+}
+
 /// FR-005: the id a session was given says whose call it is.
 #[test]
 fn two_sessions_of_one_process_are_told_apart() {

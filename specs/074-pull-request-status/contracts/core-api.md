@@ -5,7 +5,8 @@
 ```rust
 pub struct Place { .. }          pub fn place(root: &Path) -> Option<Place>;      // git only, no network
 pub struct PullRequest { .. }    // and its parts: data-model.md
-impl PullRequest { pub fn mark(&self) -> Mark; pub fn ended(&self) -> bool; pub fn failed(&self) -> Vec<&Check> }
+impl PullRequest { pub fn mark(&self) -> Option<Mark>; pub fn is_open(&self) -> bool; pub fn failed(&self) -> impl Iterator<Item = &Check>; .. }
+pub fn is_of_branch(root: &Path, tip: &str, pr: &PullRequest) -> bool;   // git only
 
 pub struct Gh { .. }             // program, environment, folder
 impl Gh {
@@ -19,9 +20,9 @@ impl Gh {
 
 pub struct Schedule { .. }       // research R10
 impl Schedule {
-    pub fn due(&self, now: u64, in_use: bool, running: bool) -> u64;
-    pub fn read(&mut self, now: u64, result: Result<(), &Trouble>);
-    pub fn moved(&mut self, now: u64);                         // a push, "Check now"
+    pub fn due(&self, in_use: bool, running: bool) -> u64;     // Unix milliseconds; 0: at once
+    pub fn read(&mut self, now: u64, result: Result<bool, &Trouble>);   // true: GitHub is still working it out
+    pub fn moved(&mut self);                                   // a push, "Check now"
 }
 
 pub mod merge {                  // the switch
@@ -32,9 +33,9 @@ pub mod merge {                  // the switch
 }
 ```
 
-`Mark`: the first that applies of `Merged`, `Closed`, `Draft`, `Failed`, `Conflict`, `Changes`, `Running`, `Passed`, `None` (no check, no review).
+`Mark`, beside the icon of the state: the first that applies of `Failed`, `Conflict`, `Changes`, `Running`, `Passed`; none without checks and reviews, and none once it is merged or closed.
 
-`Repository::merge_keeping_conflicts(name)`: research R14. `Repository::left_over(branch, commit) -> Option<usize>`: research R12.
+`Repository::merge_keeping_conflicts(name)`: research R14. `Repository::left_over(tip, merged) -> Result<Option<usize>>`, `tip` a local branch or a commit: research R12.
 
 ## `coris_agent::pull_request`
 
@@ -42,7 +43,8 @@ pub mod merge {                  // the switch
 pub fn check_message(number: u64, checks: &[(&Check, Option<&Log>)]) -> (String, Vec<Attachment>);   // US2.1, US2.4
 pub fn fix_message(..) -> OutgoingMessage;                    // the same, with "Commit the fix and push it to <branch>."
 pub fn thread_quotes(number: u64, threads: &[&Thread]) -> Vec<Quote>;                                // US3.2
-pub fn told(saved: Option<&SavedPullRequest>, now: &PullRequest, fixing: bool) -> (SavedPullRequest, Vec<News>);
+pub fn told(saved: Option<&SavedPullRequest>, now: &PullRequest) -> (SavedPullRequest, Vec<News>);
+pub fn line_now(thread: &Thread, text: &str) -> Option<u32>;  // where the commented line is now, US3.3
 pub struct Fixing { .. }
 impl Fixing { pub fn next(&mut self, seen: &Seen) -> Next }   // Wait, Nothing, Send(try_no), Over(why): data-model.md
 ```

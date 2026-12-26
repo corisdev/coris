@@ -11,7 +11,7 @@ use crate::session_writer::{SessionRows, SessionWriter};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -149,6 +149,10 @@ CREATE TABLE IF NOT EXISTS project_formatter (
 -- (088 research R10). Never a settings layer.
 CREATE TABLE IF NOT EXISTS mcp_browser (
   key TEXT PRIMARY KEY
+);
+-- Version 18: the hints the user closed for good (074 US6).
+CREATE TABLE IF NOT EXISTS hint_closed (
+  name TEXT PRIMARY KEY
 );
 ";
 
@@ -573,6 +577,22 @@ impl StateStore {
         self.conn.execute(
             "INSERT OR REPLACE INTO mcp_browser (key) VALUES (?1)",
             params![key],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the user closed the hint with this name (`074` US6.2).
+    pub fn is_hint_closed(&self, name: &str) -> Result<bool, StateError> {
+        Ok(self
+            .conn
+            .prepare("SELECT 1 FROM hint_closed WHERE name = ?1")?
+            .exists(params![name])?)
+    }
+
+    pub fn close_hint(&self, name: &str) -> Result<(), StateError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO hint_closed (name) VALUES (?1)",
+            params![name],
         )?;
         Ok(())
     }
@@ -1010,7 +1030,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, 18);
         for table in [
             "recent",
             "layout",
@@ -1030,6 +1050,7 @@ mod tests {
             "session_file",
             "session_task",
             "mcp_browser",
+            "hint_closed",
         ] {
             store
                 .conn
@@ -1279,6 +1300,27 @@ mod tests {
         assert!(store.is_mcp_trusted("k").unwrap());
         store.mark_browser("k").unwrap();
         assert!(store.is_browser("k").unwrap());
+    }
+
+    #[test]
+    fn a_version_17_database_gains_the_closed_hints() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = StateStore::open(dir.path()).unwrap();
+            store.mark_browser("k").unwrap();
+            store
+                .conn
+                .execute_batch("DROP TABLE hint_closed; PRAGMA user_version = 17;")
+                .unwrap();
+        }
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(store.is_browser("k").unwrap());
+        assert!(!store.is_hint_closed("github").unwrap());
+        store.close_hint("github").unwrap();
+        store.close_hint("github").unwrap();
+        drop(store);
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(store.is_hint_closed("github").unwrap());
     }
 
     #[test]

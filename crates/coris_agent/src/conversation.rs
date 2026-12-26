@@ -16,6 +16,7 @@ use crate::findings::{CodeReview, Report, ReviewEnd, review_command};
 use crate::mcp::McpCall;
 use crate::pictures::{self, LeftOut, ToolPicture};
 use crate::plan::{PlanReview, PlanState};
+use crate::pull_request::PrLine;
 use crate::saved::Marks;
 use crate::{RequestId, now_millis};
 
@@ -121,6 +122,8 @@ pub enum Entry {
     CodeReview(Box<CodeReview>),
     /// What the agent did, or asked to do, with another session (`089`).
     Session(Box<SessionStep>),
+    /// What became of the branch's pull request (`074`).
+    PullRequest(PrLine),
 }
 
 impl Entry {
@@ -879,6 +882,8 @@ pub enum Update {
     /// A call about other sessions (`089`): an upsert while it waits, else
     /// a new entry.
     Session(Box<SessionStep>),
+    /// What became of the pull request (`074`).
+    PullRequest(PrLine),
     /// Stamped with the time it is applied.
     SelfStarted {
         reason: Option<String>,
@@ -1432,6 +1437,7 @@ impl Conversation {
                 }
                 self.push(Entry::Session(step))
             }
+            Update::PullRequest(line) => self.push(Entry::PullRequest(line)),
             Update::SelfStarted { reason } => self.push(Entry::SelfStarted { reason, at: now }),
             Update::TurnSummary { turn } => self.push(Entry::TurnSummary { turn }),
             Update::TurnEnd { model, cost } => {

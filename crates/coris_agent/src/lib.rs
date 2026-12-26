@@ -30,6 +30,7 @@ pub mod permissions;
 pub mod pictures;
 pub mod plan;
 mod process;
+pub mod pull_request;
 pub mod question;
 pub mod queue;
 mod registry;
@@ -871,6 +872,10 @@ pub struct SessionInfo {
     /// others in Sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<attempts::AttemptOf>,
+    /// Its branch's pull request on GitHub, and what was told of it
+    /// (`074`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<pull_request::SavedPullRequest>,
 }
 
 impl SessionInfo {
@@ -1612,6 +1617,7 @@ mod tests {
             mcp: Vec::new(),
             parent: None,
             attempt: None,
+            pull_request: None,
         }
     }
 
@@ -1808,6 +1814,7 @@ mod tests {
             mcp: Vec::new(),
             parent: None,
             attempt: None,
+            pull_request: None,
         };
         let gone = dir.path().join("gone");
         let sessions = [

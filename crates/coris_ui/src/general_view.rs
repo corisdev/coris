@@ -773,6 +773,14 @@ impl Shell {
                     s.notifications.failed,
                     cx,
                 ),
+                self.notify_row(
+                    "pull-request",
+                    "Pull request needs you",
+                    "A check failed, changes were requested, or it was merged",
+                    "notifications.pull_request",
+                    s.notifications.pull_request,
+                    cx,
+                ),
                 self.switch_row(
                     "sound",
                     "Play a sound",
@@ -2072,6 +2080,9 @@ pub(crate) mod tests {
         click(cx, o.window, "general-switch-suggest-next");
         assert_eq!(label(cx, o.window, "general-switch-suggest-next"), "Off");
         assert!(read(&user_file(&o)).contains("\"suggest_next\": false"));
+        click(cx, o.window, "general-pull-request-chip");
+        click(cx, o.window, "general-pull-request-never");
+        assert!(read(&user_file(&o)).contains("\"pull_request\": \"never\""));
         scroll_page(cx, &o, 2000.);
         // Ignored files are dimmed at first; word wrap starts off.
         assert_eq!(label(cx, o.window, "general-switch-ignore"), "Off");

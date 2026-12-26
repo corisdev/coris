@@ -293,6 +293,8 @@ pub struct SessionView {
     /// Files and images attached to the draft.
     pub attachments: Vec<coris_agent::Attachment>,
     next_attachment: u32,
+    /// The attached text that is shown in full (`074`).
+    pub attached_text: Option<u32>,
     /// The title being edited from the "⋯" menu.
     pub renaming: Option<(Entity<InputState>, gpui_kit::Subscription)>,
     /// The "@" menu while it is open.
@@ -404,6 +406,7 @@ impl SessionView {
             selection_menu: None,
             selection_press: None,
             attachments: Vec::new(),
+            attached_text: None,
             next_attachment: 0,
             renaming: None,
             mention: None,
@@ -702,7 +705,7 @@ impl SessionView {
     }
     /// Adds an entry the driver has not told about yet. The driver's own
     /// entry for it arrives at this slot and replaces it.
-    fn push_local(&mut self, entry: Entry) {
+    pub(crate) fn push_local(&mut self, entry: Entry) {
         let at = self.conversation.entries().len();
         self.mirror(vec![(
             Change::Appended(at.saturating_sub(self.base)),
@@ -806,6 +809,10 @@ pub struct AgentSessions {
     pub merged: BTreeSet<SessionId>,
     /// The session whose Run menu is open, and the menu's focus.
     pub run_menu: Option<(SessionId, gpui_kit::FocusHandle)>,
+    /// The open popover of a pull request (`074`).
+    pub pull: Option<crate::github::popover::Open>,
+    /// The keys on the header's chip of it.
+    pub pull_chip: Option<gpui_kit::FocusHandle>,
     /// Worktrees the user reopened after a merge: not removed again.
     pub reopened: BTreeSet<SessionId>,
     /// Each folder's `.coris/worktree.toml`, read again when it changes.
@@ -902,6 +909,8 @@ impl AgentSessions {
             ports: Default::default(),
             merged: BTreeSet::new(),
             run_menu: None,
+            pull: None,
+            pull_chip: None,
             reopened: BTreeSet::new(),
             worktree_configs: Default::default(),
             starter: Starter::Real,
@@ -1507,6 +1516,7 @@ impl AgentSessions {
             mcp: Vec::new(),
             parent: None,
             attempt: start.attempt.clone(),
+            pull_request: None,
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -2333,6 +2343,23 @@ impl AgentSessions {
         }
     }
 
+    /// Attaches what Coris made itself (`074`).
+    pub fn attach(
+        &mut self,
+        id: &SessionId,
+        attachments: Vec<coris_agent::Attachment>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session_mut(id) {
+            for mut attachment in attachments {
+                session.next_attachment += 1;
+                attachment.id = session.next_attachment;
+                session.attachments.push(attachment);
+            }
+            cx.notify();
+        }
+    }
+
     /// Attaches an image from the clipboard; its bytes stay in memory.
     pub fn attach_image(
         &mut self,
@@ -2348,6 +2375,21 @@ impl AgentSessions {
             let attachment =
                 coris_agent::check_image(session.next_attachment, &name, mime, bytes.into());
             session.attachments.push(attachment);
+            cx.notify();
+        }
+    }
+
+    /// A press on the chip of an attached text shows what will be sent, or
+    /// hides it (`074` US2.3).
+    pub fn toggle_attached_text(
+        &mut self,
+        id: &SessionId,
+        attachment: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session_mut(id) {
+            let open = session.attached_text == Some(attachment);
+            session.attached_text = (!open).then_some(attachment);
             cx.notify();
         }
     }
@@ -2729,6 +2771,7 @@ impl AgentSessions {
             mcp: Vec::new(),
             parent: None,
             attempt: None,
+            pull_request: None,
             modes: Default::default(),
             config: Vec::new(),
             usage: Default::default(),
@@ -4588,7 +4631,10 @@ impl crate::Shell {
         _: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        self.agents.update(cx, |agents, cx| agents.select(id, cx));
+        self.agents.update(cx, |agents, cx| {
+            agents.pull.take_if(|open| !open.is_of(id));
+            agents.select(id, cx)
+        });
         self.follow_findings(id, Duration::ZERO, cx);
         self.session_menu = None;
         self.select_center(crate::CenterTab::Chat, cx);

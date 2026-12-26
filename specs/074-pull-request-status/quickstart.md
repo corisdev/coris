@@ -27,10 +27,11 @@ A stand-in for `gh`, `crates/coris_git/tests/fixtures/gh`, writes down what it i
 ## With GitHub, reading only
 
 ```sh
-CORIS_GH_REPO=<owner/name> cargo test -p coris_git --test github_live -- --ignored
+CORIS_GH_REPO=<owner/name> CORIS_GH_BRANCHES=<a,b> \
+  cargo test -p coris_git --test github_live -- --ignored --nocapture
 ```
 
-Finds and reads the newest pull requests of a public repository with your own `gh`. It changes nothing.
+Finds and reads the pull requests of these branches of a public repository with your own `gh`. It changes nothing.
 
 ## By hand
 
@@ -47,4 +48,4 @@ In a repository made for this, since 5 to 8 change it:
 
 ## Screenshots
 
-`cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> pr[=<view>]` against cards 1 to 14 of `screens/PullRequest.dc.html`.
+`cargo run -p coris_ui --features visual-test --example shot -- <folder> <out.png> pull[=<view>]` against cards 1 to 14 of `screens/PullRequest.dc.html`.

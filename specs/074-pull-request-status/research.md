@@ -55,7 +55,8 @@ The branch's own `associatedPullRequests` is shorter but is gone when the branch
 **Decision**: at most 5 in one request, one request at a time for each host. **SC-003**: ten sessions whose checks all run need 2 requests every 30 s and 1 every 5 minutes for
 finding: about 250 points an hour, a twentieth. The limit is the user's, shared with everything else that uses it.
 
-More than 100 checks: the next pages are read when there are any; the counts come from `checkRunCountsByState` and are of all.
+More than 100 checks: the next pages are read when there are any, ten at most; the counts are of all that were read. GitHub's own `checkRunCountsByState` also counts the
+earlier runs of a check that ran again, so it would show a failure that is over.
 
 `mergeStateStatus: UNKNOWN` means that GitHub is still working it out: read again after 5 s, three times at most.
 

@@ -523,6 +523,7 @@ pub(crate) mod tests {
             mcp: Vec::new(),
             parent: Some(SessionId("s-0-0".into())),
             attempt: None,
+            pull_request: None,
         }
     }
 

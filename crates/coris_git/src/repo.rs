@@ -1325,6 +1325,23 @@ impl Repository for GitRepository {
         Ok(when)
     }
 
+    fn left_over(&self, tip: &str, merged: &CommitId) -> Result<Option<usize>, GitError> {
+        let repo = self.repo()?;
+        let merged = git2::Oid::from_str(&merged.0).map_err(git_error)?;
+        if repo.find_commit(merged).is_err() {
+            return Ok(None);
+        }
+        let ours = repo
+            .find_branch(tip, git2::BranchType::Local)
+            .and_then(|b| b.get().peel_to_commit())
+            .or_else(|_| repo.find_commit(git2::Oid::from_str(tip)?))
+            .map_err(git_error)?;
+        let (ahead, _) = repo
+            .graph_ahead_behind(ours.id(), merged)
+            .map_err(git_error)?;
+        Ok(Some(ahead))
+    }
+
     fn identity(&self) -> Result<Identity, GitError> {
         remote::identity(&self.repo()?)
     }

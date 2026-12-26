@@ -43,6 +43,7 @@ pub const USER_ONLY: &[&str] = &[
     "chat.draft_agent",
     "lsp.auto_download",
     "lsp.folders",
+    "git.pull_request.status",
 ];
 
 use serde::{Deserialize, Serialize};
@@ -187,7 +188,7 @@ pub struct GitSettings {
 
 /// Where Create Pull Request pushes and which page it opens (`031`). `None`
 /// fields are worked out from the repository.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PullRequestSettings {
     /// Guessed from the destination remote's host when `None`.
@@ -198,6 +199,20 @@ pub struct PullRequestSettings {
     pub destination: Option<String>,
     /// The base branch; `031` US2.3's order when `None`.
     pub destination_branch: Option<String>,
+    /// Show how the pull request stands, read with `gh` (`074`). User only.
+    pub status: bool,
+}
+
+impl Default for PullRequestSettings {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            source: None,
+            destination: None,
+            destination_branch: None,
+            status: true,
+        }
+    }
 }
 
 /// The hosting service of a pull request (`031`).
@@ -220,6 +235,8 @@ pub struct NotificationSettings {
     pub finished: NotifyWhen,
     /// A session fails.
     pub failed: NotifyWhen,
+    /// A session's pull request changes in a way worth a look (`074` US4).
+    pub pull_request: NotifyWhen,
     /// Play the system's default sound with a notification.
     pub sound: bool,
 }

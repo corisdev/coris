@@ -1374,6 +1374,7 @@ name = "coris_git"
 version = "0.1.0-alpha.27"
 dependencies = [
  "git2",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
 ]
