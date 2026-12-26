@@ -8,7 +8,9 @@
 
 **Input**: User description: "Orchestration with approval: an agent proposes splitting a task into several sessions, the user approves the split once, Coris opens those sessions each in its own worktree, and the results are gathered back to the session that proposed it"
 
-**Design reference**: none yet. No screen in `shoaldev/shoal-design` (looked at `3ab61d3`) draws this. The card, the group in Sessions and the results message must be drawn before the plan; the words below are proposals for that board.
+**Design reference**: `shoaldev/shoal-design` @ `457c74c`, folder `coris/`
+
+**Screens**: `screens/SplitWork.dc.html` (cards 1 to 12), `screens/SettingsPermissions.dc.html` (one new action)
 
 **Depends on**: `027-agent-sessions` (sessions, "need you"), `015-settings-permissions` (actions, modes), `065-worktree-setup-run` (setup, archive), `066-parallel-attempts` (groups in Sessions, one worktree each), `089-session-messages` (how agents get Coris's tools, messages from a session, suggested tasks).
 
@@ -207,7 +209,7 @@ The developer sees that the parts go the wrong way and stops all of them at once
 
 ## Assumptions
 
-- The tools of `089` can carry this one. A call can wait for the user with Claude Code; Codex has a time limit of its own. Reading several prompts takes longer than a small permission card, so the plan must first try whether Codex waits long enough to lead. If not, it can still be a part.
+- The tools of `089` can carry this one, and a call can wait for the user with Claude Code. *Tried with Codex on 2026-12-26*, over the same way Coris gives its tools: it gives up after 300 seconds, with adapter 2.14.1 and 2.18.0 alike, and the notification that keeps Claude Code waiting does not change that. With 2.18.0 Coris can give its own server a longer limit; with one hour set, an answer after 420 seconds arrived. 2.14.1, the pinned version, drops that setting by its code (read, not tried). So Codex can lead with a newer adapter; with an older one the card expires after five minutes, as the edge case says.
 - The lead writes better prompts when the tool tells it what a part does not know: the lead's conversation, its uncommitted changes, and that a part should commit its work. That is the tool's description, not text that Coris adds to a prompt.
 - Branches of the parts are in the same repository, so the lead can read committed work without access to the other worktrees. Reading a worktree itself asks as any path outside its folder.
 - Coris does not guess what a split will cost. The card names the number of sessions and their agents; use is shown as for every session.

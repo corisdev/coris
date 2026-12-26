@@ -33,5 +33,4 @@
 
 - Crate, setting and action names and the quality gates (SC-001) appear on purpose, as the repository's spec convention.
 - The choices under Clarifications are the author's and not yet confirmed by the user.
-- No screen is drawn yet; the design comes before the plan.
-- The plan starts with a trial: how long Codex waits for an answer to a tool call (Assumptions).
+- How long Codex waits for an answer to a tool call was tried on 2026-12-26 (Assumptions).
