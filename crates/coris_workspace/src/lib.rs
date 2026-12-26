@@ -29,7 +29,8 @@ use serde::{Deserialize, Serialize};
 
 pub use paths::{user_config_dir, user_data_dir};
 pub use state::{
-    CachedTask, CachedTasks, OpenWindow, RecentWorkspace, StateError, StateStore, StoredSession,
+    CachedTask, CachedTasks, FolderAnswer, OpenWindow, RecentWorkspace, StateError, StateStore,
+    StoredSession,
 };
 
 /// File extension of a saved workspace.

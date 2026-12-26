@@ -11,7 +11,7 @@ use crate::session_writer::{SessionRows, SessionWriter};
 use crate::updates::UpdateRecord;
 use crate::{Layout, WindowPlacement, WorkspaceKey, canonical};
 
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 const RECENT_LIMIT: usize = 20;
 
 const SCHEMA: &str = "
@@ -160,7 +160,28 @@ CREATE TABLE IF NOT EXISTS tests_after_turn (
   folder TEXT PRIMARY KEY,
   choice TEXT NOT NULL
 );
+-- Version 20: what a folder brings for agents that the user allowed or
+-- declined, by marks of `coris_project::brings` (091 FR-007). Marks only, no
+-- contents. Forgotten with the folder's trust.
+CREATE TABLE IF NOT EXISTS folder_contents (
+  folder  TEXT NOT NULL,
+  mark    TEXT NOT NULL,
+  key     TEXT NOT NULL,
+  allowed INTEGER NOT NULL,
+  at      INTEGER NOT NULL,
+  PRIMARY KEY (folder, mark)
+);
 ";
+
+/// The user's answer to one thing a folder brings for agents (`091`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderAnswer {
+    pub mark: String,
+    pub key: String,
+    pub allowed: bool,
+    /// Milliseconds since 1970.
+    pub at: i64,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -628,9 +649,9 @@ impl StateStore {
             tx.execute("DELETE FROM trusted_folder WHERE path = ?1", params![path])?;
             // What the user agreed to run there goes with the trust, also in
             // the folders below that had it from this one.
-            for table in ["project_formatter", "tests_after_turn"] {
+            for table in ["project_formatter", "tests_after_turn", "folder_contents"] {
                 let answered: Vec<String> = tx
-                    .prepare(&format!("SELECT folder FROM {table}"))?
+                    .prepare(&format!("SELECT DISTINCT folder FROM {table}"))?
                     .query_map([], |r| r.get(0))?
                     .collect::<Result<_, _>>()?;
                 for folder in answered {
@@ -645,6 +666,59 @@ impl StateStore {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Trusts `folder` with what the user saw it brings, both or neither
+    /// (`091` FR-007).
+    pub fn trust_with(&self, folder: &Path, seen: &[FolderAnswer]) -> Result<(), StateError> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.set_trusted(folder, true)?;
+        self.save_answers(folder, seen)?;
+        Ok(tx.commit()?)
+    }
+
+    /// The user's answers about what a trusted `folder` brings. One that is
+    /// not trusted, in this window or another, has none.
+    pub fn answer_contents(
+        &self,
+        folder: &Path,
+        answers: &[FolderAnswer],
+    ) -> Result<(), StateError> {
+        let tx = self.conn.unchecked_transaction()?;
+        if self.is_trusted(folder)? {
+            self.save_answers(folder, answers)?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    fn save_answers(&self, folder: &Path, answers: &[FolderAnswer]) -> Result<(), StateError> {
+        let folder = canonical(folder);
+        let folder = folder.to_string_lossy();
+        let mut save = self.conn.prepare(
+            "INSERT OR REPLACE INTO folder_contents (folder, mark, key, allowed, at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for answer in answers {
+            let FolderAnswer { mark, key, .. } = answer;
+            save.execute(params![folder, mark, key, answer.allowed, answer.at])?;
+        }
+        Ok(())
+    }
+
+    pub fn folder_answers(&self, folder: &Path) -> Result<Vec<FolderAnswer>, StateError> {
+        let folder = canonical(folder);
+        let mut found = self.conn.prepare(
+            "SELECT mark, key, allowed, at FROM folder_contents WHERE folder = ?1 ORDER BY mark",
+        )?;
+        let rows = found.query_map(params![folder.to_string_lossy()], |r| {
+            Ok(FolderAnswer {
+                mark: r.get(0)?,
+                key: r.get(1)?,
+                allowed: r.get(2)?,
+                at: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The user's answer about the project's formatter in `folder` (`086`);
@@ -1071,7 +1145,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, 20);
         for table in [
             "recent",
             "layout",
@@ -1093,6 +1167,7 @@ mod tests {
             "mcp_browser",
             "hint_closed",
             "tests_after_turn",
+            "folder_contents",
         ] {
             store
                 .conn
@@ -1568,6 +1643,82 @@ mod tests {
         store.set_trusted(dir.path(), true).unwrap();
         store.set_trusted(&api, false).unwrap();
         assert!(store.project_formatter(&api).is_some());
+    }
+
+    fn answer(mark: &str, allowed: bool) -> FolderAnswer {
+        FolderAnswer {
+            mark: mark.to_owned(),
+            key: format!("key of {mark}"),
+            allowed,
+            at: 7,
+        }
+    }
+
+    #[test]
+    fn a_version_19_database_gains_what_a_folder_brings() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join("state.sqlite3")).unwrap();
+            conn.execute_batch("PRAGMA user_version = 19;").unwrap();
+        }
+        let web = dir.path().join("web");
+        std::fs::create_dir(&web).unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        assert_eq!(store.folder_answers(&web).unwrap(), []);
+        store.trust_with(&web, &[answer("a", true)]).unwrap();
+        // A later answer to the same replaces the first.
+        store
+            .answer_contents(&web, &[answer("a", false), answer("b", true)])
+            .unwrap();
+        drop(store);
+        let store = StateStore::open(dir.path()).unwrap();
+        assert!(store.is_trusted(&web).unwrap());
+        assert_eq!(
+            store.folder_answers(&web).unwrap(),
+            [answer("a", false), answer("b", true)]
+        );
+        assert_eq!(store.folder_answers(dir.path()).unwrap(), []);
+    }
+
+    /// `091` FR-007: trust and what was seen are saved together or not.
+    #[test]
+    fn trust_with_what_was_seen_is_all_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::in_memory();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON folder_contents WHEN NEW.mark = 'b'
+                 BEGIN SELECT RAISE(ABORT, 'full'); END;",
+            )
+            .unwrap();
+        let seen = [answer("a", true), answer("b", true)];
+        store.trust_with(dir.path(), &seen).unwrap_err();
+        assert!(!store.is_trusted(dir.path()).unwrap());
+        assert_eq!(store.folder_answers(dir.path()).unwrap(), []);
+    }
+
+    #[test]
+    fn taking_trust_away_forgets_what_a_folder_brings() {
+        let dir = tempfile::tempdir().unwrap();
+        let [web, admin, api] = ["web", "web/admin", "api"].map(|d| dir.path().join(d));
+        for d in [&admin, &api] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let store = StateStore::in_memory();
+        // Without trust there is nothing to answer.
+        store.answer_contents(&admin, &[answer("a", true)]).unwrap();
+        assert_eq!(store.folder_answers(&admin).unwrap(), []);
+        let seen = [answer("a", true), answer("b", false)];
+        store.trust_with(&web, &seen).unwrap();
+        store.answer_contents(&admin, &seen).unwrap();
+        store.trust_with(&api, &seen).unwrap();
+        store.set_trusted(&web, false).unwrap();
+        store.set_trusted(&web, true).unwrap();
+        for folder in [&web, &admin] {
+            assert_eq!(store.folder_answers(folder).unwrap(), []);
+        }
+        assert_eq!(store.folder_answers(&api).unwrap(), seen);
     }
 
     #[test]
