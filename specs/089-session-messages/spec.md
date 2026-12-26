@@ -26,7 +26,7 @@ A session knows nothing of the others. The user carries text between them by han
 | Between workspaces, windows of other workspaces, or computers | Not planned |
 | Sending files | Not planned; the text can name a path |
 | An agent that starts a session | Not planned: it can only suggest one |
-| Claude Code's own messages between its sessions | Not used: only Claude Code has them, and Coris could neither show nor stop them |
+| Claude Code's own messages between its sessions | Switched off in Coris: only Claude Code has them, and they would go around Coris's question and count |
 
 ## Clarifications
 
@@ -39,6 +39,9 @@ Choices made while writing this spec; each can still be changed before the plan.
 - Q: What is allowed at first? → A: Nothing without a question: all four actions are Ask. The design has Allow for listing and reading, but what was said in a Claude Code session would then reach Codex's provider, and the other way round, unasked. The user can set it to Allow. Sending and archiving cannot be set to Allow. (Deviation)
 - Q: How long does "Allow for these two sessions" hold? → A: Until it is stopped, one of the two is archived, or Coris is closed. The design does not name the last. (Deviation)
 - Q: And a session in a folder that is not trusted? → A: Its agent gets none of these tools. The user can still send from and to it. Otherwise text from an untrusted repository could reach the other sessions through its agent. (Choice of this spec)
+- Q: What if the ten are used up and the two are not allowed? → A: The pause comes, not the permission card. It shows the whole text, and Continue allows that one message. (Planning, 2026-12-26)
+- Q: How does the agent learn what happened after its call was answered, such as a message the user removed from the queue? → A: The step changes at once; the agent is told with its next call of one of these tools. Coris starts no turn for it. (Planning, 2026-12-26)
+- Q: What are the limits? → A: 20,000 characters for a message or a prompt, 100 for a name; reading gives 12 messages, at most 50 and 40,000 characters. (Planning, 2026-12-26)
 - Q: What counts as "a word from the user"? → A: A message the user sends in one of the two sessions. An answer to a permission does not.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -248,7 +251,10 @@ While it works, the agent notices a library with a known bug. It suggests that a
 | Card 4 | "It belongs to another workspace" for "Billing report" | The reason, without the other session's name | A name tells something of the other workspace |
 | Cards 4, 11 | Tools for every agent that takes them | Not in a folder that is not trusted | See Clarifications |
 | `SettingsPermissions`, card 4 | "List and read sessions" is Allow | Ask, with a card that is still to be drawn | Text of one agent's session would go to another's provider unasked |
+| Card 3 | The quote is a block with × over the text | A quote in the text, its first line names the source | Since `037` quotes stand in the text, where they can be edited and removed (Planning, 2026-12-26) |
 | Card 6 | Numbers | Measured again when the user presses | The agent goes on working while the card waits |
+| Card 4 | A click on the step of listing or reading opens what the agent got | They say how many, and do not open | What was read is the other session's text; it is not kept a second time |
+| Card 6 | Deny has the focus | Only when the user opened the session for the card | A card that comes while the user types must not take their Enter |
 
 ## Success Criteria *(mandatory)*
 
@@ -263,9 +269,11 @@ While it works, the agent notices a library with a known bug. It suggests that a
 
 ## Assumptions
 
-- Coris already hands MCP servers to agents (`051`), and Claude Code and Codex take them. The tools of this spec are to come the same way, from Coris itself; how a call gets back to the running Coris is the first question of the plan.
-- **Not tried yet**, first in the plan: one agent process serves several sessions, so Coris must be able to tell their calls apart (FR-005). If an agent cannot be made to, it gets no tools.
-- **Not tried yet**: that a tool call can wait for the user as long as needed. If an agent gives up earlier, the step says that the time ran out, nothing is delivered later, and the agent may ask again.
-- Claude Code's own tools for messages between sessions are left as they are. Whether they work in sessions that Coris starts is checked in the plan; if they do, messages could go around Coris's question and count, and the plan decides how to switch them off there.
+*Planning, 2026-12-26: the first three replace what was not tried yet; see `research.md` R1 to R5.*
+
+- The tools go to the agent over the connection Coris already has with it. No port is opened and no secret exists.
+- One agent process serves several sessions. Coris gives each its own server, so it knows whose call it is. An agent that does not take such a server gets no tools.
+- A tool call can wait for the user with Claude Code. Codex has a time limit of its own: the step then says that the time ran out, nothing is delivered later, and the agent may ask again.
+- Claude Code's own messages between sessions do work in sessions that Coris starts, and would go around Coris's question and count. Coris switches them off there.
 - What was read or received becomes part of the other agent's conversation and goes to its provider. The card and the privacy page say so.
 - User Story 1 ships alone, first. 2, 3, 4 and the list of 5 ship together. The rest can follow in any order.
